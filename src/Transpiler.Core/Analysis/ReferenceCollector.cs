@@ -1,0 +1,15 @@
+using Transpiler.Core.Expressions;
+
+namespace Transpiler.Core.Analysis;
+
+public sealed class ReferenceCollector : IExpressionVisitor<IEnumerable<string>>
+{
+    public IEnumerable<string> Visit<T>(Literal<T> literal) => [];
+
+    public IEnumerable<string> Visit<T>(Reference<T> reference) => [reference.Name];
+
+    public IEnumerable<string> Visit<T>(ConditionalExpression<T> conditional) =>
+        conditional.Condition.Accept(this)
+            .Concat(conditional.WhenTrue.Accept(this))
+            .Concat(conditional.WhenFalse.Accept(this));
+}
