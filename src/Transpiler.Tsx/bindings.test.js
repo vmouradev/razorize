@@ -58,6 +58,35 @@ test("keeps the external property name in v1", () => {
   assert.deepEqual(named.expression, { kind: "reference", name: "rotulo" });
 });
 
+test("resolves outer captures even when the declaration follows the function", () => {
+  const { declarations, uses } = reader.analyzeBindings(component(
+    "function nested() { return later; }\nconst later = props.rotulo;\nreturn <b>{later}</b>;"
+  ));
+  const later = declarations.find(d => d.name === "later");
+  assert.deepEqual(uses.map(u => u.line), [2, 3, 4]);
+  assert.equal(uses[0].declaration, later.id);
+  assert.equal(uses[2].declaration, later.id);
+});
+
+test("distinguishes source properties from the same local name", () => {
+  const source = `export function Button({ rotulo: label }: { rotulo: string }) {
+    const rotulo = "local";
+    return <b>{true ? label : rotulo}</b>;
+  }`;
+  const { declarations, uses } = reader.analyzeBindings(source);
+  assert.deepEqual(uses.map(u => u.declaration), declarations.map(d => d.id));
+  assert.equal(declarations[0].initialProperty, "rotulo");
+  assert.equal(declarations[1].initialProperty, undefined);
+  assert.throws(() => reader.readExpression(source), { code: "component" });
+});
+
+test("captures the outer declaration across an intervening block", () => {
+  const { declarations, uses } = reader.analyzeBindings(component(
+    "{ function inner() { return label; } } const label = props.rotulo; return <b>{label}</b>;"
+  ));
+  assert.equal(uses[0].declaration, declarations.find(d => d.name === "label").id);
+});
+
 for (const [body, code] of [
   ["const a = a;", "uninitialized"],
   ["const a = b; const b = a;", "uninitialized"],
