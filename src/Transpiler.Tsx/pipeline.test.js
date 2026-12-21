@@ -26,6 +26,35 @@ test("reports local bindings separately from the JSON expression", () => {
   assert.equal(uses.at(-1).declaration, copy.id);
 });
 
+test("only optimizes on request and sends the v1 expression to C#", () => {
+  const source = component("ativo ? copy : fallback")
+    .replace("return", 'const copy = rotulo; const fallback = "off"; return');
+  const original = run(process.execPath, cli, source);
+  assert.equal(original.status, 1);
+  assert.equal(original.stdout, "");
+
+  const result = run(process.execPath, cli, source, "--optimize");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  const analysis = run("dotnet", inspector, result.stdout);
+  assert.equal(analysis.status, 0, analysis.stderr);
+  assert.deepEqual(JSON.parse(analysis.stdout), ["ativo", "rotulo"]);
+});
+
+test("reports a retained call and never sends a partial expression", () => {
+  const source = component("copy").replace("return", "const value = tick(); const copy = value; return");
+  const report = run(process.execPath, cli, source, "--optimization-report");
+  assert.equal(report.status, 0, report.stderr);
+  const { changes, diagnostics, source: optimized } = JSON.parse(report.stdout);
+  assert.equal(changes[0].reason, "stable-copy");
+  assert.equal(diagnostics[0].code, "opaque-call");
+  assert.match(optimized, /const value = tick\(\)/);
+
+  const result = run(process.execPath, cli, source, "--optimize");
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+});
+
 test("passes the original name of a renamed property to C#", () => {
   const source = component("label").replace("ativo, rotulo", "ativo, rotulo: label");
   const result = run(process.execPath, cli, source);
