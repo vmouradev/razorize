@@ -1,0 +1,56 @@
+{
+  "revision": 1,
+  "provenance": "Original fixtures authored in this repository for regression testing. No external images, fonts or media.",
+  "resources": [
+    "index.html",
+    "theme.css"
+  ],
+  "catalogs": [
+    {
+      "technology": "html",
+      "entry": "html/index.js",
+      "components": {
+        "ActionButton": "html/catalog.html#action",
+        "Disclosure": "html/catalog.html#panel",
+        "Activity": "html/catalog.html#activity",
+        "BuildCard": "html/catalog.html#card"
+      }
+    },
+    {
+      "technology": "react",
+      "entry": "react/index.tsx",
+      "components": {
+        "ActionButton": "react/BuildCard.tsx#ActionButton",
+        "Disclosure": "react/BuildCard.tsx#Disclosure",
+        "Activity": "react/BuildCard.tsx#Activity",
+        "BuildCard": "react/BuildCard.tsx#BuildCard"
+      }
+    },
+    {
+      "technology": "vue",
+      "entry": "vue/index.js",
+      "components": {
+        "ActionButton": "vue/ActionButton.vue",
+        "Disclosure": "vue/Disclosure.vue",
+        "Activity": "vue/Activity.vue",
+        "BuildCard": "vue/BuildCard.vue"
+      }
+    }
+  ],
+  "expected": {
+    "heading": "Publicação #128",
+    "action": "Ver etapas",
+    "collapse": "Ocultar etapas",
+    "status": "Em andamento",
+    "details": "Preparando arquivos",
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "animation": "spin",
+    "surface": {
+      "light": "rgb(255, 255, 255)",
+      "dark": "rgb(24, 35, 53)"
+    }
+  }
+}

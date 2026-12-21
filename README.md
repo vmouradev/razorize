@@ -145,6 +145,10 @@ npm --prefix src/Transpiler.Tsx test
 npm --prefix src/Transpiler.Tsx run test:integration
 ```
 
+## Catálogos de referência
+
+Os [catálogos de teste](tests/catalogs/README.md) reproduzem um cartão interativo em HTML/CSS/JS, React TSX e Vue SFC. O inventário manual e a suíte de navegador verificam os componentes originais antes da comparação com a saída Blazor.
+
 ## Contribuições
 
 Cada alteração segue em uma branch própria, com commits por etapa e um pull request que descreve o escopo, a validação e as limitações.

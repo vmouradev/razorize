@@ -1,0 +1,21 @@
+{
+  "revision": 1,
+  "sources": {
+    "bundle.js": "5a4f142e36f160f117a3ea9a44b27f32f56b8d1f5d1295a59c10aa25f5483e2c",
+    "html/catalog.html": "b50a43d83993622b9026e9f8152200a15904337922ce9979ac24db03cbf9b1ab",
+    "html/index.js": "5e397332be211194f6e49eae80b5ee50550d8817852b96817f51b5c61f61ff93",
+    "index.html": "9b431fdd69befc9abc1a78a7c00902418160e8c61f62fbe8eebca9fb63f92b45",
+    "inventory.json": "d5edc33699da01fb911ba5f2dcaa0d15972adb3ec3d2bb3ed04ff2e0f71ba99a",
+    "package-lock.json": "e1b0f8d88de97b0b9c982f19748fb01e2db46f22a2d7d2497a630f3bbaf407f5",
+    "package.json": "7d50525173164f8058767f13ef9f81a6a187f5ba284069192351bde075f67a95",
+    "prepare.js": "e785d5a63f836d4394dc5a2748551c27f95dc3777b2a1d92f6003a6072bb83ca",
+    "react/BuildCard.tsx": "41c778eb7c3e61e95944f67884eb9adf784cff7817bf478d06315f58ba77fd2d",
+    "react/index.tsx": "e4e7a694ef01baef06da998fab67fac55e1ceb100ae625b693d06b1889ed0ca3",
+    "theme.css": "078307114e263190cafad59f4f95d97f7c4cd8557d0b4e518ab94349261ecda0",
+    "vue/ActionButton.vue": "db64373970a59ea374e28e94c74fe998f56e183345d799f640c81edb01ecead1",
+    "vue/Activity.vue": "97d832c1211c47730a21dfcb6a539b4e65a71386807a90794fd8951190f528cd",
+    "vue/BuildCard.vue": "d28c035e0a2d62032265679500f4f9ee49e252c4b639116eab9a14b4c94670aa",
+    "vue/Disclosure.vue": "fb45b995c72a18ea30d946951313c01e1a6e883ce91b8e0c6c9988c9c9e804c6",
+    "vue/index.js": "241a232b512cd462482b780d28a4aae618aa818669b597c1dfe7603726690519"
+  }
+}
