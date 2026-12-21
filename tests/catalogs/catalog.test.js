@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { buildCatalogs, checkInventory, environment } from "./prepare.js";
+import { buildCatalogs, checkInventory, environment, fingerprint } from "./prepare.js";
 
 const inventory = JSON.parse(await readFile("inventory.json", "utf8"));
 
@@ -16,7 +16,9 @@ test("the three catalogs have an independent, complete inventory", async () => {
       if (name) assert.ok(source.includes(name), location);
     }
   }
-  assert.throws(() => checkInventory({ "theme.css": "changed" }), /revision/i);
+  const modified = await fingerprint();
+  modified.sources["theme.css"] = "changed";
+  assert.throws(() => checkInventory(modified), /revision/i);
 });
 
 test("two clean builds produce identical files and working catalogs", async t => {
@@ -59,6 +61,8 @@ test("two clean builds produce identical files and working catalogs", async t =>
           const indicator = page.getByRole("status").locator("span");
           assert.equal(await indicator.evaluate(el => getComputedStyle(el).animationName), expected.animation);
           assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+          const background = await page.locator("article").evaluate(el => getComputedStyle(el).backgroundColor);
+          assert.equal(background, expected.surface[theme]);
           await button.focus();
           await page.keyboard.press("Enter");
           const collapse = page.getByRole("button", { name: expected.collapse });
@@ -66,6 +70,7 @@ test("two clean builds produce identical files and working catalogs", async t =>
           assert.equal(await panel.innerText(), expected.details);
           await page.keyboard.press("Space");
           assert.equal(await button.getAttribute("aria-expanded"), "false");
+          assert.equal(await button.evaluate(el => el === document.activeElement), true);
           assert.equal(await panel.isVisible(), false);
           await button.click();
           assert.equal(await panel.isVisible(), true);

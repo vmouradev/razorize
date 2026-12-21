@@ -47,6 +47,10 @@
       "light",
       "dark"
     ],
-    "animation": "spin"
+    "animation": "spin",
+    "surface": {
+      "light": "rgb(255, 255, 255)",
+      "dark": "rgb(24, 35, 53)"
+    }
   }
 }
