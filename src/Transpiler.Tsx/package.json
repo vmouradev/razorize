@@ -1,0 +1,12 @@
+{
+  "name": "transpiler-tsx",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test reader.test.js bindings.test.js",
+    "test:integration": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test pipeline.test.js"
+  },
+  "dependencies": {
+    "typescript": "6.0.3"
+  }
+}

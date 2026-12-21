@@ -25,7 +25,51 @@ var references = color.Accept(new ReferenceCollector());
 Console.WriteLine(string.Join(", ", references)); // isActive
 ```
 
-O coletor preserva a ordem e as ocorrências repetidas. A resolução de escopos ainda não faz parte da análise.
+O coletor preserva a ordem e as ocorrências repetidas. A resolução de escopos do TSX acontece no leitor, antes de qualquer geração de código.
+
+## Inspeção de conteúdo TSX
+
+O leitor em Node usa o parser do TypeScript para extrair uma expressão sem executar o módulo. O utilitário `Transpiler.Inspect` lê o documento JSON pela entrada padrão, valida os tipos em C# e escreve as referências como uma lista JSON.
+
+Exemplo em PowerShell com Node.js 26 e SDK .NET 11, a partir da raiz do repositório.
+
+```powershell
+npm.cmd --prefix src/Transpiler.Tsx ci --ignore-scripts
+dotnet build Transpiler.sln -c Release
+$tsx = @'
+export function Botao({ ativo, rotulo }: { ativo: boolean; rotulo: string }) {
+  return <button>{ativo ? rotulo : "Desativado"}</button>;
+}
+'@
+$tsx | node src/Transpiler.Tsx/cli.js | dotnet tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll
+```
+
+Resultado esperado — `["ativo","rotulo"]`. Para ver a árvore intermediária, execute apenas `$tsx | node src/Transpiler.Tsx/cli.js`. Os dois processos recebem UTF-8. Em Windows PowerShell, defina `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` antes de enviar texto com acentos.
+
+O modo padrão aceita uma função exportada com propriedades obrigatórias tipadas inline e apenas um retorno JSX. O acesso pode ser direto (`props.rotulo`) ou por desestruturação, inclusive com renomeação (`{ rotulo: label }`). O JSON v1 preserva o nome externo `rotulo`. O elemento deve ter uma única expressão de conteúdo e nenhum atributo. São aceitos parênteses, literais de texto e booleanos e condicionais aninhadas. Não há conversão da tag, de estilos ou de eventos nesta etapa.
+
+Em caso de falha, o leitor retorna código de saída 1 e escreve um diagnóstico JSON em stderr com código, mensagem, linha e coluna a partir de 1. Nenhum documento parcial é enviado ao próximo processo.
+
+## Escopos e origem dos valores
+
+Use `--bindings` para inspecionar declarações e usos em funções e blocos. Esse relatório possui formato próprio e não deve ser enviado ao leitor JSON v1.
+
+```powershell
+@'
+export function Botao(props: { rotulo: string }) {
+  const { rotulo: label } = props;
+  const texto = label;
+  const mensagem = texto;
+  return <button>{mensagem}</button>;
+}
+'@ | node src/Transpiler.Tsx/cli.js --bindings
+```
+
+Em `declarations`, cada declaração tem um `id` igual à posição inicial do identificador em unidades UTF-16, a partir de zero, dentro do arquivo analisado. Em `uses`, a chave `declaration` aponta para esse ID. Linha e coluna começam em 1. Nomes iguais em blocos distintos têm IDs diferentes.
+
+No exemplo, o uso de `mensagem` aponta para a declaração local. O campo `initialFrom` identifica a declaração copiada diretamente, aqui `texto`. O campo `initialProperty` identifica a propriedade de origem, aqui `rotulo`. Esses campos registram a inicialização, sem presumir atualização reativa. A análise interrompe a propagação ao copiar de um `let` e registra atribuições simples como escritas.
+
+O analisador aceita declarações locais inicializadas com `const` ou `let`, blocos e funções internas declaradas com parâmetros simples. Ele separa a captura por uma função da leitura imediata antes da inicialização. Chamadas, acesso por índice e dependências desconhecidas geram diagnósticos. O relatório não executa funções, não simula o fluxo de controle e não elimina variáveis locais.
 
 ## Entrada JSON de expressões
 
@@ -69,6 +113,13 @@ Com o SDK .NET 11, execute na raiz do repositório.
 ```sh
 dotnet build Transpiler.sln -c Release
 dotnet test Transpiler.sln -c Release --no-build
+```
+
+Após instalar as dependências do leitor com `npm ci` na pasta `src/Transpiler.Tsx`, rode na raiz os testes unitários e a integração com o processo .NET.
+
+```sh
+npm --prefix src/Transpiler.Tsx test
+npm --prefix src/Transpiler.Tsx run test:integration
 ```
 
 ## Contribuições
