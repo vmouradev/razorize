@@ -38,6 +38,7 @@ class Scope {
     const use = { name: node.text, ...position(node), declaration: symbol.id, access };
     if (property) use.property = property;
     this.report.uses.push(use);
+    this.report.onUse?.(symbol, node);
     return symbol;
   }
 
@@ -52,6 +53,12 @@ class Scope {
 
 function visitValue(input, scope) {
   const node = unwrap(input);
+  if (scope.report.onOpaqueCall && ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+      !node.arguments.length && !node.questionDotToken && !node.typeArguments &&
+      !scope.names.has(node.expression.text) && !scope.parent) {
+    scope.report.onOpaqueCall(node);
+    return {};
+  }
   if (ts.isIdentifier(node)) {
     const source = scope.use(node);
     if (source.kind === "props") reject(node, "unsupported-expression", "Select a property.");
@@ -169,8 +176,11 @@ function visitFunction(body, scope) {
 }
 
 export function analyzeBindings(source) {
-  const { body, parameters } = parseComponent(source);
-  const report = { declarations: [], uses: [], initialized: new Set(), types: parameters.types };
+  return resolveBindings(parseComponent(source));
+}
+
+export function resolveBindings({ body, parameters }, { onUse, onOpaqueCall } = {}) {
+  const report = { declarations: [], uses: [], initialized: new Set(), types: parameters.types, onUse, onOpaqueCall };
   const scope = new Scope(null, report);
   if (parameters.object) {
     scope.declare(parameters.object, "props");
