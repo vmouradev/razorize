@@ -10,11 +10,30 @@ const component = expr => `export function Botao({ ativo, rotulo }: { ativo: boo
   return <button>{${expr}}</button>;
 }`;
 
-function run(command, script, input) {
-  const result = spawnSync(command, [script], { input, encoding: "utf8", timeout: 15000 });
+function run(command, script, input, ...args) {
+  const result = spawnSync(command, [script, ...args], { input, encoding: "utf8", timeout: 15000 });
   assert.ifError(result.error);
   return result;
 }
+
+test("reports local bindings separately from the JSON expression", () => {
+  const source = component("copy").replace("return", "const copy = rotulo; return");
+  const result = run(process.execPath, cli, source, "--bindings");
+  assert.equal(result.status, 0, result.stderr);
+  const { declarations, uses } = JSON.parse(result.stdout);
+  const copy = declarations.find(d => d.name === "copy");
+  assert.equal(copy.initialProperty, "rotulo");
+  assert.equal(uses.at(-1).declaration, copy.id);
+});
+
+test("passes the original name of a renamed property to C#", () => {
+  const source = component("label").replace("ativo, rotulo", "ativo, rotulo: label");
+  const result = run(process.execPath, cli, source);
+  assert.equal(result.status, 0, result.stderr);
+  const analysis = run("dotnet", inspector, result.stdout);
+  assert.equal(analysis.status, 0, analysis.stderr);
+  assert.deepEqual(JSON.parse(analysis.stdout), ["rotulo"]);
+});
 
 for (const [expression, expected] of [
   ['ativo ? rotulo : "Indisponível"', ["ativo", "rotulo"]],
