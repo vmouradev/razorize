@@ -27,6 +27,9 @@ function observe(source, active = true) {
     if (ts.isConditionalExpression(node)) {
       return evaluate(node.condition) ? evaluate(node.whenTrue) : evaluate(node.whenFalse);
     }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      return evaluate(node.left) && evaluate(node.right);
+    }
     if (ts.isCallExpression(node)) {
       calls.push(node.expression.getText());
       return calls.length;
@@ -87,6 +90,26 @@ test("keeps a snapshot of a mutable local across a write", () => {
   assert.equal(observe(result.source).value, "Save");
   assert.deepEqual(result.changes, []);
   assert.ok(result.diagnostics.some(d => d.code === "mutable-read"));
+});
+
+test("preserves short circuiting when a logical operator is opaque", () => {
+  const source = component("const enabled = active;", "enabled && tick()");
+  const result = compare(source);
+  assert.equal(result.source, source);
+  assert.deepEqual(observe(result.source, false).calls, []);
+  assert.deepEqual(observe(result.source, true).calls, ["tick"]);
+});
+
+test("uses original source offsets for repeated reads and escaped strings", () => {
+  const source = component(String.raw`const text = "A\nB";`, "active ? text : text");
+  const result = compare(source);
+  assert.deepEqual(result.changes[0].uses, [source.indexOf("text :"), source.lastIndexOf("text")]);
+  assert.equal(readExpression(result.source).expression.whenFalse.value, "A\nB");
+});
+
+test("does not replace a local component tag", () => {
+  const source = component("const Label = title;", "Label").replaceAll("button", "Label");
+  assert.equal(optimizeSource(source).source, source);
 });
 
 test("does not duplicate property reads", () => {
