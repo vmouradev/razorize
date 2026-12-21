@@ -71,6 +71,29 @@ No exemplo, o uso de `mensagem` aponta para a declaração local. O campo `initi
 
 O analisador aceita declarações locais inicializadas com `const` ou `let`, blocos e funções internas declaradas com parâmetros simples. Ele separa a captura por uma função da leitura imediata antes da inicialização. Chamadas, acesso por índice e dependências desconhecidas geram diagnósticos. O relatório não executa funções, não simula o fluxo de controle e não elimina variáveis locais.
 
+## Otimização opcional
+
+O leitor mantém o comportamento padrão sem opções. Use `--optimize` para propagar cópias estáveis e literais de texto ou booleanos antes de gerar o JSON v1. Para examinar as mudanças, use `--optimization-report` separadamente.
+
+```powershell
+$tsx = @'
+export function Botao({ ativo, rotulo }: { ativo: boolean; rotulo: string }) {
+  const texto = rotulo;
+  const mensagem = texto;
+  const alternativa = "Desativado";
+  return <button>{ativo ? mensagem : alternativa}</button>;
+}
+'@
+$tsx | node src/Transpiler.Tsx/cli.js --optimization-report
+$tsx | node src/Transpiler.Tsx/cli.js --optimize | dotnet tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll
+```
+
+O relatório contém o TSX resultante em `source`, as decisões em `changes` e as restrições em `diagnostics`. Neste exemplo, duas cópias e um literal são substituídos. O coletor C# recebe uma expressão com as referências `["ativo","rotulo"]`. Em cada mudança, `declaration`, `origin` e `uses` apontam para o início da declaração, da expressão propagada e dos usos no TSX original, em unidades UTF-16 a partir de zero.
+
+A etapa atua sobre declarações simples em um único bloco com retorno JSX. Mantém leituras de propriedades, variáveis mutáveis e cálculos cujo custo não é conhecido. Em `const valor = obter(); const copia = valor;`, a cópia pode virar uma leitura de `valor`, preservando a chamada original. Chamadas externas simples sem argumentos são registradas como opacas. Estruturas fora do subconjunto, como blocos aninhados ou cálculos aritméticos, impedem a transformação do trecho.
+
+O relatório serve para inspeção local e pode incluir o código de entrada. Se restarem declarações ou operações incompatíveis com o formato v1, `--optimize` falha sem emitir JSON parcial. Os diagnósticos da leitura final referem-se ao TSX resultante.
+
 ## Entrada JSON de expressões
 
 O projeto `Transpiler.Json` recebe um documento UTF-8 e constrói a árvore tipada sem executar a expressão. A versão 1 aceita literais, referências e condicionais de texto ou booleanos.
