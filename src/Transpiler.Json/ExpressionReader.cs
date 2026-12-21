@@ -1,6 +1,127 @@
+using System.Text.Json;
+using Transpiler.Core.Expressions;
+
 namespace Transpiler.Json;
 
 public static class ExpressionReader
 {
-    public static ExpressionDocument Read(ReadOnlyMemory<byte> utf8) => throw new NotImplementedException();
+    public static ExpressionDocument Read(ReadOnlyMemory<byte> utf8)
+    {
+        using var document = JsonInput.Parse(utf8);
+        var root = document.RootElement;
+        CheckFields(root, "$", "schemaVersion", "parameters", "resultType", "expression");
+        var version = Required(root, "schemaVersion", "$");
+        if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number != 1)
+        {
+            throw Structure("$.schemaVersion");
+        }
+
+        var parameters = ReadParameters(Required(root, "parameters", "$"));
+        var type = ReadType(Required(root, "resultType", "$"), "$.resultType");
+        var node = Required(root, "expression", "$");
+        return type == typeof(string)
+            ? new ExpressionDocument.Text(ReadNode<string>(node, parameters, "$.expression"))
+            : new ExpressionDocument.Flag(ReadNode<bool>(node, parameters, "$.expression"));
+    }
+
+    private static Dictionary<string, Type> ReadParameters(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            throw Structure("$.parameters");
+        }
+
+        var parameters = new Dictionary<string, Type>(StringComparer.Ordinal);
+        foreach (var item in element.EnumerateObject())
+        {
+            if (!JsonInput.IsIdentifier(item.Name))
+            {
+                throw Structure("$.parameters");
+            }
+
+            parameters.Add(item.Name, ReadType(item.Value, JsonInput.FieldPath("$.parameters", item.Name)));
+        }
+
+        return parameters;
+    }
+
+    private static Type ReadType(JsonElement element, string path) =>
+        element.ValueKind == JsonValueKind.String ? element.GetString() switch
+        {
+            "string" => typeof(string),
+            "boolean" => typeof(bool),
+            _ => throw Structure(path)
+        } : throw Structure(path);
+
+    private static Expression<T> ReadNode<T>(JsonElement node, Dictionary<string, Type> parameters, string path)
+    {
+        var kind = Required(node, "kind", path);
+        switch (kind.ValueKind == JsonValueKind.String ? kind.GetString() : null)
+        {
+            case "literal":
+                CheckFields(node, path, "kind", "value");
+                var value = Required(node, "value", path);
+                object literal = value.ValueKind switch
+                {
+                    JsonValueKind.String => value.GetString()!,
+                    JsonValueKind.True or JsonValueKind.False => value.GetBoolean(),
+                    _ => throw Structure(path + ".value")
+                };
+                return literal is T typed ? new Literal<T>(typed) : throw new ExpressionReadException("type", path);
+
+            case "reference":
+                CheckFields(node, path, "kind", "name");
+                var field = Required(node, "name", path);
+                if (field.ValueKind != JsonValueKind.String || !JsonInput.IsIdentifier(field.GetString()!))
+                {
+                    throw Structure(path + ".name");
+                }
+
+                var name = field.GetString()!;
+                if (!parameters.TryGetValue(name, out var declared))
+                {
+                    throw new ExpressionReadException("unknown-reference", path);
+                }
+
+                return declared == typeof(T) ? new Reference<T>(name) : throw new ExpressionReadException("type", path);
+
+            case "conditional":
+                CheckFields(node, path, "kind", "condition", "whenTrue", "whenFalse");
+                return new ConditionalExpression<T>(
+                    ReadNode<bool>(Required(node, "condition", path), parameters, path + ".condition"),
+                    ReadNode<T>(Required(node, "whenTrue", path), parameters, path + ".whenTrue"),
+                    ReadNode<T>(Required(node, "whenFalse", path), parameters, path + ".whenFalse"));
+
+            default:
+                throw Structure(path + ".kind");
+        }
+    }
+
+    private static void CheckFields(JsonElement node, string path, params ReadOnlySpan<string> allowed)
+    {
+        if (node.ValueKind != JsonValueKind.Object)
+        {
+            throw Structure(path);
+        }
+
+        foreach (var field in node.EnumerateObject())
+        {
+            if (!allowed.Contains(field.Name))
+            {
+                throw Structure(JsonInput.FieldPath(path, field.Name));
+            }
+        }
+    }
+
+    private static JsonElement Required(JsonElement node, string name, string path)
+    {
+        if (node.ValueKind != JsonValueKind.Object)
+        {
+            throw Structure(path);
+        }
+
+        return node.TryGetProperty(name, out var value) ? value : throw Structure($"{path}.{name}");
+    }
+
+    private static ExpressionReadException Structure(string path) => new("structure", path);
 }

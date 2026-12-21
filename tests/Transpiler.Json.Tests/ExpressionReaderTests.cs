@@ -63,31 +63,43 @@ public sealed class ExpressionReaderTests
         AssertError(Document(node, """{"label":"string"}"""), code, path);
 
     [Theory]
-    [InlineData("condition", "label")]
-    [InlineData("whenTrue", "ready")]
-    [InlineData("whenFalse", "ready")]
-    public void EnforcesTypesInEveryBranch(string field, string wrongName)
+    [InlineData("label", "label", "label", "condition")]
+    [InlineData("ready", "ready", "label", "whenTrue")]
+    [InlineData("ready", "label", "ready", "whenFalse")]
+    public void EnforcesTypesInEveryBranch(string condition, string whenTrue, string whenFalse, string field)
     {
-        var node = """
+        var node = $$"""
             {"kind":"conditional",
-             "condition":{"kind":"reference","name":"ready"},
-             "whenTrue":{"kind":"reference","name":"label"},
-             "whenFalse":{"kind":"reference","name":"label"}}
+             "condition":{"kind":"reference","name":"{{condition}}"},
+             "whenTrue":{"kind":"reference","name":"{{whenTrue}}"},
+             "whenFalse":{"kind":"reference","name":"{{whenFalse}}"}
+            }
             """;
-        var name = field == "condition" ? "ready" : "label";
-        var invalid = node.Replace($"{field}\":{{\"kind\":\"reference\",\"name\":\"{name}",
-            $"{field}\":{{\"kind\":\"reference\",\"name\":\"{wrongName}", StringComparison.Ordinal);
-        AssertError(Document(invalid, """{"label":"string","ready":"boolean"}"""), "type", "$.expression." + field);
+        AssertError(Document(node, """{"label":"string","ready":"boolean"}"""), "type", "$.expression." + field);
     }
 
     [Theory]
     [InlineData("{", "invalid-json", "$")]
+    [InlineData("[", "invalid-json", "$")]
     [InlineData("{} {}", "invalid-json", "$")]
     [InlineData("""{"schemaVersion":1,"schemaVersion":1}""", "duplicate", "$.schemaVersion")]
     [InlineData("""{"parameters":{"a":"string","a":"boolean"}}""", "duplicate", "$.parameters.a")]
     [InlineData("""{"schemaVersion":2}""", "structure", "$.schemaVersion")]
+    [InlineData("""{"schemaVersion":1,"parameters":{},"resultType":"number"}""", "structure", "$.resultType")]
+    [InlineData("""{"schemaVersion":1,"parameters":{"9id":"string"}}""", "structure", "$.parameters")]
+    [InlineData("""{"schemaVersion":1,"unexpected":true}""", "structure", "$.unexpected")]
+    [InlineData("""{"schemaVersion":1,"parameters":{},"resultType":"string","expression":{"kind":"conditional"}}""", "structure", "$.expression.condition")]
     [InlineData("""{"schemaVersion":1,"parameters":{"id":"number"}}""", "structure", "$.parameters.id")]
     public void RejectsInvalidDocuments(string json, string code, string path) => AssertError(json, code, path);
+
+    [Fact]
+    public void DiagnosticsDoNotEchoLiteralValues()
+    {
+        var json = Document("""{"kind":"literal","value":"private text"}""", type: "boolean");
+        var error = Assert.Throws<ExpressionReadException>(() => Read(json));
+        Assert.Equal("type", error.Code);
+        Assert.DoesNotContain("private text", error.ToString(), StringComparison.Ordinal);
+    }
 
     [Fact]
     public void RejectsMalformedUtf8()
