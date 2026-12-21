@@ -27,6 +27,29 @@ Console.WriteLine(string.Join(", ", references)); // isActive
 
 O coletor preserva a ordem e as ocorrências repetidas. A resolução de escopos ainda não faz parte da análise.
 
+## Inspeção de conteúdo TSX
+
+O leitor em Node usa o parser do TypeScript para extrair uma expressão sem executar o módulo. O utilitário `Transpiler.Inspect` lê o documento JSON pela entrada padrão, valida os tipos em C# e escreve as referências como uma lista JSON.
+
+Exemplo em PowerShell com Node.js 26 e SDK .NET 11, a partir da raiz do repositório.
+
+```powershell
+npm.cmd --prefix src/Transpiler.Tsx ci --ignore-scripts
+dotnet build Transpiler.sln -c Release
+$tsx = @'
+export function Botao({ ativo, rotulo }: { ativo: boolean; rotulo: string }) {
+  return <button>{ativo ? rotulo : "Desativado"}</button>;
+}
+'@
+$tsx | node src/Transpiler.Tsx/cli.js | dotnet tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll
+```
+
+Resultado esperado — `["ativo","rotulo"]`. Para ver a árvore intermediária, execute apenas `$tsx | node src/Transpiler.Tsx/cli.js`. Os dois processos recebem UTF-8. Em Windows PowerShell, defina `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` antes de enviar texto com acentos.
+
+O arquivo deve conter uma única função exportada com parâmetros desestruturados, tipos obrigatórios inline e apenas um retorno JSX. O elemento deve ter uma única expressão de conteúdo e nenhum atributo. O leitor aceita referências diretas, parênteses, literais de texto e booleanos e condicionais aninhadas. Não há conversão da tag, de estilos ou de eventos nesta etapa.
+
+Em caso de falha, o leitor retorna código de saída 1 e escreve um diagnóstico JSON em stderr com código, mensagem, linha e coluna a partir de 1. Nenhum documento parcial é enviado ao próximo processo.
+
 ## Entrada JSON de expressões
 
 O projeto `Transpiler.Json` recebe um documento UTF-8 e constrói a árvore tipada sem executar a expressão. A versão 1 aceita literais, referências e condicionais de texto ou booleanos.
@@ -69,6 +92,13 @@ Com o SDK .NET 11, execute na raiz do repositório.
 ```sh
 dotnet build Transpiler.sln -c Release
 dotnet test Transpiler.sln -c Release --no-build
+```
+
+Após instalar as dependências do leitor com `npm ci` na pasta `src/Transpiler.Tsx`, rode na raiz os testes unitários e a integração com o processo .NET.
+
+```sh
+npm --prefix src/Transpiler.Tsx test
+npm --prefix src/Transpiler.Tsx run test:integration
 ```
 
 ## Contribuições
