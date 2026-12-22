@@ -92,6 +92,18 @@ public static class ExpressionReader
                     ReadNode<T>(Required(node, "whenTrue", path), parameters, path + ".whenTrue"),
                     ReadNode<T>(Required(node, "whenFalse", path), parameters, path + ".whenFalse"));
 
+            case "equals":
+                CheckFields(node, path, "kind", "value", "expected");
+                var expected = Required(node, "expected", path);
+                if (expected.ValueKind != JsonValueKind.String)
+                {
+                    throw Structure(path + ".expected");
+                }
+
+                var equality = new TextEquals(
+                    ReadNode<string>(Required(node, "value", path), parameters, path + ".value"), expected.GetString()!);
+                return equality is Expression<T> comparison ? comparison : throw new ExpressionReadException("type", path);
+
             default:
                 throw Structure(path + ".kind");
         }

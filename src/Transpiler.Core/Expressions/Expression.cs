@@ -23,6 +23,11 @@ public sealed record Reference<T> : Expression<T>
     public override TResult Accept<TResult>(IExpressionVisitor<TResult> visitor) => visitor.Visit(this);
 }
 
+public sealed record TextEquals(Expression<string> Value, string Expected) : Expression<bool>
+{
+    public override TResult Accept<TResult>(IExpressionVisitor<TResult> visitor) => visitor.Visit(this);
+}
+
 public sealed record ConditionalExpression<T>(
     Expression<bool> Condition,
     Expression<T> WhenTrue,

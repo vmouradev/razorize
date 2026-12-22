@@ -575,5 +575,7 @@ internal static class ComponentValidator
             conditional.Condition.Accept(this)
                 .Concat(conditional.WhenTrue.Accept(this))
                 .Concat(conditional.WhenFalse.Accept(this));
+
+        public IEnumerable<(string Name, Type ExpectedType)> Visit(TextEquals equality) => equality.Value.Accept(this);
     }
 }
