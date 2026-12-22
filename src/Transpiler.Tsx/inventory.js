@@ -280,6 +280,8 @@ export function inventory(folder, selection = []) {
     entry: entry.id, exports: sorted(entry.names), selected: selection.length ? sorted(selection) : sorted(entry.names),
     packages, modules, styles, bytes: modules.reduce((sum, m) => sum + m.bytes, 0)
   };
+  report.origins = Object.fromEntries(report.exports.map(name =>
+    [name, [...new Set(origins(entry, name))].map(item => JSON.parse(item))]));
   report.revision = hash(JSON.stringify(report));
   report.diagnostics = diagnostics.filter(d => discovery.has(graph.get(d.source)) || graph.get(d.source)?.visited);
   return report;

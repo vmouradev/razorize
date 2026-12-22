@@ -65,7 +65,7 @@ test("distribution is blocked without a license that allows it", async t => {
     "x.png.license": "SPDX-FileCopyrightText: 2024 Bia\nSPDX-License-Identifier: CC0-1.0\n", "LICENSE": "text"
   });
   assert.deepEqual(own.resources[0].sources[0], { path: "x.png", license: "CC0-1.0", author: "2024 Bia", package: "lib" });
-  assert.deepEqual(own.notices, []);
+  assert.deepEqual(own.notices.map(item => item.path), ["LICENSE"]);
   const notices = (await run({}, { "LICENSE": "text" })).notices;
   assert.deepEqual(notices, [{ package: "lib", path: "LICENSE", text: "text" }]);
 });
@@ -118,9 +118,9 @@ test("SVG identifiers are unique per component and keep their references", async
     "index.tsx": icon("One") + icon("Two") + 'export function Three(){return <div id="g" aria-controls="g"/>}'
   }));
   const text = result.components[0].document.components.map(item => JSON.stringify(item.content));
-  assert.ok(text[0].includes('"lib-One-t lib-One-g"') && text[0].includes('"#lib-One-g"') && text[0].includes('"url(#lib-One-g)"'), text[0]);
+  assert.ok(text[0].includes('"lib-index-One-t lib-index-One-g"') && text[0].includes('"#lib-index-One-g"') && text[0].includes('"url(#lib-index-One-g)"'), text[0]);
   assert.ok(text[0].includes("url('#other')"));
-  assert.ok(text[1].includes('"url(#lib-Two-g)"') && !text[1].includes("One"));
+  assert.ok(text[1].includes('"url(#lib-index-Two-g)"') && !text[1].includes("One"));
   assert.ok(!text[2].includes("lib-"));
 });
 
