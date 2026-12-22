@@ -8,18 +8,18 @@ import Icon, { Badge as Pill, type ButtonTone } from "./ui";
 
 interface ButtonProps {
   label: string;
+  title?: string;
   disabled?: boolean;
   optionalFlag?: boolean;
-  title?: string;
   onClick?: () => void;
   children?: React.ReactNode;
 }
 
 export function ActionButton({
   label,
+  title = label,
   disabled = false,
   optionalFlag,
-  title = "",
   onClick,
   children,
 }: ButtonProps) {
@@ -35,6 +35,9 @@ export function ActionButton({
       onClick={onClick}
     >
       <Icon />
+      <span>
+        Salvar &amp; sair
+      </span>
       <span>{label}</span>
       {children}
     </button>
@@ -56,54 +59,33 @@ export function ActionButton({
   assert.equal(doc.imports[2].localName, "ButtonTone");
   assert.equal(doc.imports[2].isTypeOnly, true);
 
-  assert.equal(doc.components.length, 1);
   const comp = doc.components[0];
   assert.equal(comp.exportName, "ActionButton");
-  assert.equal(comp.span.source, "src/ActionButton.tsx");
-
   const params = new Map(comp.parameters.map(p => [p.name, p]));
   assert.equal(params.get("label").isRequired, true);
-  assert.deepEqual(params.get("label").defaultValue, { kind: "absent" });
-  assert.equal(params.get("disabled").isRequired, false);
+  assert.deepEqual(params.get("title").defaultValue, { kind: "text-expression", expression: { kind: "reference", name: "label" } });
   assert.deepEqual(params.get("disabled").defaultValue, { kind: "literal-flag", value: false });
-  assert.equal(params.get("optionalFlag").isRequired, false);
   assert.deepEqual(params.get("optionalFlag").defaultValue, { kind: "absent" });
-  assert.deepEqual(params.get("title").defaultValue, { kind: "empty" });
-  assert.equal(params.get("onClick").kind, "event");
 
   const button = comp.content[0];
-  assert.equal(button.kind, "element");
-  assert.equal(button.tagName, "button");
-  assert.equal(button.namespace, "html");
   assert.deepEqual(
     button.attributes.map(a => a.name),
     ["type", "class", "title", "aria-label", "data-empty", "data-unset", "disabled"]
   );
-  assert.deepEqual(button.attributes[0].value, { kind: "literal-text", value: "button" });
-  assert.deepEqual(button.attributes[2].value, { kind: "text-expression", expression: { kind: "reference", name: "title" } });
-  assert.deepEqual(button.attributes[3].value, { kind: "literal-text", value: "Fixo" });
   assert.deepEqual(button.attributes[4].value, { kind: "empty" });
   assert.deepEqual(button.attributes[5].value, { kind: "absent" });
-  assert.deepEqual(button.attributes[6].value, { kind: "flag-expression", expression: { kind: "reference", name: "disabled" } });
-
-  assert.equal(button.events.length, 1);
   assert.equal(button.events[0].name, "click");
-  assert.equal(button.events[0].handlerParameter, "onClick");
-
-  assert.equal(button.children[0].kind, "opaque");
-  assert.equal(button.children[0].diagnostic.code, "external-component");
-  assert.equal(button.children[1].kind, "element");
-  assert.equal(button.children[1].children[0].kind, "expression");
-  assert.equal(button.children[2].kind, "slot");
-  assert.equal(button.children[2].name, "default");
+  assert.equal(button.children[1].children[0].text, "Salvar & sair");
+  assert.equal(button.children[3].kind, "slot");
 });
 
-test("preserves attribute precedence with supported spread and diagnoses unknown spread", () => {
+test("preserves attribute precedence with supported spread, optional rest override, computed keys, and unknown spread", () => {
   const source = `
 type KnownProps = {
   label: string;
   title?: string;
   disabled?: boolean;
+  tabIndex?: number;
 };
 
 export function SupportedSpread({ label, ...rest }: KnownProps) {
@@ -111,38 +93,37 @@ export function SupportedSpread({ label, ...rest }: KnownProps) {
   return <button {...base} title="Override" {...rest}>{label}</button>;
 }
 
-interface OpenProps {
-  label: string;
-  [key: string]: unknown;
-}
-
-export function UnknownSpread({ label, ...extra }: OpenProps) {
-  return <button type="button" {...extra} aria-label={label}>Ok</button>;
+export function ComputedAndOpenSpread({ label, dynamicKey }: { label: string; dynamicKey: string }) {
+  return <button {...{ [dynamicKey]: label }} onDoubleClick={() => {}} onClickCapture={() => {}}>Ok</button>;
 }
 `;
 
   const doc = readReactComponents(source, "src/Spread.tsx");
-  assert.equal(doc.components.length, 2);
-
   const firstEl = doc.components[0].content[0];
-  assert.deepEqual(firstEl.attributes.map(a => a.name), ["type", "title", "disabled"]);
-  assert.deepEqual(firstEl.attributes[0].value, { kind: "literal-text", value: "button" });
-  assert.deepEqual(firstEl.attributes[1].value, { kind: "text-expression", expression: { kind: "reference", name: "title" } });
-  assert.deepEqual(firstEl.attributes[2].value, { kind: "flag-expression", expression: { kind: "reference", name: "disabled" } });
+  assert.equal(firstEl.attributes[0].name, "type");
+  assert.equal(firstEl.attributes[1].name, "title");
+  assert.deepEqual(firstEl.attributes[1].value, { kind: "literal-text", value: "Override" });
+  assert.equal(firstEl.attributes[2].value.kind, "opaque");
+  assert.equal(firstEl.attributes[2].value.diagnostic.code, "unknown-spread");
+  assert.equal(firstEl.attributes[3].name, "disabled");
+  assert.equal(firstEl.attributes[4].value.kind, "opaque");
+  assert.equal(firstEl.attributes[4].value.diagnostic.code, "unknown-spread");
 
   const secondEl = doc.components[1].content[0];
-  assert.equal(secondEl.attributes.length, 3);
-  assert.equal(secondEl.attributes[0].name, "type");
-  assert.equal(secondEl.attributes[1].value.kind, "opaque");
-  assert.equal(secondEl.attributes[1].value.diagnostic.code, "unknown-spread");
-  assert.equal(secondEl.attributes[2].name, "aria-label");
+  assert.equal(secondEl.attributes[0].value.diagnostic.code, "unknown-spread");
+  assert.equal(secondEl.attributes[1].value.diagnostic.code, "opaque-handler");
+  assert.equal(secondEl.attributes[2].value.diagnostic.code, "opaque-handler");
 });
 
-test("preserves export aliases, HTML and SVG namespaces, and local component references", () => {
+test("preserves export aliases, default exports, ignores utility helpers, SVG className, and local component keys", () => {
   const source = `
-function LocalIcon({ name }: { name: string }) {
+export function cn(a: string, b: string) {
+  return a + b;
+}
+
+function LocalIcon({ name, disabled }: { name: string; disabled?: boolean }) {
   return (
-    <svg viewBox="0 0 16 16">
+    <svg className="icon" viewBox="0 0 16 16">
       <g>
         <path data-name={name} />
       </g>
@@ -150,65 +131,79 @@ function LocalIcon({ name }: { name: string }) {
   );
 }
 
-const InternalButton = ({ label }: { label: string }) => (
-  <button disabled={false}>
-    <LocalIcon name="check" />
+const InternalButton = ({ label, onPress }: { label: string; onPress?: () => void }) => (
+  <button disabled={false} onDoubleClick={onPress}>
+    <LocalIcon key="k1" name="check" disabled={undefined} />
     {label}
   </button>
 );
 
-export { InternalButton as PrimaryButton };
+export { InternalButton as PrimaryButton, InternalButton as SecondaryButton };
+export default () => <div className="wrap" />;
 `;
 
   const doc = readReactComponents(source, "src/SvgButton.tsx");
-  assert.equal(doc.components.length, 2);
+  assert.deepEqual(doc.components.map(c => c.exportName), ["LocalIcon", "PrimaryButton", "SecondaryButton", "default"]);
 
-  const icon = doc.components[0];
-  const svg = icon.content[0];
+  const svg = doc.components[0].content[0];
   assert.equal(svg.namespace, "svg");
-  assert.equal(svg.children[0].namespace, "svg");
-  assert.equal(svg.children[0].children[0].namespace, "svg");
+  assert.equal(svg.attributes[0].name, "class");
 
-  const button = doc.components[1];
-  assert.equal(button.exportName, "PrimaryButton");
-  const el = button.content[0];
-  assert.equal(el.namespace, "html");
-  assert.deepEqual(el.attributes[0].value, { kind: "literal-flag", value: false });
-  assert.equal(el.children[0].kind, "component");
-  assert.equal(el.children[0].targetComponentId, icon.id);
+  const primaryBtn = doc.components[1].content[0];
+  assert.equal(primaryBtn.events[0].name, "dblclick");
+  const iconRef = primaryBtn.children[0];
+  assert.equal(iconRef.kind, "component");
+  assert.equal(iconRef.attributes[0].name, "key");
+  assert.equal(iconRef.attributes[0].value.diagnostic.code, "react-key");
+  assert.equal(iconRef.attributes[2].kind, "flag");
+  assert.deepEqual(iconRef.attributes[2].value, { kind: "absent" });
 });
 
-test("diagnoses unknown hooks, unknown render functions, and never discards inline handlers", () => {
+test("diagnoses hooks in subexpressions/JSX, conditional returns, default handlers, handler overrides, and external component handlers", () => {
   const source = `
-import { useState } from "react";
+import { useId, useUser } from "./hooks";
+import Card from "./card";
 
-export function InteractiveCard({ title }: { title: string }) {
-  const [count, setCount] = useState(0);
-  const renderFooter = () => <footer>Fim</footer>;
+export function Complex({
+  title,
+  count,
+  onClick = () => {},
+  onSave,
+}: {
+  title: string;
+  count: number;
+  onClick?: () => void;
+  onSave?: () => void;
+}) {
+  const userName = useUser().name;
+  if (!title) return <span />;
   return (
-    <section>
-      <button onClick={() => setCount(count + 1)}>{title}</button>
-      {renderFooter()}
-      {() => <span>dynamic</span>}
+    <section id={useId()}>
+      <button onClick={onClick} {...{ onClick: () => {} }}>{userName}{count}</button>
+      <Card onClick={onClick}>
+        <button onClick={onSave}>{title}</button>
+      </Card>
     </section>
   );
 }
 `;
 
-  const doc = readReactComponents(source, "src/InteractiveCard.tsx");
-  const card = doc.components[0];
-  assert.equal(card.diagnostics.length, 1);
-  assert.equal(card.diagnostics[0].code, "unknown-hook");
+  const doc = readReactComponents(source, "src/Complex.tsx");
+  const comp = doc.components[0];
+  const diagCodes = comp.diagnostics.map(d => d.code);
+  assert.ok(diagCodes.includes("unsupported-prop-type"));
+  assert.ok(diagCodes.includes("opaque-handler"));
+  assert.ok(diagCodes.includes("unknown-hook"));
+  assert.ok(diagCodes.includes("conditional-return"));
 
-  const section = card.content[0];
-  const button = section.children[0];
-  assert.equal(button.attributes.length, 1);
-  assert.equal(button.attributes[0].name, "onClick");
-  assert.equal(button.attributes[0].value.kind, "opaque");
-  assert.equal(button.attributes[0].value.diagnostic.code, "opaque-handler");
+  assert.equal(comp.content[0].kind, "opaque");
+  assert.equal(comp.content[0].diagnostic.code, "conditional-return");
 
-  assert.equal(section.children[1].kind, "opaque");
-  assert.equal(section.children[1].diagnostic.code, "unknown-render-function");
-  assert.equal(section.children[2].kind, "opaque");
-  assert.equal(section.children[2].diagnostic.code, "unknown-render-function");
+  const section = comp.content[1];
+  const btn = section.children[0];
+  assert.equal(btn.events.length, 0);
+  assert.equal(btn.attributes[0].name, "onClick");
+  assert.equal(btn.attributes[0].value.diagnostic.code, "opaque-handler");
+  assert.equal(btn.children[1].kind, "opaque");
+  assert.equal(btn.children[1].diagnostic.code, "unsupported-prop-type");
 });

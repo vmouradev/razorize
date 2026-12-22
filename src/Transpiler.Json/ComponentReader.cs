@@ -404,7 +404,7 @@ public static class ComponentReader
         {
             var itemPath = $"{path}[{index++}]";
             CheckFields(item, itemPath, "localName", "importedName", "specifier", "kind", "isTypeOnly", "span");
-            var localName = ReadIdentifierString(Required(item, "localName", itemPath), $"{itemPath}.localName");
+            var localName = ReadImportLocalName(Required(item, "localName", itemPath), $"{itemPath}.localName");
             var importedName = ReadNonBlankString(Required(item, "importedName", itemPath), $"{itemPath}.importedName");
             var specifier = ReadNonBlankString(Required(item, "specifier", itemPath), $"{itemPath}.specifier");
             var kind = ReadImportKind(Required(item, "kind", itemPath), $"{itemPath}.kind");
@@ -491,6 +491,25 @@ public static class ComponentReader
     {
         var text = ReadString(element, path);
         return JsonInput.IsIdentifier(text) ? text : throw Structure(path);
+    }
+
+    private static string ReadImportLocalName(JsonElement element, string path)
+    {
+        var text = ReadString(element, path);
+        if (text.Length == 0 || char.IsAsciiDigit(text[0]))
+        {
+            throw Structure(path);
+        }
+
+        foreach (var ch in text)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch) && ch != '_' && ch != '$')
+            {
+                throw Structure(path);
+            }
+        }
+
+        return text;
     }
 
     private static void CheckFields(JsonElement node, string path, params ReadOnlySpan<string> allowed)

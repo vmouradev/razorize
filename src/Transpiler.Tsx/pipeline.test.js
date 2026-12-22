@@ -138,3 +138,34 @@ export function ActionButton({ label, disabled = false, onClick, children }: Pro
   assert.deepEqual(summary.components[0].references, ["disabled", "onClick", "disabled", "label"]);
   assert.deepEqual(summary.diagnostics.map(item => item.code), ["unknown-hook", "external-component"]);
 });
+
+test("sends composed local React components with SVG className, key, default prop reference, and $ import to C#", () => {
+  const source = `
+import $ from "jquery";
+
+function LocalIcon({ name, disabled }: { name: string; disabled?: boolean }) {
+  return <svg className="ico"><path data-name={name} /></svg>;
+}
+
+export function CardButton({ label, title = label, onPress }: { label: string; title?: string; onPress?: () => void }) {
+  return (
+    <button title={title} onDoubleClick={onPress}>
+      <LocalIcon key="k1" name="ok" disabled={undefined} />
+      {label}
+    </button>
+  );
+}
+`;
+
+  const reader = run(process.execPath, cli, source, "--component", "--source", "src/CardButton.tsx");
+  assert.equal(reader.status, 0, reader.stderr);
+
+  const analysis = run("dotnet", inspector, reader.stdout, "--component");
+  assert.equal(analysis.status, 0, analysis.stderr);
+
+  const summary = JSON.parse(analysis.stdout);
+  assert.equal(summary.imports[0].localName, "$");
+  assert.equal(summary.components.length, 2);
+  assert.equal(summary.components[1].exportName, "CardButton");
+  assert.deepEqual(summary.diagnostics.map(item => item.code), ["react-key"]);
+});
