@@ -8,7 +8,15 @@ O núcleo trabalha com uma representação intermediária tipada. Os leitores tr
 
 ## Estado do projeto
 
-O núcleo representa literais, referências e expressões condicionais. O analisador identifica os nomes usados pela condição e pelos dois ramos sem executar o código de origem. A leitura de bibliotecas e a geração de Razor ainda não estão integradas.
+O núcleo representa expressões tipadas e o modelo intermediário de componentes (componentes, elementos HTML/SVG, atributos, eventos, conteúdo, slots, diagnósticos opacos e intervalos de origem), sem dependência de Razor, JSX ou JSON. Os analisadores coletam referências, preservam diagnósticos opacos e comparam equivalência semântica entre origens distintas. A geração de Razor ainda não está integrada.
+
+## Modelo intermediário de componentes
+
+`Transpiler.Core.Components` define o modelo tipado independente de framework (`ComponentModule`, `ComponentModel`, `ComponentParameter`, `UiNode`, `UiAttributeBinding`, `AttributeValue`, `UiEvent`, `UiDiagnostic` e `SourceSpan`). `AttributeValue` diferencia explicitamente texto literal (`LiteralText`), valor calculado (`TextExpression`/`FlagExpression`), inexistência (`Absent`), vazio (`Empty`), falso (`Flag(false)`) e recurso opaco (`Opaque`).
+
+`Transpiler.Json.ComponentReader` lê o contrato JSON UTF-8 versionado separadamente do contrato de expressões (`componentSchemaVersion: 1` e `expressionSchemaVersion: 1`), reutilizando a validação estrita de expressões v1 (`ExpressionReader` continua aceito sem alterações). Identidades repetidas (`duplicate-id`), referências sem destino (`unknown-reference`), atributos incompatíveis (`incompatible-attribute`), versões não reconhecidas (`unsupported-version`) e chaves duplicadas (`duplicate`) são rejeitados sem ecoar valores literais, enquanto diagnósticos de recursos opacos são preservados.
+
+`ComponentEquivalence.AreEquivalent` permite comparar dois modelos produzidos por origens distintas (como TSX e Vue) ignorando apenas os intervalos de origem.
 
 ## Exemplo
 
