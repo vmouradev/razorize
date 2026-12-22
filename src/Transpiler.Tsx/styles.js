@@ -1,0 +1,323 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import postcss from "postcss";
+import selectorParser from "postcss-selector-parser";
+import { compile } from "tailwindcss";
+
+const packages = createRequire(import.meta.url);
+const inherited = new Set(`accent-color border-collapse border-spacing caption-side caret-color color color-scheme cursor
+  direction empty-cells font font-family font-feature-settings font-kerning font-language-override font-optical-sizing
+  font-palette font-size font-size-adjust font-stretch font-style font-synthesis font-variant font-variant-alternates
+  font-variant-caps font-variant-east-asian font-variant-emoji font-variant-ligatures font-variant-numeric
+  font-variant-position font-variation-settings font-weight font-width hanging-punctuation hyphenate-character
+  hyphenate-limit-chars hyphens image-rendering letter-spacing line-break line-height list-style list-style-image
+  list-style-position list-style-type orphans overflow-wrap paint-order pointer-events print-color-adjust quotes
+  ruby-position scrollbar-color stroke stroke-width fill tab-size text-align text-align-last text-indent text-justify
+  text-rendering text-shadow text-size-adjust text-transform text-underline-offset text-underline-position text-wrap
+  text-wrap-mode text-wrap-style visibility white-space white-space-collapse widows word-break word-spacing writing-mode
+  -moz-osx-font-smoothing -webkit-font-smoothing -webkit-tap-highlight-color -webkit-text-fill-color
+  -webkit-text-size-adjust -webkit-text-stroke`.split(/\s+/));
+const conditional = new Set(["media", "supports", "container", "layer", "starting-style"]);
+const pageTargets = ["html", "body", "theme"];
+const customName = /var\(\s*(--[\w-]+)/g;
+
+const isKeyframes = node => /^(?:-\w+-)?keyframes$/i.test(node.name);
+const isAlternative = node => node.type === "pseudo" && /^:(?:is|where)$/i.test(node.value);
+const isShadowOrGlobal = node => node.type === "pseudo" &&
+  /^(?::host|:deep|::v-deep|:global|:slotted|::slotted|::part|::view-transition)/i.test(node.value);
+
+function subject(selector) {
+  const last = selector.nodes.findLastIndex(node => node.type === "combinator");
+  return selector.nodes.slice(last + 1).filter(node => node.type !== "comment");
+}
+
+function pageTarget(selector) {
+  const nodes = subject(selector);
+  for (const node of nodes) {
+    if (node.type === "tag" && /^(?:html|body)$/i.test(node.value)) return node.value.toLowerCase();
+    if (node.type === "pseudo" && node.value.toLowerCase() === ":root") return "html";
+    if (isAlternative(node)) {
+      const targets = new Set(node.nodes.map(pageTarget));
+      if (targets.size > 1) return "mixed";
+      if (!targets.has(null)) return [...targets][0];
+    }
+  }
+  return null;
+}
+
+export async function expandTailwind(source, classes) {
+  const compiler = await compile(source, {
+    base: "/",
+    async loadStylesheet(id, base) {
+      if (!/^tailwindcss(?:\/(?:index|theme|preflight|utilities)(?:\.css)?)?$/.test(id)) {
+        throw new Error(`Stylesheet '${id}' is not part of the pinned Tailwind package.`);
+      }
+      const path = id === "tailwindcss" ? "tailwindcss/index.css" : id.replace(/(?:\.css)?$/, ".css");
+      return { path: id, base, content: readFileSync(packages.resolve(path), "utf8") };
+    }
+  });
+  return compiler.build(classes);
+}
+
+export function collectClasses(components) {
+  const classes = new Set();
+  const diagnostics = [];
+  function report(span) {
+    diagnostics.push({
+      code: "dynamic-class", line: span.startLine, column: span.startColumn,
+      message: "Class names depend on a value that is unknown during conversion."
+    });
+  }
+  const add = text => text.split(/\s+/).filter(Boolean).forEach(name => classes.add(name));
+  function readExpression(expression, span) {
+    if (expression.kind === "literal") add(expression.value);
+    else if (expression.kind === "conditional") {
+      readExpression(expression.whenTrue, span);
+      readExpression(expression.whenFalse, span);
+    } else report(span);
+  }
+  function visit(node) {
+    if (Array.isArray(node)) node.forEach(visit);
+    else if (node && typeof node === "object") {
+      if (node.name === "class" && node.value?.kind) {
+        const { kind, value, expression } = node.value;
+        if (kind === "literal-text") add(value);
+        else if (kind === "text-expression") readExpression(expression, node.span);
+        else if (kind === "opaque") report(node.span);
+      }
+      Object.values(node).forEach(visit);
+    }
+  }
+  visit(components.map(component => component.content));
+  return { classes: [...classes].sort(), diagnostics };
+}
+
+export async function convertStyles(source, { scope, classes = [] } = {}) {
+  if (!/^[a-z][a-z0-9-]*$/.test(scope ?? "")) {
+    throw Object.assign(new Error("Scope must start with a letter and use lowercase letters, digits or hyphens."),
+      { code: "option", line: 1, column: 1 });
+  }
+  const diagnostics = [];
+  const isTailwind = /@import\s+["']tailwindcss|@tailwind\b/.test(source);
+  function report(code, message, node) {
+    const start = isTailwind ? undefined : node?.source?.start;
+    diagnostics.push({ code, line: start?.line ?? 1, column: start?.column ?? 1, message });
+  }
+
+  let root;
+  try {
+    root = postcss.parse(isTailwind ? await expandTailwind(source, classes) : source);
+  } catch (error) {
+    if (error.name === "CssSyntaxError" && !isTailwind) {
+      throw Object.assign(new Error("Invalid CSS."), { code: "invalid-css", line: error.line, column: error.column });
+    }
+    report("unsupported-tailwind", error.message);
+    root = postcss.root();
+  }
+
+  const marker = `[data-ui="${scope}"]`;
+  const scoped = `:where(${marker})`;
+  const topmost = `:where(${marker}:not(${marker} *))`;
+  const tokens = new Map();
+  const conditions = new Set();
+  const states = new Set();
+  const themes = new Set();
+  const resources = new Set();
+  const names = new Set();
+  const layers = new Set();
+  const pageStyles = [];
+  const pageRules = Object.fromEntries(pageTargets.map(target => [target, []]));
+  const known = new Set(classes);
+  const rootTokens = new Set();
+
+  root.walkAtRules("layer", rule => {
+    if (!rule.params) return;
+    for (const name of rule.params.split(",")) layers.add(name.trim());
+  });
+  const keyframes = new Set();
+  root.walkAtRules(rule => { if (isKeyframes(rule)) keyframes.add(rule.params.replace(/^["']|["']$/g, "")); });
+
+  function isInKeyframes(node) {
+    for (let parent = node.parent; parent; parent = parent.parent) {
+      if (parent.type === "atrule" && isKeyframes(parent)) return true;
+    }
+    return false;
+  }
+
+  const animated = new Set();
+  root.walkDecls(/^(?:-\w+-)?animation(?:-name)?$/i, decl => {
+    for (const [, name] of decl.value.matchAll(customName)) animated.add(name);
+  });
+  for (let size = -1; size !== animated.size;) {
+    size = animated.size;
+    root.walkDecls(/^--/, decl => {
+      if (animated.has(decl.prop)) for (const [, name] of decl.value.matchAll(customName)) animated.add(name);
+    });
+  }
+
+  root.walkDecls(decl => {
+    if (animated.has(decl.prop) || /^(?:-\w+-)?animation(?:-name)?$/i.test(decl.prop)) {
+      decl.value = decl.value.replace(/((?:^|[\s,])["']?)([\w-]+)(?=$|[\s,)"'])/g,
+        (match, before, name) => keyframes.has(name) ? `${before}${scope}-${name}` : match);
+    }
+    for (const [, , reference] of [
+      ...decl.value.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi),
+      ...(/image-set\(/i.test(decl.value) ? decl.value.matchAll(/(?<!url\(\s*|type\(\s*)(["'])(.*?)\1/gi) : [])
+    ]) {
+      if (/^(?:data:|#)/i.test(reference)) continue;
+      resources.add(reference);
+      report("unresolved-resource", `Resource '${reference}' must be resolved before distribution.`, decl);
+    }
+    if (decl.prop.startsWith(`--${scope}-`) || new RegExp(`var\\(\\s*--${scope}-`).test(decl.value)) {
+      report("token-collision", `Custom properties starting with '--${scope}-' are reserved for consumer overrides.`, decl);
+    }
+  });
+
+  root.walkRules(rule => {
+    if (isInKeyframes(rule)) return;
+    selectorParser().astSync(rule.selector).each(selector => {
+      if (pageTarget(selector) !== "html") return;
+      rule.walkDecls(/^--/, decl => { rootTokens.add(decl.prop); });
+    });
+  });
+
+  root.walkAtRules(rule => {
+    if (isKeyframes(rule)) rule.params = `${scope}-${rule.params.replace(/^["']|["']$/g, "")}`;
+    else if (rule.name === "property") {
+      if (!rule.params.startsWith("--tw-")) {
+        report("global-property", `Registering '${rule.params}' would affect the whole page.`, rule);
+      }
+    } else if (conditional.has(rule.name)) {
+      if (rule.name !== "layer") conditions.add(`@${rule.name} ${rule.params}`.trim());
+    } else if (rule.name !== "font-face" && rule.name !== "charset") {
+      report("unsupported-at-rule", `At-rule '@${rule.name}' cannot be isolated.`, rule);
+    }
+  });
+
+  function chainOf(rule) {
+    const chain = [];
+    for (let parent = rule.parent; parent.type !== "root"; parent = parent.parent) chain.unshift(parent);
+    return chain;
+  }
+
+  function pageRule(rule, target, selectors) {
+    const chain = chainOf(rule);
+    const conditionNames = chain.filter(node => node.name !== "layer").map(node => `@${node.name} ${node.params}`);
+    if (rule.some(node => node.type === "rule") || chain.some(node => node.type === "rule")) {
+      report("unsupported-nesting", "Nested selectors inside page styles are not supported.", rule);
+      return;
+    }
+    const copy = rule.clone({ selectors: selectors.map(selector => `${selector} ${topmost}`) });
+    copy.walkDecls(decl => {
+      const isToken = decl.prop.startsWith("--");
+      if (!isToken && !inherited.has(decl.prop.toLowerCase())) {
+        pageStyles.push({ selector: selectors.join(", "), property: decl.prop, value: decl.value });
+        if (decl.prop.toLowerCase() === "all") report("unsupported-page-style", "Page reset 'all' cannot be isolated.", decl);
+        decl.remove();
+        return;
+      }
+      if (decl.important) report("important-page-style", "Important page styles would override component rules.", decl);
+      if (target === "html" && /^font(?:-size)?$/i.test(decl.prop) &&
+          !(decl.prop.toLowerCase() === "font-size" && /^(?:100%|16px|1rem)$/.test(decl.value))) {
+        report("root-font-size", "Changing the root font size changes every rem on the page.", decl);
+      }
+      if (!isToken) return;
+      const value = decl.value.trim();
+      const override = `--${scope}-${decl.prop.slice(2)}`;
+      if (!tokens.has(decl.prop)) tokens.set(decl.prop, { name: decl.prop, override, values: [] });
+      const inner = [];
+      for (let parent = decl.parent; parent !== copy; parent = parent.parent) inner.unshift(`@${parent.name} ${parent.params}`);
+      tokens.get(decl.prop).values.push({
+        selector: selectors.join(", "), conditions: [...conditionNames, ...inner], value
+      });
+      decl.value = `var(${override}, ${value})`;
+    });
+    copy.walkAtRules(node => { if (!node.nodes?.length) node.remove(); });
+    if (!copy.nodes.length) return;
+    let wrapped = copy;
+    for (const parent of chain.toReversed()) wrapped = parent.clone({ nodes: [wrapped] });
+    pageRules[target].push(wrapped);
+  }
+
+  function isTheme(rule, selector) {
+    const nodes = subject(selector);
+    const properties = [];
+    rule.walkDecls(decl => { properties.push(decl.prop); });
+    const isTokenRule = properties.some(name => rootTokens.has(name));
+    return isTokenRule && nodes.length > 0 &&
+      nodes.every(node => node.type === "attribute" || (node.type === "class" && !known.has(node.value)));
+  }
+
+  const rules = [];
+  root.walkRules(rule => { if (!isInKeyframes(rule)) rules.push(rule); });
+  for (const rule of rules) {
+    const kept = [];
+    const pages = new Map();
+    const tree = selectorParser().astSync(rule.selector);
+    tree.walkPseudos(node => { if (!selectorParser.isPseudoElement(node) && !node.nodes.length && node.value !== ":root") states.add(node.value); });
+    tree.walkClasses(node => { names.add(node.value); });
+    const selectors = tree.nodes.filter(selector =>
+      tree.nodes.length === 1 || !subject(selector).some(node => node.value === ":host"));
+    for (const selector of selectors) {
+      const text = selector.toString().trim();
+      const target = pageTarget(selector);
+      let isUnsafe = target === "mixed";
+      selector.walk(node => { if (isShadowOrGlobal(node)) isUnsafe = true; });
+      if (isUnsafe) {
+        report("unscopable-selector", `Selector '${text}' cannot be limited to the converted components.`, rule);
+        continue;
+      }
+      if (target) {
+        if (/^(?:html|:root)[.[:]/i.test(text)) themes.add(text);
+        pages.set(target, [...pages.get(target) ?? [], text]);
+        continue;
+      }
+      if (isTheme(rule, selector)) {
+        themes.add(text);
+        pages.set("theme", [...pages.get("theme") ?? [], text]);
+      }
+      const nodes = subject(selector);
+      const last = nodes.at(-1);
+      const element = nodes.find(node => selectorParser.isPseudoElement(node));
+      const scopeNode = selectorParser().astSync(scoped).first.first.clone();
+      if (last) last.spaces.after = "";
+      if (element) {
+        scopeNode.spaces.before = element.spaces.before;
+        element.spaces.before = "";
+        selector.insertBefore(element, scopeNode);
+      } else if (last) selector.insertAfter(last, scopeNode);
+      kept.push(selector.toString().trim());
+    }
+    for (const [target, list] of pages) pageRule(rule, target, list);
+    if (kept.length) rule.selectors = kept;
+    else rule.remove();
+  }
+
+  root.walkAtRules("layer", rule => {
+    if (rule.params) rule.params = rule.params.split(",").map(name => `${scope}.${name.trim()}`).join(", ");
+  });
+  const page = postcss.root();
+  const used = pageTargets.filter(target => pageRules[target].length);
+  if (used.length) {
+    page.append(postcss.atRule({
+      name: "layer",
+      params: used.flatMap(target => [...layers].map(name => `${scope}.page.${target}.${name}`)
+        .concat(`${scope}.page.${target}`)).join(", ")
+    }));
+    for (const target of used) {
+      page.append(postcss.atRule({ name: "layer", params: `${scope}.page.${target}`, nodes: pageRules[target] }));
+    }
+  }
+  root.walkAtRules(rule => { if (rule.nodes && !rule.nodes.length && rule.name !== "layer") rule.remove(); });
+  const css = [page, root].map(part => part.toString().trim()).filter(Boolean).join("\n") + "\n";
+  return {
+    css,
+    inventory: {
+      tailwind: isTailwind ? packages("tailwindcss/package.json").version : null,
+      tokens: [...tokens.values()], themes: [...themes], conditions: [...conditions], states: [...states].sort(),
+      keyframes: [...keyframes], resources: [...resources], classes: [...known].sort(),
+      unmatchedClasses: [...known].filter(name => !names.has(name)).sort(), pageStyles
+    },
+    diagnostics
+  };
+}
