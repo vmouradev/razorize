@@ -26,7 +26,7 @@ Use `--component` (com `--source <arquivo>` opcional) em `src/Transpiler.Tsx/cli
 $tsx | node src/Transpiler.Tsx/cli.js --component --source src/ActionButton.tsx | dotnet tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll --component
 ```
 
-O leitor preserva ordem de precedência dos atributos (expandindo spreads com conjunto finito de chaves conhecido e mantendo spreads desconhecidos como opacos na posição original), conserva handlers de eventos (referência de parâmetro como `UiEvent` ou handler inline como `opaque-handler`), traduz `children` para `SlotNode("default")` traduz `useState` booleano para estado local, diagnostica os demais hooks (`unknown-hook`), funções de renderização (`unknown-render-function`) e componentes importados externos (`external-component`) sem executar o módulo React.
+O leitor preserva ordem de precedência dos atributos (expandindo spreads com conjunto finito de chaves conhecido e mantendo spreads desconhecidos como opacos na posição original), conserva handlers de eventos (referência de parâmetro como `UiEvent` ou handler inline como `opaque-handler`), traduz `children` para `SlotNode("default")` traduz `useState` booleano para estado local e `useId` para um identificador por instância, diagnostica os demais hooks (`unknown-hook`), funções de renderização (`unknown-render-function`) e componentes importados externos (`external-component`) sem executar o módulo React.
 
 ## Gerar um componente Razor
 
@@ -145,6 +145,27 @@ Cada item de `resources` informa o nome de saída, o SHA-256, o tamanho e as ori
 A licença vem de um arquivo `.license` ao lado do recurso, no formato REUSE, ou do `package.json` mais próximo. `missing-license` indica ausência de licença, e `license-review` indica uma expressão SPDX fora da lista de licenças reconhecidas. `notices` reúne os textos de licença dos pacotes. O campo `isDistributable` fica falso quando há qualquer diagnóstico. A verificação lê a licença declarada e não substitui uma revisão jurídica.
 
 Famílias declaradas em `@font-face` e IDs de SVG embutido recebem o escopo no nome. As fontes usadas sem declaração aparecem em `fonts.external`. Endereços remotos geram `external-url`, e SVGs com scripts ou eventos geram `embedded-script`.
+
+## Semântica e acessibilidade
+
+Atributos `aria-*` e `data-*`, `draggable`, `spellCheck` e `contentEditable` recebem o texto `true` ou `false`, como no React. Um parâmetro opcional ausente omite o atributo. Atributos de presença, como `disabled` e `hidden`, continuam booleanos. Um booleano em outro atributo, como `title`, gera `unsupported-attribute`.
+
+```tsx
+import { useId, useState } from "react";
+
+export function Disclosure({title}: {title: string}) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  return <div>
+    <button aria-expanded={open} aria-controls={`${id}-panel`} onClick={() => setOpen(!open)}>{title}</button>
+    <div id={`${id}-panel`} hidden={!open}>Conteúdo</div>
+  </div>;
+}
+```
+
+`useId` gera um identificador diferente em cada instância. Um `id` literal é preservado e se repete quando o componente aparece mais de uma vez, como na origem. O valor muda entre a pré-renderização e a renderização interativa, por isso não deve ser usado em testes ou CSS.
+
+O leitor aceita `!`, `&&` e `||` entre booleanos, números literais em atributos como `tabIndex={0}` e template literals com parâmetros de texto obrigatórios. Foco programático com `useRef` ainda gera `unknown-hook`.
 
 ## Exemplo
 
