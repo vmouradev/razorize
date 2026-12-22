@@ -76,7 +76,7 @@ export function Panel({items, mounted, hidden}: {
 
 O modelo v1 representa a montagem com `conditional` e a repetição com `keyed-list`. O parâmetro `text-list` gera `IReadOnlyList<string>`. Cada item precisa ter valor único e servir como chave explícita do elemento ou componente raiz. O Blazor usa `@key` para preservar a instância quando a posição muda. A renderização sinaliza `duplicate-key` para chaves repetidas.
 
-O atributo `hidden` mantém os filhos montados. Quando `mounted` fica falso, o bloco `@if` remove as instâncias. Listas de objetos, chaves por índice e templates com contexto desconhecido continuam fora do subconjunto suportado.
+O atributo `hidden` mantém os filhos montados. Quando `mounted` fica falso, o bloco `@if` remove as instâncias. A lista deve ser consumida no componente que a recebe. Repasse de listas para outro componente local, listas de objetos, chaves por índice e templates com contexto desconhecido continuam fora do subconjunto suportado.
 
 ## Exemplo
 

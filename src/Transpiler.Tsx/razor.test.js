@@ -186,10 +186,41 @@ test("guarded fragments keep sibling key scopes separate and preserve text", t =
     Console.WriteLine(view.ToHtmlString());`), ["<b>x&amp;y</b><i>x&amp;y</i>"]);
 });
 
+test("SVG text is preserved inside conditional and keyed code blocks", t => {
+  const result = emit(read(`export function Chart({on, items}:{on:boolean; items:string[]}) {
+    return <svg>{on && <text>Title</text>}{items.map(x => <text key={x}>{x}</text>)}</svg>
+  }`));
+  assert.deepEqual(render(t, result, `
+    var values = new Dictionary<string, object?> { ["Items"] = new[] { "x" }, ["On"] = true };
+    var view = await renderer.RenderComponentAsync<Chart>(ParameterView.FromDictionary(values));
+    Console.WriteLine(view.ToHtmlString());`), ["<svg><text>Title</text><text>x</text></svg>"]);
+});
+
+test("list mutations cannot silently change the order used for rendering", () => {
+  const result = emit(read(`export function Sorted({items}:{items:string[]}) {
+    items.sort();
+    return <div>{items.map(item => <i key={item}>{item}</i>)}</div>;
+  }`), 1);
+  assert.deepEqual(result.files, []);
+});
+
 test("component cycles are diagnosed before emitting recursive markup", () => {
   const result = emit(read("export function Recursive(){return <Recursive/>}"), 1);
   assert.deepEqual(result.files, []);
   assert.equal(result.diagnostics[0].code, "component-cycle");
+});
+
+test("shared slots are forwarded once or diagnosed when their identity cannot be guaranteed", () => {
+  const result = emit(read(`
+    export function Direct({children, on}:{children:React.ReactNode; on:boolean}) {
+      return on ? <>{children}</> : <>{children}</>;
+    }
+    export function NestedSlot({children, on}:{children:React.ReactNode; on:boolean}) {
+      return on ? <div>{children}</div> : <div>{children}</div>;
+    }`), 1);
+  assert.deepEqual(result.files.map(file => file.relativePath), ["Direct.razor"]);
+  assert.equal(result.files[0].content.match(/@\(ChildContent\)/g).length, 1);
+  assert.equal(result.diagnostics[0].code, "unsupported-slot-identity");
 });
 
 test("case insensitive collisions are resolved consistently for parameters and file names", () => {

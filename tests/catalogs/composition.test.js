@@ -11,9 +11,10 @@ import { chromium } from "playwright";
 const catalog = import.meta.dirname;
 const root = resolve(catalog, "../..");
 const source = `export function EditItem({label, title="default"}:{label:string; title?:string}) { return <input data-id={label} title={title}/>; }
-export function Choice({first}:{first:boolean}) {
-  return first ? <><EditItem label="left" title="initial"/><span>left</span></>
-    : <><EditItem label="right"/><span>right</span></>;
+export function Frame({children}:{children:React.ReactNode}) { return <aside>{children}</aside> }
+export function Choice({first, names}:{first:boolean; names:string[]}) {
+  return first ? <><Frame><EditItem label="left" title="initial"/></Frame><main>{names.map(n => <input key={n} data-id={n}/>)}</main></>
+    : <><Frame><EditItem label="right"/></Frame><main>{names.map(n => <input key={n} data-id={n}/>)}</main></>;
 }
 export function Panel({items, mounted, hidden}:{items:string[];mounted:boolean;hidden:boolean}) { return <section hidden={hidden}>{mounted && <div>{items.map(item => <EditItem key={item} label={item}/>)}</div>}</section>; }`;
 
@@ -76,7 +77,7 @@ async function renderReact(page) {
           <button id="advance" data-step={step} onClick={() => advance(step + 1)}>Next</button>
           <button id="measure" onClick={() => measure({ step, count: disposals })}>Measure</button>
           <output data-step={measurement.step}>{measurement.count}</output>
-          <Choice first={step === 0}/>
+          <Choice first={step === 0} names={["other"]}/>
           <Panel items={step ? ["b", "a", "c"] : ["a", "b", "c"]}
                  mounted={step !== 4} hidden={step === 2}/>
         </>;
@@ -91,6 +92,7 @@ async function renderReact(page) {
 async function exercise(page) {
   page.setDefaultTimeout(5000);
   await page.locator('input[data-id="left"]').fill("retained");
+  await page.locator('input[data-id="other"]').fill("other-value");
   for (const id of ["a", "b", "c"]) {
     await page.locator(`input[data-id="${id}"]`).fill("edited-" + id);
   }
@@ -106,6 +108,7 @@ async function exercise(page) {
       return {
         rows: Array.from(document.querySelectorAll("section input"), input => [input.dataset.id, input.value]),
         choice: document.querySelector("input").value,
+        extra: document.querySelector("main input").value,
         title: document.querySelector("input").title,
         focus: document.activeElement.dataset.id ?? null,
         hidden: document.querySelector("section").hidden,
@@ -136,6 +139,7 @@ test("keyed Blazor composition matches React across reorder, hide, show, unmount
       assert.deepEqual(expected.map(state => state.hidden), [false, false, true, false, false, false]);
       assert.deepEqual(expected.map(state => state.disposals), [0, 0, 0, 0, 3, 3]);
       assert.ok(expected.every(state => state.choice === "retained"));
+      assert.ok(expected.every(state => state.extra === "other-value"));
       assert.deepEqual(expected.map(state => state.title),
         ["initial", "default", "default", "default", "default", "default"]);
       const page = await browser.newPage();

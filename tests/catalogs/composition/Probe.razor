@@ -4,11 +4,12 @@
 <button id="advance" data-step="@step" @onclick="Advance">Next</button>
 <button id="measure" @onclick="Measure">Measure</button>
 <output data-step="@measuredStep">@disposals</output>
-<Choice First="@(step == 0)" />
+<Choice First="@(step == 0)" Names="names" />
 <Panel Items="items" Mounted="@(step != 4)" Hidden="@(step == 2)" />
 
 @code {
     private string[] items = ["a", "b", "c"];
+    private readonly string[] names = ["other"];
     private int step;
     private int measuredStep = -1;
     private int disposals;

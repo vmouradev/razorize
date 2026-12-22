@@ -1534,6 +1534,9 @@ export function readReactComponents(source, sourceName = "input.tsx") {
     }
   });
 
+  const MUTATING_ARRAY_METHODS = new Set([
+    "copyWithin", "fill", "pop", "push", "reverse", "shift", "sort", "splice", "unshift"
+  ]);
   const MUTATING_OBJECT_METHODS = new Set([
     "assign",
     "defineProperty",
@@ -1646,9 +1649,13 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           collectTargetRootIdentifier(node.operand, mutatedIds);
         } else if (ts.isDeleteExpression(node)) {
           collectTargetRootIdentifier(node.expression, mutatedIds);
-        } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        } else if (ts.isCallExpression(node)) {
           const callee = unwrap(node.expression);
+          if (ts.isPropertyAccessExpression(callee) && MUTATING_ARRAY_METHODS.has(callee.name.text)) {
+            collectTargetRootIdentifier(callee.expression, mutatedIds);
+          }
           if (
+            node.arguments.length >= 1 &&
             ts.isPropertyAccessExpression(callee) &&
             ts.isIdentifier(callee.expression) &&
             ((callee.expression.text === "Object" && MUTATING_OBJECT_METHODS.has(callee.name.text)) ||

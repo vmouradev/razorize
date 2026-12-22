@@ -196,7 +196,11 @@ internal sealed class ComponentWriter(
 
     public string Visit(ComponentReferenceNode node) => RenderComponent(node, string.Empty);
 
-    private string RenderComponent(ComponentReferenceNode node, string key, ComponentReferenceNode? alternate = null)
+    private static bool IsForwardedSlot(ComponentReferenceNode node) =>
+        node.Children is [SlotNode { Name: "default", FallbackContent.Count: 0 }];
+
+    private string RenderComponent(ComponentReferenceNode node, string key,
+        ComponentReferenceNode? alternate = null, string? children = null)
     {
         var target = compile(node.TargetComponentId);
         if (target is null)
@@ -239,12 +243,12 @@ internal sealed class ComponentWriter(
         {
             return Block("missing-slot", node.Span);
         }
-        if (node.Children is [SlotNode { Name: "default", FallbackContent.Count: 0 }])
+        if (IsForwardedSlot(node))
         {
             HasSlot = true;
             return result.Append(" ChildContent=\"@(ChildContent)\" />").ToString();
         }
-        return result.Append('>').Append(Render(node.Children)).Append("</").Append(name).Append('>').ToString();
+        return result.Append('>').Append(children ?? Render(node.Children)).Append("</").Append(name).Append('>').ToString();
     }
 
     private string ForwardFlag(Expression<bool> expression) => expression switch
@@ -290,14 +294,19 @@ internal sealed class ComponentWriter(
         HasSlot = true;
         return node.FallbackContent.Count == 0
             ? "@(ChildContent)"
-            : $"@if (ChildContent is null) {{ {Render(node.FallbackContent)} }} else {{ @(ChildContent) }}";
+            : $"@if (ChildContent is null) {{ <text>{Render(node.FallbackContent)}</text> }} else {{ @(ChildContent) }}";
     }
 
     public string Visit(ConditionalNode node)
     {
+        if (node.WhenTrue is [SlotNode { Name: "default", FallbackContent.Count: 0 } slot]
+            && node.WhenFalse is [SlotNode { Name: "default", FallbackContent.Count: 0 }])
+        {
+            return Visit(slot);
+        }
         var (yes, no) = RenderBranches(node.WhenTrue, node.WhenFalse);
-        var branch = $"@if ({node.Condition.Accept(this)}) {{ {yes} }}";
-        return node.WhenFalse.Count == 0 ? branch : branch + $" else {{ {no} }}";
+        var branch = $"@if ({node.Condition.Accept(this)}) {{ <text>{yes}</text> }}";
+        return node.WhenFalse.Count == 0 ? branch : branch + $" else {{ <text>{no}</text> }}";
     }
 
     private (string Yes, string No) RenderBranches(IReadOnlyList<UiNode> yes, IReadOnlyList<UiNode> no)
@@ -312,8 +321,19 @@ internal sealed class ComponentWriter(
             {
                 case (ComponentReferenceNode a, ComponentReferenceNode b) when a.TargetComponentId == b.TargetComponentId:
                     var componentKey = NextBranchKey();
-                    whenTrue.Append(RenderComponent(a, componentKey, b));
-                    whenFalse.Append(RenderComponent(b, componentKey, a));
+                    var projected = IsForwardedSlot(a) && IsForwardedSlot(b)
+                        ? (Yes: string.Empty, No: string.Empty)
+                        : RenderBranches(a.Children, b.Children);
+                    whenTrue.Append(RenderComponent(a, componentKey, b, projected.Yes));
+                    whenFalse.Append(RenderComponent(b, componentKey, a, projected.No));
+                    break;
+                case (KeyedListNode a, KeyedListNode b):
+                    var listIndex = NextListIndex();
+                    whenTrue.Append(RenderList(a, listIndex, b.Content[0] as ComponentReferenceNode));
+                    whenFalse.Append(RenderList(b, listIndex, a.Content[0] as ComponentReferenceNode));
+                    break;
+                case (SlotNode slot, SlotNode):
+                    Block("unsupported-slot-identity", slot.Span);
                     break;
                 case (ElementNode a, ElementNode b) when a.TagName == b.TagName && a.Namespace == b.Namespace:
                     var elementKey = NextBranchKey();
@@ -333,20 +353,25 @@ internal sealed class ComponentWriter(
     private string NextBranchKey() =>
         $" @key=\"@({branchCount++.ToString(System.Globalization.CultureInfo.InvariantCulture)})\"";
 
-    public string Visit(KeyedListNode node)
+    private string NextListIndex() =>
+        listCount++.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    public string Visit(KeyedListNode node) => RenderList(node, NextListIndex(), null);
+
+    private string RenderList(KeyedListNode node, string index, ComponentReferenceNode? alternate)
     {
-        var index = listCount++.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var item = "__item" + index;
         var key = $" @key=\"@(({index}, {item}))\"";
         references.Add(node.Item, item);
         var content = node.Content[0] switch
         {
             ElementNode element => RenderElement(element, key),
-            ComponentReferenceNode child => RenderComponent(child, key),
+            ComponentReferenceNode child => RenderComponent(child, key,
+                alternate?.TargetComponentId == child.TargetComponentId ? alternate : null),
             _ => Block("unsupported-list-content", node.Span)
         };
         references.Remove(node.Item);
-        return $"@foreach (var {item} in __Keys({references[node.Items]})) {{ {content} }}";
+        return $"@foreach (var {item} in __Keys({references[node.Items]})) {{ <text>{content}</text> }}";
     }
 
     public string Visit(OpaqueNode node) => Block(node.Diagnostic.Code, node.Span);
