@@ -7,9 +7,10 @@ using var input = Console.OpenStandardInput();
 using var buffer = new MemoryStream();
 input.CopyTo(buffer);
 
-var isRazor = args is ["--razor"];
+var styleScope = args is ["--razor", "--scope", var scope] && RazorEmitOptions.IsValidStyleScope(scope) ? scope : null;
+var isRazor = args is ["--razor"] || styleScope is not null;
 var isComponentMode = isRazor || args is ["--component"];
-if (args.Length > 1 || (args.Length == 1 && !isComponentMode))
+if (args.Length > 0 && !isComponentMode)
 {
     Console.Error.WriteLine(JsonSerializer.Serialize(new { code = "option", path = "$" }));
     return 1;
@@ -22,7 +23,7 @@ if (isComponentMode)
         var document = ComponentReader.Read(buffer.ToArray());
         if (isRazor)
         {
-            var result = RazorEmitter.Emit(document.Module);
+            var result = RazorEmitter.Emit(document.Module, new RazorEmitOptions(styleScope: styleScope));
             var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter<RazorConversionStatus>(
                 JsonNamingPolicy.CamelCase));

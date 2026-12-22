@@ -8,7 +8,8 @@ namespace Transpiler.Razor;
 internal sealed class ComponentWriter(
     IReadOnlyDictionary<string, string> parameters,
     List<UiDiagnostic> issues,
-    Func<string, CompiledComponent?> compile) : IUiNodeVisitor<string>, IExpressionVisitor<string>
+    Func<string, CompiledComponent?> compile,
+    string? styleScope) : IUiNodeVisitor<string>, IExpressionVisitor<string>
 {
     private static readonly HashSet<string> VoidElements = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -179,6 +180,9 @@ internal sealed class ComponentWriter(
     public string Visit<T>(ConditionalExpression<T> conditional) =>
         $"({conditional.Condition.Accept(this)} ? {conditional.WhenTrue.Accept(this)} : {conditional.WhenFalse.Accept(this)})";
 
+    public string Visit(TextEquals equality) =>
+        $"({equality.Value.Accept(this)} == {JsonSerializer.Serialize(equality.Expected)})";
+
     public string Visit(TextNode node) => $"@({JsonSerializer.Serialize(node.Text)})";
 
     public string Visit(ExpressionNode node) => $"@({node.Expression.Accept(this)})";
@@ -198,6 +202,11 @@ internal sealed class ComponentWriter(
 
         var result = new StringBuilder("<").Append(tag).Append(key);
         var attributes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (styleScope is not null)
+        {
+            attributes.Add("data-ui");
+            result.Append(" data-ui=\"").Append(styleScope).Append('"');
+        }
         foreach (var attribute in node.Attributes)
         {
             if (attribute.Value is AttributeValue.Absent)

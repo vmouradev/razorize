@@ -881,3 +881,45 @@ test("toggles inside keyed lists and conditionals keep converting", () => {
   assert.deepEqual(component.diagnostics, []);
   assert.equal(JSON.stringify(component).match(/"toggle":"open"/g).length, 2);
 });
+
+test("finite variants from comparisons, templates and constant maps become typed conditionals", () => {
+  const [button] = readReactComponents(`
+    const sizes = { sm: "p-1", "x-lg": "p-6" } as const;
+    export function Button({size = "sm", active}:{size?:keyof typeof sizes | "sm"; active:boolean}) {
+      return <button className={\`btn \${sizes[size]} \${active ? "on" : "off"}\`} disabled={size !== "sm"}>{size === "sm" ? "S" : "L"}</button>;
+    }`.replace('keyof typeof sizes | "sm"', '"sm" | "x-lg"')).components;
+  assert.deepEqual(button.diagnostics, []);
+  const [{ value: className }, { value: disabled }] = button.content[0].attributes;
+  const size = expected => ({ kind: "equals", value: { kind: "reference", name: "size" }, expected });
+  const literal = value => ({ kind: "literal", value });
+  const active = (yes, no) => ({
+    kind: "conditional", condition: { kind: "reference", name: "active" }, whenTrue: literal(yes), whenFalse: literal(no)
+  });
+  assert.deepEqual(className.expression, {
+    kind: "conditional", condition: size("sm"), whenTrue: active("btn p-1 on", "btn p-1 off"),
+    whenFalse: {
+      kind: "conditional", condition: size("x-lg"), whenTrue: active("btn p-6 on", "btn p-6 off"),
+      whenFalse: active("btn  on", "btn  off")
+    }
+  });
+  assert.deepEqual(disabled.expression, {
+    kind: "conditional", condition: size("sm"), whenTrue: literal(false), whenFalse: literal(true)
+  });
+});
+
+test("indeterminate templates and maps that can change remain opaque", () => {
+  const cases = [
+    "const m={a:'x'}; export function A({v}:{v:string}){return <i className={`p-${v}`}/>}",
+    "const m={a:'x'}; m.a='y'; export function A({v}:{v:string}){return <i className={m[v]}/>}",
+    "const m={a:'x'}; change(m); export function A({v}:{v:string}){return <i className={m[v]}/>}",
+    "let m={a:'x'}; export function A({v}:{v:string}){return <i className={m[v]}/>}",
+    "const m={a:pick()}; export function A({v}:{v:string}){return <i className={m[v]}/>}",
+    "const m={a:'x',...other}; export function A({v}:{v:string}){return <i className={m[v]}/>}",
+    "const m={a:'x'}; export function A({v,m}:{v:string;m:string}){return <i className={m[v]}/>}",
+    "const m={a:'x'}; export function A({v}:{v:string}){return <i className={v == 'a' ? 'x' : 'y'}/>}",
+  ];
+  for (const source of cases) {
+    const [component] = readReactComponents(source).components;
+    assert.equal(component.content[0].attributes[0].value.kind, "opaque", source);
+  }
+});

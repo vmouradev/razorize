@@ -89,6 +89,9 @@ public sealed class ExpressionReaderTests
     [InlineData("""{"schemaVersion":1,"parameters":{"9id":"string"}}""", "structure", "$.parameters")]
     [InlineData("""{"schemaVersion":1,"unexpected":true}""", "structure", "$.unexpected")]
     [InlineData("""{"schemaVersion":1,"parameters":{},"resultType":"string","expression":{"kind":"conditional"}}""", "structure", "$.expression.condition")]
+    [InlineData("""{"schemaVersion":1,"parameters":{},"resultType":"string","expression":{"kind":"equals","value":{"kind":"literal","value":"a"},"expected":"a"}}""", "type", "$.expression")]
+    [InlineData("""{"schemaVersion":1,"parameters":{},"resultType":"boolean","expression":{"kind":"equals","value":{"kind":"literal","value":true},"expected":"a"}}""", "type", "$.expression.value")]
+    [InlineData("""{"schemaVersion":1,"parameters":{},"resultType":"boolean","expression":{"kind":"equals","value":{"kind":"literal","value":"a"},"expected":1}}""", "structure", "$.expression.expected")]
     [InlineData("""{"schemaVersion":1,"parameters":{"id":"number"}}""", "structure", "$.parameters.id")]
     public void RejectsInvalidDocuments(string json, string code, string path) => AssertError(json, code, path);
 

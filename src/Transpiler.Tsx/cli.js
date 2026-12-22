@@ -3,6 +3,7 @@ import { analyzeBindings, readExpression } from "./reader.js";
 import { optimizeSource } from "./optimizer.js";
 import { inventory } from "./inventory.js";
 import { readReactComponents } from "./react-reader.js";
+import { collectClasses, convertStyles } from "./styles.js";
 
 function inspect(source, mode, extraArgs) {
   switch (mode) {
@@ -22,7 +23,19 @@ function inspect(source, mode, extraArgs) {
   }
 }
 
-function run([mode, folder, ...args]) {
+async function styles(source, args) {
+  if (args.length !== 2 || args[0] !== "--scope") {
+    throw Object.assign(new Error("Usage: --styles --scope <name>"), { code: "option", line: 1, column: 1 });
+  }
+  const { css, components } = JSON.parse(source);
+  const used = collectClasses(components?.components ?? []);
+  const result = await convertStyles(css, { scope: args[1], classes: used.classes });
+  result.diagnostics.unshift(...used.diagnostics);
+  if (result.diagnostics.length) process.exitCode = 1;
+  return result;
+}
+
+async function run([mode, folder, ...args]) {
   if (mode === "inspect") {
     if (!folder || args.length % 2 || args.some((arg, i) => i % 2 === 0 ? arg !== "--select" : !arg)) {
       throw Object.assign(new Error("Usage: inspect <folder> [--select name]"), { code: "option", line: 1, column: 1 });
@@ -38,11 +51,12 @@ function run([mode, folder, ...args]) {
   }
   const source = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(0));
   const extraArgs = folder ? [folder, ...args] : [];
+  if (mode === "--styles") return styles(source, extraArgs);
   return inspect(source, mode, extraArgs);
 }
 
 try {
-  console.log(JSON.stringify(run(process.argv.slice(2))));
+  console.log(JSON.stringify(await run(process.argv.slice(2))));
 } catch (error) {
   const { code, line, column, message } = error;
   const diagnostic = line ? { code, line, column, message } :

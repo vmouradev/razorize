@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { expandTailwind } from "../../src/Transpiler.Tsx/styles.js";
 
 const catalog = import.meta.dirname;
 const root = resolve(catalog, "../..");
@@ -233,3 +234,141 @@ test("Blazor matches React for keyed composition, local state and controlled cal
     await host.stop();
   }
 });
+
+const styled = {
+  plain: {
+    source: `export function Sample({disabled}:{disabled:boolean}) {
+      return <article><h1>Title</h1><p role="status"><span aria-hidden="true"/>Working</p>
+        <button disabled={disabled}>{disabled ? "Off" : "On"}</button><div id="steps">Steps</div></article>;
+    }`,
+    css: await readFile(join(catalog, "theme.css"), "utf8")
+  },
+  utility: {
+    source: `export function Sample({disabled}:{disabled:boolean}) {
+      return <section className="space-y-2 rounded-lg bg-brand p-4 text-white shadow-md md:p-8 dark:bg-black">
+        <h1 className="text-xl font-bold">Title</h1><ul className="list-disc"><li>One</li><li>Two</li></ul>
+        <span className="block size-4 animate-spin border-2"/>
+        <button disabled={disabled} className={disabled ? "opacity-50" : "px-3 hover:bg-red-500 focus-visible:outline-2"}>Go</button>
+      </section>;
+    }`,
+    css: '@import "tailwindcss";\n@theme { --color-brand: #154dca }'
+  }
+};
+
+function transpile(args, input) {
+  return JSON.parse(execFileSync(process.execPath, ["src/Transpiler.Tsx/cli.js", ...args],
+    { cwd: root, input, encoding: "utf8", timeout: 15000 }));
+}
+
+async function renderStatic(dir, scope, components) {
+  const { files } = JSON.parse(execFileSync("dotnet",
+    ["tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll", "--razor", "--scope", scope],
+    { cwd: root, input: JSON.stringify(components), encoding: "utf8", timeout: 15000 }));
+  for (const { relativePath, content } of files) {
+    assert.equal(dirname(resolve(dir, relativePath)), dir);
+    await writeFile(join(dir, relativePath), content);
+  }
+  await writeFile(join(dir, "NuGet.Config"), "<configuration><packageSources><clear/></packageSources></configuration>");
+  await writeFile(join(dir, "Host.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Razor"><PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType><Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+    <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /></ItemGroup></Project>`);
+  await writeFile(join(dir, "Program.cs"), `using Generated.Components;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+await renderer.Dispatcher.InvokeAsync(async () => {
+    foreach (var isDisabled in new[] { false, true })
+        Console.WriteLine((await renderer.RenderComponentAsync<Sample>(ParameterView.FromDictionary(
+            new Dictionary<string, object?> { ["Disabled"] = isDisabled }))).ToHtmlString());
+});`);
+  return execFileSync("dotnet", ["run", "-c", "Release"], { cwd: dir, encoding: "utf8", timeout: 90000 });
+}
+
+function computedStyles(selector) {
+  for (const animation of document.getAnimations()) {
+    animation.pause();
+    animation.currentTime = 0;
+  }
+  return Array.from(document.querySelectorAll(selector)).flatMap(element => [null, "::before"].map(pseudo => {
+    const style = getComputedStyle(element, pseudo);
+    return [element.localName + (pseudo ?? ""), Object.fromEntries(Array.from(style, name => [name,
+      style.getPropertyValue(name).replace(/\blib-(?=spin\b)/g, "")]).filter(([name]) => !name.startsWith("--")))];
+  }));
+}
+
+test("isolated styles match the original in every width, theme and state without changing the consumer", async t => {
+  const browser = await chromium.launch();
+  try {
+    await Promise.all(Object.entries(styled).map(async ([name, { source, css }]) => {
+      const dir = await mkdtemp(join(tmpdir(), "styles-" + name + "-"));
+      t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+      const components = transpile(["--component"], source);
+      const converted = transpile(["--styles", "--scope", "lib"], JSON.stringify({ css, components }));
+      assert.deepEqual(converted.diagnostics, []);
+      const html = await renderStatic(dir, "lib", components);
+      const original = name === "plain" ? css : await expandTailwind(css, converted.inventory.classes);
+      const layout = "html, body { margin: 0 } main { display: block; width: min(26rem, 90vw) !important; margin: 0 }";
+      const pages = await Promise.all([browser.newPage(), browser.newPage()]);
+      const [reference, blazor] = pages;
+      pages.forEach(page => page.setDefaultTimeout(5000));
+      await reference.setContent("<!doctype html><style>" + original + "</style><style>" + layout +
+        " body { display: block }</style><main>" + html.replaceAll(' data-ui="lib"', "") + "</main>");
+      await blazor.setContent("<!doctype html><style>" + layout +
+        (name === "plain" ? "body { font: 20px serif; color: purple }" : "body { font-family: serif; line-height: 3 }") +
+        " @layer theme { aside h1 { color: green } }" +
+        '</style><style id="library">' + converted.css + "</style><main>" + html +
+        '</main><aside><h1 class="p-4">Mine</h1><button>Mine</button><input placeholder="Mine"><ul><li>Mine</li></ul></aside>');
+      const inside = "main *", outside = "html, body, main, aside, aside *";
+      for (const width of [390, 768, 1440]) {
+        for (const theme of ["light", "dark"]) {
+          for (const page of pages) {
+            await page.setViewportSize({ width, height: 844 });
+            await page.emulateMedia({ colorScheme: theme });
+            await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+          }
+          const button = page => page.locator("main button").first();
+          for (const state of ["rest", "hover", "focus"]) {
+            const results = [];
+            for (const page of pages) {
+              await page.mouse.move(0, 0);
+              await button(page).evaluate(element => element.blur());
+              if (state === "hover") await button(page).hover();
+              if (state === "focus") {
+                await page.keyboard.press("Tab");
+                await button(page).focus();
+              }
+              results.push(await page.evaluate(computedStyles, inside));
+            }
+            assert.ok(results[0].length > 10);
+            assert.deepEqual(results[1], results[0], [name, width, theme, state].join(" "));
+          }
+          await button(blazor).evaluate(element => element.blur());
+          const withLibrary = await blazor.evaluate(computedStyles, outside);
+          await blazor.evaluate(() => { document.getElementById("library").disabled = true; });
+          const without = await blazor.evaluate(computedStyles, outside);
+          await blazor.evaluate(() => { document.getElementById("library").disabled = false; });
+          assert.deepEqual(withoutSize(withLibrary), withoutSize(without), [name, width, theme, "outside"].join(" "));
+        }
+      }
+      const token = name === "plain" ? "--lib-accent" : "--lib-color-brand";
+      await blazor.evaluate(value => document.body.style.setProperty(value, "rgb(1, 2, 3)"), token);
+      await blazor.emulateMedia({ colorScheme: "light" });
+      assert.equal(await blazor.evaluate(isPlain => isPlain
+        ? getComputedStyle(document.querySelector("main button")).color
+        : getComputedStyle(document.querySelector("main section")).backgroundColor, name === "plain"), "rgb(1, 2, 3)");
+    }));
+  } finally {
+    await browser.close();
+  }
+});
+
+const layoutSizes = new Set(["height", "block-size", "perspective-origin", "transform-origin"]);
+
+function withoutSize(entries) {
+  return entries.map(([name, style]) => [name, ["html", "body", "main"].includes(name)
+    ? Object.fromEntries(Object.entries(style).filter(([property]) => !layoutSizes.has(property))) : style]);
+}

@@ -102,6 +102,36 @@ O modelo v1 registra os estados em `states`, os callbacks booleanos como `flag-e
 
 Efeitos como `useEffect` geram `unknown-hook`, porque ainda não há tradução para o descarte. Setters e callbacks usados fora de um handler, inclusive em temporizadores e funções auxiliares, geram `render-action`.
 
+## Estilos, temas e variantes
+
+O comando `--styles` recebe um JSON com o CSS da biblioteca e, em `components`, o documento produzido por `--component`. A saída contém o CSS isolado, o inventário e os diagnósticos. O emissor Razor recebe o mesmo escopo.
+
+```powershell
+$tsx = Get-Content ./Button.tsx -Raw
+$document = $tsx | node src/Transpiler.Tsx/cli.js --component
+$document | dotnet $inspector --razor --scope minha-ui
+@{ css = [IO.File]::ReadAllText("$PWD/theme.css"); components = ($document | ConvertFrom-Json) } |
+    ConvertTo-Json -Depth 100 | node src/Transpiler.Tsx/cli.js --styles --scope minha-ui
+```
+
+Cada elemento gerado recebe `data-ui="minha-ui"`. O CSS usa esse atributo dentro de `:where()`, que preserva a especificidade e a ordem das regras. O conteúdo que o consumidor projeta em um slot não recebe o atributo. Camadas e animações ganham o escopo no nome para evitar conflitos.
+
+Regras de `:root`, `html` e `body` chegam à raiz dos componentes em uma camada de prioridade mínima, com as propriedades herdáveis e os tokens. As demais, como margem e grade da página, aparecem em `pageStyles` e ficam fora do CSS. Para substituir um token, defina a variável com o escopo em qualquer elemento ancestral. O token `--accent` aceita `--minha-ui-accent`.
+
+O inventário lista tokens, temas, condições de mídia, estados, animações, recursos e classes. Um CSS com `@import "tailwindcss"` é compilado com o Tailwind 4.3.5 a partir das classes encontradas. `unmatchedClasses` mostra as classes sem regra correspondente. Plugins e arquivos de configuração do Tailwind não são executados e geram `unsupported-tailwind`.
+
+O leitor TSX resolve variantes finitas em comparações com `===`, em template literals e em mapas constantes do módulo.
+
+```tsx
+const sizes = { sm: "p-1", lg: "p-6" } as const;
+
+export function Button({size = "sm", active}: {size?: "sm" | "lg"; active: boolean}) {
+  return <button className={`btn ${sizes[size]} ${active ? "on" : "off"}`}>OK</button>;
+}
+```
+
+Classes montadas com valores desconhecidos geram `dynamic-class`. Seletores que não podem ser isolados, recursos externos ao CSS e mudanças no tamanho de fonte da raiz também geram diagnósticos. O isolamento protege os elementos do consumidor. Regras globais do consumidor, como `h1 { color: green }`, ainda alcançam os componentes, e propriedades que a biblioteca não declara continuam sendo herdadas da página.
+
 ## Exemplo
 
 ```csharp
