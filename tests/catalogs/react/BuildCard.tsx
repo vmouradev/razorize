@@ -18,11 +18,15 @@ export function Disclosure({ open }: { open: boolean }) {
 
 export function BuildCard() {
   const [open, setOpen] = useState(false);
+  function toggle() {
+    setOpen(!open);
+    document.dispatchEvent(new CustomEvent("panel-toggle", { detail: !open }));
+  }
   return (
     <article>
       <h1>Publicação #128</h1>
       <Activity />
-      <ActionButton open={open} toggle={() => setOpen(previous => !previous)} />
+      <ActionButton open={open} toggle={toggle} />
       <Disclosure open={open} />
     </article>
   );

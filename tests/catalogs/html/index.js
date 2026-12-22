@@ -10,6 +10,7 @@ action.addEventListener("click", () => {
   panel.hidden = !panel.hidden;
   action.setAttribute("aria-expanded", String(!panel.hidden));
   action.textContent = panel.hidden ? "Ver etapas" : "Ocultar etapas";
+  document.dispatchEvent(new CustomEvent("panel-toggle", { detail: !panel.hidden }));
 });
 
 card.append(create("activity"), action, panel);

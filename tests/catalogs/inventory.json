@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 2,
   "provenance": "Original fixtures authored in this repository for regression testing. No external images, fonts or media.",
   "resources": [
     "index.html",
@@ -38,6 +38,7 @@
     }
   ],
   "expected": {
+    "event": "panel-toggle",
     "heading": "Publicação #128",
     "action": "Ver etapas",
     "collapse": "Ocultar etapas",
