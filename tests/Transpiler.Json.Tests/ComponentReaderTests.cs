@@ -7,6 +7,46 @@ namespace Transpiler.Json.Tests;
 
 public sealed class ComponentReaderTests
 {
+    private static string RowsDocument() => $$$"""
+        {
+          "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],
+          "components":[{"id":"rows","exportName":"Rows","span":{{{SpanJson()}}},"diagnostics":[],
+            "parameters":[
+              {"name":"rows","kind":"text-list","isRequired":true,"defaultValue":{"kind":"absent"},"span":{{{SpanJson()}}}},
+              {"name":"show","kind":"flag","isRequired":true,"defaultValue":{"kind":"absent"},"span":{{{SpanJson()}}}}
+            ],
+            "content":[{"kind":"conditional","id":"if","span":{{{SpanJson()}}},
+              "condition":{"kind":"reference","name":"show"},"whenFalse":[],
+              "whenTrue":[{"kind":"keyed-list","id":"list","items":"rows","item":"row","span":{{{SpanJson()}}},
+                "content":[{"kind":"element","id":"li","tagName":"li","namespace":"html","attributes":[],"events":[],
+                  "span":{{{SpanJson()}}},"children":[
+                    {"kind":"expression","id":"value","expression":{"kind":"reference","name":"row"},"span":{{{SpanJson()}}}}
+                  ]}]
+              }]
+            }]
+          }]
+        }
+        """;
+
+    [Fact]
+    public void ReadsScopedListInsideConditional()
+    {
+        var component = Assert.Single(Read(RowsDocument()).Module.Components);
+        Assert.Equal(["show", "rows"], new ComponentReferenceCollector().Collect(component));
+    }
+
+    [Theory]
+    [InlineData("\"items\":\"rows\"", "\"items\":\"show\"", ".items")]
+    [InlineData("\"item\":\"row\"", "\"item\":\"show\"", ".item")]
+    [InlineData("\"name\":\"row\"", "\"name\":\"rows\"", ".expression")]
+    [InlineData("\"id\":\"li\"", "\"id\":\"if\"", ".id")]
+    [InlineData("\"whenFalse\":[]", "\"whenFalse\":[{\"kind\":\"expression\",\"id\":\"x\",\"expression\":{\"kind\":\"reference\",\"name\":\"row\"},\"span\":SPAN}]", ".expression")]
+    public void RejectsInvalidComposition(string original, string replacement, string suffix)
+    {
+        var json = RowsDocument().Replace(original, replacement.Replace("SPAN", SpanJson()));
+        Assert.EndsWith(suffix, Assert.Throws<ComponentReadException>(() => Read(json)).Path);
+    }
+
     private static ComponentDocument Read(string json) =>
         ComponentReader.Read(Encoding.UTF8.GetBytes(json));
 

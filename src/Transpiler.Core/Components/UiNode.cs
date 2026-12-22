@@ -12,6 +12,8 @@ public interface IUiNodeVisitor<TResult>
 {
     TResult Visit(TextNode node);
     TResult Visit(ExpressionNode node);
+    TResult Visit(ConditionalNode node);
+    TResult Visit(KeyedListNode node);
     TResult Visit(ElementNode node);
     TResult Visit(ComponentReferenceNode node);
     TResult Visit(SlotNode node);
@@ -57,6 +59,52 @@ public sealed record ExpressionNode : UiNode
     {
         ArgumentNullException.ThrowIfNull(expression);
         Expression = expression;
+    }
+
+    public override TResult Accept<TResult>(IUiNodeVisitor<TResult> visitor) => visitor.Visit(this);
+}
+
+public sealed record ConditionalNode : UiNode
+{
+    public Expression<bool> Condition { get; }
+    public IReadOnlyList<UiNode> WhenTrue { get; }
+    public IReadOnlyList<UiNode> WhenFalse { get; }
+
+    public ConditionalNode(
+        string id,
+        Expression<bool> condition,
+        IEnumerable<UiNode> whenTrue,
+        IEnumerable<UiNode> whenFalse,
+        SourceSpan span)
+        : base(id, span)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        Condition = condition;
+        WhenTrue = ComponentModel.CopyNonNull(whenTrue, nameof(whenTrue));
+        WhenFalse = ComponentModel.CopyNonNull(whenFalse, nameof(whenFalse));
+    }
+
+    public override TResult Accept<TResult>(IUiNodeVisitor<TResult> visitor) => visitor.Visit(this);
+}
+
+public sealed record KeyedListNode : UiNode
+{
+    public string Items { get; }
+    public string Item { get; }
+    public IReadOnlyList<UiNode> Content { get; }
+
+    public KeyedListNode(string id, string items, string item, IEnumerable<UiNode> content, SourceSpan span)
+        : base(id, span)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(items);
+        ArgumentException.ThrowIfNullOrWhiteSpace(item);
+        Items = items;
+        Item = item;
+        Content = ComponentModel.CopyNonNull(content, nameof(content));
+        if (Content.Count != 1 || Content[0] is not (ElementNode or ComponentReferenceNode))
+        {
+            throw new UiModelException("invalid-content", nameof(content));
+        }
     }
 
     public override TResult Accept<TResult>(IUiNodeVisitor<TResult> visitor) => visitor.Visit(this);

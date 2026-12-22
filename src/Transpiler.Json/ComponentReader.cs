@@ -169,6 +169,7 @@ public static class ComponentReader
         {
             "text" => ComponentParameterKind.Text,
             "flag" => ComponentParameterKind.Flag,
+            "text-list" => ComponentParameterKind.TextList,
             "event" => ComponentParameterKind.Event,
             _ => throw Structure(path)
         } : throw Structure(path);
@@ -219,6 +220,37 @@ public static class ComponentReader
                         expressionParameters,
                         $"{path}.expression"),
                     ReadSpan(Required(element, "span", path), $"{path}.span"));
+
+            case "conditional":
+                CheckFields(element, path, "kind", "id", "condition", "whenTrue", "whenFalse", "span");
+                return new ConditionalNode(
+                    ReadNonBlankString(Required(element, "id", path), $"{path}.id"),
+                    ExpressionReader.ReadNode<bool>(Required(element, "condition", path), expressionParameters, $"{path}.condition"),
+                    ReadNodes(Required(element, "whenTrue", path), expressionParameters, $"{path}.whenTrue"),
+                    ReadNodes(Required(element, "whenFalse", path), expressionParameters, $"{path}.whenFalse"),
+                    ReadSpan(Required(element, "span", path), $"{path}.span"));
+
+            case "keyed-list":
+                CheckFields(element, path, "kind", "id", "items", "item", "content", "span");
+                var id = ReadNonBlankString(Required(element, "id", path), $"{path}.id");
+                var items = ReadNonBlankString(Required(element, "items", path), $"{path}.items");
+                var item = ReadNonBlankString(Required(element, "item", path), $"{path}.item");
+                var scope = new Dictionary<string, Type>(expressionParameters, StringComparer.Ordinal);
+                if (!scope.TryAdd(item, typeof(string)))
+                {
+                    throw new ComponentReadException("duplicate-id", $"{path}.item");
+                }
+
+                var content = ReadNodes(Required(element, "content", path), scope, $"{path}.content");
+                var span = ReadSpan(Required(element, "span", path), $"{path}.span");
+                try
+                {
+                    return new KeyedListNode(id, items, item, content, span);
+                }
+                catch (UiModelException error)
+                {
+                    throw new ComponentReadException(error.Code, $"{path}.content");
+                }
 
             case "element":
                 CheckFields(element, path, "kind", "id", "tagName", "namespace", "attributes", "events", "children", "span");
