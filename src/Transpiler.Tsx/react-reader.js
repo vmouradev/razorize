@@ -484,6 +484,94 @@ function extractLiteralUnionKeys(typeNode, typeDeclarations, visiting = new Set(
   return { isExact: false, keys: new Set() };
 }
 
+function resolveNamedPropType(
+  refName,
+  isQualifiedReact,
+  typeArguments,
+  ownerNode,
+  typeDeclarations,
+  reactNamespaces,
+  visiting
+) {
+  if (!refName) {
+    return { props: new Map(), isOpen: true };
+  }
+
+  if (!isQualifiedReact && typeDeclarations.has(refName)) {
+    if (visiting.has(refName)) {
+      return { props: new Map(), isOpen: true };
+    }
+    visiting.add(refName);
+    const resolved = resolvePropTypeShape(typeDeclarations.get(refName), typeDeclarations, reactNamespaces, visiting);
+    visiting.delete(refName);
+    return resolved;
+  }
+
+  if (refName === "PropsWithChildren") {
+    const inner = typeArguments?.length >= 1
+      ? resolvePropTypeShape(typeArguments[0], typeDeclarations, reactNamespaces, visiting)
+      : { props: new Map(), isOpen: false };
+    const props = new Map(inner.props);
+    if (!props.has("children")) {
+      props.set("children", { name: "children", kind: "children", isOptional: true, node: ownerNode });
+    }
+    return { props, isOpen: inner.isOpen };
+  }
+
+  if ((refName === "PropsWithRef" || (!isQualifiedReact && refName === "Readonly")) && typeArguments?.length >= 1) {
+    return resolvePropTypeShape(typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+  }
+
+  if (!isQualifiedReact && refName === "Partial" && typeArguments?.length >= 1) {
+    const inner = resolvePropTypeShape(typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+    const props = new Map();
+    for (const [key, val] of inner.props) {
+      props.set(key, { ...val, isOptional: true });
+    }
+    return { props, isOpen: inner.isOpen };
+  }
+
+  if (!isQualifiedReact && refName === "Required" && typeArguments?.length >= 1) {
+    const inner = resolvePropTypeShape(typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+    const props = new Map();
+    for (const [key, val] of inner.props) {
+      props.set(key, { ...val, isOptional: false });
+    }
+    return { props, isOpen: inner.isOpen };
+  }
+
+  if (!isQualifiedReact && refName === "Pick" && typeArguments?.length >= 2) {
+    const inner = resolvePropTypeShape(typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+    const keyInfo = extractLiteralUnionKeys(typeArguments[1], typeDeclarations);
+    if (keyInfo.isExact) {
+      const props = new Map();
+      let isOpen = false;
+      for (const key of keyInfo.keys) {
+        if (inner.props.has(key)) {
+          props.set(key, inner.props.get(key));
+        } else if (inner.isOpen) {
+          isOpen = true;
+        }
+      }
+      return { props, isOpen };
+    }
+  }
+
+  if (!isQualifiedReact && refName === "Omit" && typeArguments?.length >= 2) {
+    const inner = resolvePropTypeShape(typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+    const keyInfo = extractLiteralUnionKeys(typeArguments[1], typeDeclarations);
+    if (keyInfo.isExact) {
+      const props = new Map(inner.props);
+      for (const key of keyInfo.keys) {
+        props.delete(key);
+      }
+      return { props, isOpen: inner.isOpen };
+    }
+  }
+
+  return { props: new Map(), isOpen: true };
+}
+
 function resolvePropTypeShape(typeNode, typeDeclarations, reactNamespaces, visiting = new Set()) {
   if (!typeNode) {
     return { props: new Map(), isOpen: true };
@@ -529,14 +617,27 @@ function resolvePropTypeShape(typeNode, typeDeclarations, reactNamespaces, visit
     if (typeNode.heritageClauses) {
       for (const clause of typeNode.heritageClauses) {
         for (const baseType of clause.types) {
-          const baseName = ts.isIdentifier(baseType.expression) ? baseType.expression.text : null;
-          if (!baseName || !typeDeclarations.has(baseName) || visiting.has(baseName)) {
-            isOpen = true;
-            continue;
+          let baseName = null;
+          let isQualifiedReact = false;
+          if (ts.isIdentifier(baseType.expression)) {
+            baseName = baseType.expression.text;
+          } else if (
+            ts.isPropertyAccessExpression(baseType.expression) &&
+            ts.isIdentifier(baseType.expression.expression) &&
+            reactNamespaces.has(baseType.expression.expression.text)
+          ) {
+            baseName = baseType.expression.name.text;
+            isQualifiedReact = true;
           }
-          visiting.add(baseName);
-          const inherited = resolvePropTypeShape(typeDeclarations.get(baseName), typeDeclarations, reactNamespaces, visiting);
-          visiting.delete(baseName);
+          const inherited = resolveNamedPropType(
+            baseName,
+            isQualifiedReact,
+            baseType.typeArguments,
+            baseType,
+            typeDeclarations,
+            reactNamespaces,
+            visiting
+          );
           for (const [key, val] of inherited.props) props.set(key, val);
           if (inherited.isOpen) isOpen = true;
         }
@@ -594,74 +695,15 @@ function resolvePropTypeShape(typeNode, typeDeclarations, reactNamespaces, visit
       isQualifiedReact = true;
     }
 
-    if (refName === "PropsWithChildren") {
-      const inner = typeNode.typeArguments?.length >= 1
-        ? resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting)
-        : { props: new Map(), isOpen: false };
-      const props = new Map(inner.props);
-      if (!props.has("children")) {
-        props.set("children", { name: "children", kind: "children", isOptional: true, node: typeNode });
-      }
-      return { props, isOpen: inner.isOpen };
-    }
-
-    if ((refName === "PropsWithRef" || (!isQualifiedReact && refName === "Readonly")) && typeNode.typeArguments?.length >= 1) {
-      return resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
-    }
-
-    if (!isQualifiedReact && refName === "Partial" && typeNode.typeArguments?.length >= 1) {
-      const inner = resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
-      const props = new Map();
-      for (const [key, val] of inner.props) {
-        props.set(key, { ...val, isOptional: true });
-      }
-      return { props, isOpen: inner.isOpen };
-    }
-
-    if (!isQualifiedReact && refName === "Required" && typeNode.typeArguments?.length >= 1) {
-      const inner = resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
-      const props = new Map();
-      for (const [key, val] of inner.props) {
-        props.set(key, { ...val, isOptional: false });
-      }
-      return { props, isOpen: inner.isOpen };
-    }
-
-    if (!isQualifiedReact && refName === "Pick" && typeNode.typeArguments?.length >= 2) {
-      const inner = resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
-      const keyInfo = extractLiteralUnionKeys(typeNode.typeArguments[1], typeDeclarations);
-      if (keyInfo.isExact) {
-        const props = new Map();
-        let isOpen = false;
-        for (const key of keyInfo.keys) {
-          if (inner.props.has(key)) {
-            props.set(key, inner.props.get(key));
-          } else if (inner.isOpen) {
-            isOpen = true;
-          }
-        }
-        return { props, isOpen };
-      }
-    }
-
-    if (!isQualifiedReact && refName === "Omit" && typeNode.typeArguments?.length >= 2) {
-      const inner = resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
-      const keyInfo = extractLiteralUnionKeys(typeNode.typeArguments[1], typeDeclarations);
-      if (keyInfo.isExact) {
-        const props = new Map(inner.props);
-        for (const key of keyInfo.keys) {
-          props.delete(key);
-        }
-        return { props, isOpen: inner.isOpen };
-      }
-    }
-
-    if (!isQualifiedReact && refName && !typeNode.typeArguments?.length && typeDeclarations.has(refName) && !visiting.has(refName)) {
-      visiting.add(refName);
-      const resolved = resolvePropTypeShape(typeDeclarations.get(refName), typeDeclarations, reactNamespaces, visiting);
-      visiting.delete(refName);
-      return resolved;
-    }
+    return resolveNamedPropType(
+      refName,
+      isQualifiedReact,
+      typeNode.typeArguments,
+      typeNode,
+      typeDeclarations,
+      reactNamespaces,
+      visiting
+    );
   }
 
   return { props: new Map(), isOpen: true };
@@ -1480,6 +1522,16 @@ export function readReactComponents(source, sourceName = "input.tsx") {
   ]);
   const MUTATING_REFLECT_METHODS = new Set(["set", "deleteProperty", "defineProperty", "setPrototypeOf"]);
 
+  function collectTargetRootIdentifier(targetNode, mutatedIds) {
+    let node = unwrap(targetNode);
+    while (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      node = unwrap(node.expression);
+    }
+    if (ts.isIdentifier(node)) {
+      mutatedIds.add(node.text);
+    }
+  }
+
   function collectAssignedRootIdentifiers(targetNode, mutatedIds) {
     const node = unwrap(targetNode);
     if (ts.isIdentifier(node)) {
@@ -1571,9 +1623,9 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
           (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
         ) {
-          collectAssignedRootIdentifiers(node.operand, mutatedIds);
+          collectTargetRootIdentifier(node.operand, mutatedIds);
         } else if (ts.isDeleteExpression(node)) {
-          collectAssignedRootIdentifiers(node.expression, mutatedIds);
+          collectTargetRootIdentifier(node.expression, mutatedIds);
         } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
           const callee = unwrap(node.expression);
           if (
@@ -1582,7 +1634,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             ((callee.expression.text === "Object" && MUTATING_OBJECT_METHODS.has(callee.name.text)) ||
               (callee.expression.text === "Reflect" && MUTATING_REFLECT_METHODS.has(callee.name.text)))
           ) {
-            collectAssignedRootIdentifiers(node.arguments[0], mutatedIds);
+            collectTargetRootIdentifier(node.arguments[0], mutatedIds);
           }
         }
         ts.forEachChild(node, visit);
@@ -1765,6 +1817,9 @@ export function readReactComponents(source, sourceName = "input.tsx") {
                     : elem.name.text;
                 const locName = elem.name.text;
                 if (mutatedIds.has(locName)) {
+                  if (elem.initializer) {
+                    scanOpaqueSubtreeHandlers(elem.initializer);
+                  }
                   opaqueLocals.set(locName, {
                     code: "mutated-binding",
                     message: `Mutated binding '${locName}' cannot be statically propagated.`,
@@ -1948,26 +2003,35 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       if (!rawNode) return;
       const node = unwrap(rawNode);
 
+      if (targetCtx.isChildrenRef(node)) {
+        found.add(currentNs ?? "neutral");
+        return;
+      }
+
       if (ts.isJsxFragment(node)) {
         for (const child of node.children) walk(child, currentNs);
         return;
       }
 
       if (ts.isJsxExpression(node) && node.expression) {
-        const expr = unwrap(node.expression);
-        if (targetCtx.isChildrenRef(expr)) {
-          found.add(currentNs ?? "neutral");
-          return;
-        }
-        if (ts.isConditionalExpression(expr)) {
-          walk(expr.whenTrue, currentNs);
-          walk(expr.whenFalse, currentNs);
-          return;
-        }
-        if (ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || expr.operatorToken.kind === ts.SyntaxKind.BarBarToken || expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
-          walk(expr.left, currentNs);
-          walk(expr.right, currentNs);
-        }
+        walk(node.expression, currentNs);
+        return;
+      }
+
+      if (ts.isConditionalExpression(node)) {
+        walk(node.whenTrue, currentNs);
+        walk(node.whenFalse, currentNs);
+        return;
+      }
+
+      if (
+        ts.isBinaryExpression(node) &&
+        (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+          node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+      ) {
+        walk(node.left, currentNs);
+        walk(node.right, currentNs);
         return;
       }
 

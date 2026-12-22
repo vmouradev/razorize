@@ -611,3 +611,72 @@ export function SvgWithForeignObject() {
   assert.equal(labelNode.namespace, "html");
   assert.equal(labelNode.attributes[0].name, "for");
 });
+
+test("avoids false Object.assign mutation, honors local utility-named/generic types, extends utility clauses, conditional slot namespace, and mutated destructuring default handlers", () => {
+  const source = `
+import * as R from "react";
+
+type PropsWithChildren = { label: string; onSave: () => void; children?: R.ReactNode };
+type GenericProps<T> = { label: string; onSave: () => void; item?: T };
+interface BaseExt { label: string; loading: boolean; }
+interface ExtendedWithUtil extends R.PropsWithChildren<BaseExt> {}
+
+export function SafeAssignClone(props: { label: string }) {
+  const clone = Object.assign({ ...props }, { extra: 1 });
+  return <b>{props.label}</b>;
+}
+
+export function LocalShadowedType(props: PropsWithChildren) {
+  return <button onClick={props.onSave}>{props.label}{props.children}</button>;
+}
+
+export function LocalGenericType(props: GenericProps<string>) {
+  return <button onClick={props.onSave}>{props.label}</button>;
+}
+
+export function ExtendedUtilityInterface(props: ExtendedWithUtil) {
+  return <b data-loading={props.loading}>{props.label}{props.children}</b>;
+}
+
+export function MutatedDestructDefaultHandler(props: { icon?: R.ReactNode; onSave: () => void }) {
+  let { icon = <button onClick={props.onSave}>i</button> } = props;
+  icon = null;
+  return <div>{icon}</div>;
+}
+
+function ConditionalForeign({ show, children }: { show: boolean; children?: R.ReactNode }) {
+  return <foreignObject>{show && children}</foreignObject>;
+}
+
+export function SvgConditionalForeign() {
+  return <svg><ConditionalForeign show><label htmlFor="k">x</label></ConditionalForeign></svg>;
+}
+`;
+
+  const doc = readReactComponents(source, "src/Round5Fixes.tsx");
+  const byExport = new Map(doc.components.map(c => [c.exportName, c]));
+
+  const safeClone = byExport.get("SafeAssignClone");
+  assert.equal(safeClone.diagnostics.some(d => d.code === "mutated-binding"), false);
+  assert.equal(safeClone.content[0].children[0].kind, "expression");
+
+  const shadowed = byExport.get("LocalShadowedType");
+  assert.deepEqual(shadowed.parameters.map(p => p.name), ["label", "onSave"]);
+  assert.equal(shadowed.content[0].events[0].handlerParameter, "onSave");
+
+  const generic = byExport.get("LocalGenericType");
+  assert.deepEqual(generic.parameters.map(p => p.name), ["label", "onSave"]);
+  assert.equal(generic.content[0].events[0].handlerParameter, "onSave");
+
+  const extended = byExport.get("ExtendedUtilityInterface");
+  assert.equal(extended.parameters.find(p => p.name === "loading").kind, "flag");
+  assert.equal(extended.content[0].children[1].kind, "slot");
+
+  const mutDef = byExport.get("MutatedDestructDefaultHandler");
+  assert.ok(mutDef.diagnostics.some(d => d.code === "opaque-handler"));
+
+  const condSvg = byExport.get("SvgConditionalForeign");
+  const condLabel = condSvg.content[0].children[0].children[0];
+  assert.equal(condLabel.namespace, "html");
+  assert.equal(condLabel.attributes[0].name, "for");
+});
