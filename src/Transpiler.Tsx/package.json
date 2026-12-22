@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test reader.test.js bindings.test.js optimizer.test.js inventory.test.js local-files.test.js react-reader.test.js",
-    "test:integration": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test pipeline.test.js"
+    "test:integration": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test pipeline.test.js razor.test.js"
   },
   "dependencies": {
     "typescript": "6.0.3"

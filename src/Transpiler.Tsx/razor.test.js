@@ -31,10 +31,18 @@ function emit(document, status = 0) {
 }
 
 test("a standalone Blazor consumer renders both branches and encodes literal and parameter text", t => {
-  const document = read(button);
+  const document = read(button + `
+    export function Status({title = "Ready", active = true, label = title}:
+      {title?:string; active?:boolean; label?:string}) {
+      return <div hidden={active} title={label}><svg viewBox="0 0 2 2"><path d="M0 1"/></svg>{label}</div>;
+    }
+    export function Badge({badge, buildRenderTree, Label, label}:
+      {badge:string;buildRenderTree:string;Label:string;label:string}) {
+      return <span>{badge}{buildRenderTree}{Label}{label}</span>;
+    }`);
   const result = emit(document);
   assert.deepEqual(result, emit(document));
-  assert.equal(result.files[0].relativePath, "ActionButton.razor");
+  assert.deepEqual(result.files.map(f => f.relativePath), ["ActionButton.razor", "Status.razor", "Badge.razor"]);
   assert.deepEqual(result.components[0].parameterMap, { label: "Label", active: "Active", onClick: "OnClick" });
   assert.match(result.files[0].content, /@onclick=/);
   const root = mkdtempSync(join(tmpdir(), "razor-consumer-"));
@@ -67,6 +75,8 @@ await renderer.Dispatcher.InvokeAsync(async () =>
         var view = await renderer.RenderComponentAsync<ActionButton>(ParameterView.FromDictionary(values));
         Console.WriteLine(view.ToHtmlString());
     }
+    var status = await renderer.RenderComponentAsync<Status>();
+    Console.WriteLine(status.ToHtmlString());
 });`);
   const run = spawnSync("dotnet", ["run", "-c", "Release"], { cwd: root, encoding: "utf8", timeout: 120000 });
   assert.equal(run.status, 0, run.stdout + run.stderr);
@@ -74,7 +84,8 @@ await renderer.Dispatcher.InvokeAsync(async () =>
   const label = '@{&lt;b&gt;} &amp; &quot;ok&quot;';
   assert.deepEqual(run.stdout.trim().split(/\r?\n/), [
     '<button title="Start">Off' + literal + '</button>',
-    '<button disabled title="' + label + '">' + label + literal + '</button>'
+    '<button disabled title="' + label + '">' + label + literal + '</button>',
+    '<div hidden title="Ready"><svg viewBox="0 0 2 2"><path d="M0 1"></path></svg>Ready</div>'
   ]);
 });
 
@@ -101,4 +112,18 @@ test("opaque expressions and malformed markup block only their own exports", () 
   assert.deepEqual(result.files.map(f => f.relativePath), ["ActionButton.razor"]);
   assert.equal(result.components.filter(c => c.status === "blocked").length, 2);
   assert.ok(result.diagnostics.length >= 2);
+});
+
+test("invalid attribute names and executable contexts produce no markup", () => {
+  const doc = read(button);
+  const node = doc.components[0].content[0];
+  for (const name of ["@onclick", 'x" disabled', "ONerror", "srcdoc"]) {
+    node.attributes[1].name = name;
+    const result = emit(doc, 1);
+    assert.deepEqual(result.files, []);
+    assert.equal(result.diagnostics[0].code, "unsupported-attribute");
+  }
+  node.attributes[1].name = "title";
+  node.tagName = "script";
+  assert.equal(emit(doc, 1).diagnostics[0].code, "unsupported-element");
 });

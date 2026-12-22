@@ -8,5 +8,6 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Transpiler.Json/Transpiler.Json.csproj" />
+    <ProjectReference Include="../../src/Transpiler.Razor/Transpiler.Razor.csproj" />
   </ItemGroup>
 </Project>
