@@ -648,8 +648,17 @@ function ConditionalForeign({ show, children }: { show: boolean; children?: R.Re
   return <foreignObject>{show && children}</foreignObject>;
 }
 
+function GuardedForeign({ children }: { children?: R.ReactNode }) {
+  return <g>{children && <foreignObject>{children}</foreignObject>}</g>;
+}
+
 export function SvgConditionalForeign() {
-  return <svg><ConditionalForeign show><label htmlFor="k">x</label></ConditionalForeign></svg>;
+  return (
+    <svg>
+      <ConditionalForeign show><label htmlFor="k">x</label></ConditionalForeign>
+      <GuardedForeign><label htmlFor="g">y</label></GuardedForeign>
+    </svg>
+  );
 }
 `;
 
@@ -679,4 +688,7 @@ export function SvgConditionalForeign() {
   const condLabel = condSvg.content[0].children[0].children[0];
   assert.equal(condLabel.namespace, "html");
   assert.equal(condLabel.attributes[0].name, "for");
+  const guardedLabel = condSvg.content[0].children[1].children[0];
+  assert.equal(guardedLabel.namespace, "html");
+  assert.equal(guardedLabel.attributes[0].name, "for");
 });

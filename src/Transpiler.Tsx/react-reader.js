@@ -2024,15 +2024,19 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         return;
       }
 
-      if (
-        ts.isBinaryExpression(node) &&
-        (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+      if (ts.isBinaryExpression(node)) {
+        if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+          walk(node.right, currentNs);
+          return;
+        }
+        if (
           node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
-          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
-      ) {
-        walk(node.left, currentNs);
-        walk(node.right, currentNs);
-        return;
+          node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+        ) {
+          walk(node.left, currentNs);
+          walk(node.right, currentNs);
+          return;
+        }
       }
 
       if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
