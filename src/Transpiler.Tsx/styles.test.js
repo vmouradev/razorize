@@ -164,3 +164,15 @@ test("the command combines CSS with classes from component documents", () => {
   assert.deepEqual(result.diagnostics.map(item => item.code), ["dynamic-class"]);
   assert.equal(run(["--styles"], "{}").code, "option");
 });
+
+test("inherit on the outermost element keeps the page style of the library", async () => {
+  const { css } = await convertStyles(`body { font: italic 600 16px/1.5 Inter, sans-serif; color: red } @media print { body { color: blue } }
+    button { font: inherit; font-weight: 700 } a { color: inherit } b { cursor: inherit }`, { scope: "ui" });
+  assert.match(css, /--_ui-font-style: italic;\s*--_ui-font-weight: 600;\s*--_ui-font-size: 16px;\s*--_ui-line-height: 1\.5;\s*--_ui-font-family: Inter, sans-serif/);
+  assert.match(css, /@media print[^}]*--_ui-color: blue/);
+  assert.match(css, /font: inherit;\s*font-style: var\(--_ui-font-style, inherit\);[^}]*font-family: var\(--_ui-font-family, inherit\);\s*font-weight: 700/);
+  assert.match(css, /color: var\(--_ui-color, inherit\)/);
+  assert.match(css, /cursor: inherit/);
+  assert.match(css, /:where\(\[data-ui="ui"\] \[data-ui="ui"\]\) \{[^}]*--_ui-color: initial/);
+  assert.doesNotMatch((await convertStyles("body { color: red } a { top: 0 }", { scope: "ui" })).css, /--_ui/);
+});
