@@ -132,6 +132,28 @@ test("finite variants select the same classes in Blazor", t => {
   ]);
 });
 
+test("ARIA states, identifiers and numeric attributes match the HTML produced by React", t => {
+  const result = emit(read(`import { useId } from "react";
+    export function Panel({open, busy, extra}:{open:boolean; busy?:boolean; extra:boolean}) {
+      const id = useId();
+      return <section data-open={open} draggable={false} spellCheck={true}>
+        <button aria-expanded={open} aria-controls={\`\${id}-body\`} aria-busy={busy} tabIndex={-1} disabled={!open}>x</button>
+        <div id={\`\${id}-body\`} hidden={!open || !extra} tabIndex={0} aria-hidden={open && extra}>y</div></section>;
+    }`));
+  const html = render(t, result, `
+    foreach (var isOpen in new[] { true, false })
+        Console.WriteLine((await renderer.RenderComponentAsync<Panel>(ParameterView.FromDictionary(
+            new Dictionary<string, object?> { ["Open"] = isOpen, ["Extra"] = true }))).ToHtmlString());`);
+  const ids = html.map(line => line.match(/id="(id-[0-9a-f]{32})-body"/)[1]);
+  assert.notEqual(ids[0], ids[1]);
+  assert.deepEqual(html.map((line, index) => line.replaceAll(ids[index], "ID")), [
+    '<section data-open="true" draggable="false" spellCheck="true"><button aria-expanded="true" aria-controls="ID-body" tabIndex="-1">x</button><div id="ID-body" tabIndex="0" aria-hidden="true">y</div></section>',
+    '<section data-open="false" draggable="false" spellCheck="true"><button aria-expanded="false" aria-controls="ID-body" tabIndex="-1" disabled>x</button><div id="ID-body" hidden tabIndex="0" aria-hidden="false">y</div></section>'
+  ]);
+  const title = emit(read("export function A({on}:{on:boolean}){return <i title={on}/>}"), 1);
+  assert.equal(title.diagnostics[0].code, "unsupported-attribute");
+});
+
 test("effects without a disposal translation block emission", () => {
   const doc = read(`import {useEffect} from "react";
     export function Alert(){useEffect(()=>{document.title="title"},[]);return <span>Ok</span>}`);
