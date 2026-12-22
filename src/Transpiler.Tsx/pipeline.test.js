@@ -96,3 +96,45 @@ test("returns structured diagnostics on invalid JSON input to the inspector", ()
   assert.equal(result.stdout, "");
   assert.deepEqual(JSON.parse(result.stderr), { code: "structure", path: "$.schemaVersion" });
 });
+
+test("sends a React TSX component document to C# ComponentReader and returns validated summary", () => {
+  const source = `
+import { useEffect } from "react";
+import Badge from "./badge";
+
+interface Props {
+  label: string;
+  disabled?: boolean;
+  onClick?: () => void;
+  children?: React.ReactNode;
+}
+
+export function ActionButton({ label, disabled = false, onClick, children }: Props) {
+  useEffect(() => {});
+  return (
+    <button type="button" disabled={disabled} onClick={onClick}>
+      <Badge />
+      {disabled ? "Bloqueado" : label}
+      {children}
+    </button>
+  );
+}
+`;
+
+  const reader = run(process.execPath, cli, source, "--component", "--source", "src/ActionButton.tsx");
+  assert.equal(reader.status, 0, reader.stderr);
+  assert.equal(reader.stderr, "");
+
+  const analysis = run("dotnet", inspector, reader.stdout, "--component");
+  assert.equal(analysis.status, 0, analysis.stderr);
+  assert.equal(analysis.stderr, "");
+
+  const summary = JSON.parse(analysis.stdout);
+  assert.equal(summary.componentSchemaVersion, 1);
+  assert.equal(summary.expressionSchemaVersion, 1);
+  assert.equal(summary.imports.length, 2);
+  assert.equal(summary.components.length, 1);
+  assert.equal(summary.components[0].exportName, "ActionButton");
+  assert.deepEqual(summary.components[0].references, ["disabled", "onClick", "disabled", "label"]);
+  assert.deepEqual(summary.diagnostics.map(item => item.code), ["unknown-hook", "external-component"]);
+});
