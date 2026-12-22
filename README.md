@@ -308,7 +308,7 @@ Em caso de falha, `ExpressionReadException` fornece `Code` e `Path`. Os códigos
 
 ## Converter uma biblioteca
 
-O comando `convert` gera uma Razor Class Library a partir de uma biblioteca local em React ou em HTML, CSS e JavaScript. Compile o emissor uma vez antes de usar.
+O comando `convert` gera uma Razor Class Library a partir de uma biblioteca local em React, em Vue ou em HTML, CSS e JavaScript. Compile o emissor uma vez antes de usar.
 
 ```powershell
 dotnet build tools/Transpiler.Inspect -c Release
@@ -347,6 +347,26 @@ button.addEventListener("click", () => {
 O leitor reconhece um conjunto fechado de instruções, sem executar a biblioteca. São aceitos `cloneNode`, `append`, `addEventListener`, `if`, funções locais, `classList`, `textContent`, `hidden`, `disabled` e leitura ou troca de atributos. Ele simula o primeiro e o segundo clique. Se o segundo voltar ao estado inicial, as diferenças viram estado booleano do componente. Um `CustomEvent` vira um `EventCallback`, como `OnPanelToggle`, e informa o novo valor quando `detail` acompanha o estado.
 
 Qualquer outra instrução, como `innerHTML`, laços, temporizadores, `fetch` ou inclusão de elementos durante um clique, bloqueia os componentes alcançados pelo script e indica a linha em `unsupported-script`, `dom-mutation` ou `unsupported-state-change`. Atributos como `onclick` geram `inline-handler`, e blocos `<style>` geram `unsupported-style`.
+
+## Bibliotecas Vue
+
+O comando `convert` lê componentes `.vue` com `<script setup>`, em JavaScript ou TypeScript.
+
+| Vue | Blazor |
+|---|---|
+| `defineProps` com texto, booleano ou lista de textos | Parâmetros, com os padrões de `withDefaults` |
+| `defineEmits(["row-close"])` | `EventCallback OnRowClose` |
+| `update:open` com valor booleano | `EventCallback<bool> OpenChanged`, compatível com `@bind-Open` |
+| `ref(false)` alternado por um clique | Estado local |
+| `v-if`, `v-else-if`, `v-else` | Elementos incluídos e removidos. Cada ramo recomeça com estado novo |
+| `v-show` | Elemento mantido, com `display: none` |
+| `v-for="item in items" :key="item"` | Lista com chave |
+| `<slot />` | `ChildContent` |
+| `<style scoped>` | Mesmo escopo, com um atributo por componente |
+
+`computed`, `useId`, classes em objeto ou lista e textos interpolados também são lidos quando usam apenas valores conhecidos.
+
+Outras construções bloqueiam o componente e aparecem no relatório com a linha de origem. É o caso de diretivas personalizadas (`custom-directive`), `watch` e `onMounted` (`unsupported-effect`), `v-model`, `v-html` e modificadores como `.prevent`, slots nomeados, Options API, estados que não são booleanos, Sass e CSS modules. Atributos que o componente filho não declara geram `fallthrough-attribute`. Um estilo com escopo que também alcança a raiz de um componente filho gera `scoped-child-root`.
 
 ## Compilação e testes
 
