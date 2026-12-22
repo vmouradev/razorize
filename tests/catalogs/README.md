@@ -6,10 +6,11 @@ O [inventário manual](inventory.json) identifica cada item pelo arquivo e, quan
 
 ## Reprodução
 
-Na pasta `tests/catalogs`, com Node.js 26 e npm, execute os comandos abaixo. No Windows PowerShell, use `npm.cmd` e `npx.cmd` se necessário.
+Na pasta `tests/catalogs`, com Node.js 26, npm e SDK .NET 11, execute os comandos abaixo. No Windows PowerShell, use `npm.cmd` e `npx.cmd` se necessário.
 
 ```sh
 npm ci --ignore-scripts
+npm --prefix ../../src/Transpiler.Tsx ci --ignore-scripts
 npx playwright install chromium --only-shell
 npx playwright install ffmpeg
 npm test
@@ -18,6 +19,8 @@ npm run compare
 ```
 
 A instalação inicial obtém os pacotes e o Chromium. Com os artefatos já em cache, use `npm ci --offline --ignore-scripts --no-audit --no-fund` e reutilize a revisão instalada do navegador. As dependências dos catálogos ficam separadas das dependências do leitor TSX.
+
+O comando `npm test` também executa `npm run test:composition`. Esse teste transpila componentes TSX, compila os arquivos Razor em um projeto temporário e inicia um servidor Blazor interativo em uma porta local dinâmica. O Chromium compara React e Blazor após editar três campos, reordená-los, ocultar o painel, exibi-lo, desmontá-lo e remontá-lo. O teste mede foco, valores e descartes e verifica a troca de parâmetros entre ramos de um ternário.
 
 Os testes fazem duas preparações em diretórios temporários distintos, com a mesma instalação de dependências. Comparam os nove hashes SHA-256 e exercitam as três implementações nos temas claro e escuro. Cada página recebe os arquivos em memória via Playwright, com rede offline e service workers bloqueados. O roteiro confere texto, cor de fundo, expansão, foco, teclado, clique e desativação da animação com movimento reduzido.
 
