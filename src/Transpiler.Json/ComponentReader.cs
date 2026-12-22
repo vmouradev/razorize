@@ -86,17 +86,43 @@ public static class ComponentReader
 
     private static ComponentModel ReadComponent(JsonElement element, string path)
     {
-        CheckFields(element, path, "id", "exportName", "parameters", "states", "content", "diagnostics", "span");
+        CheckFields(element, path, "id", "exportName", "parameters", "states", "identifiers", "content", "diagnostics", "span");
         var id = ReadNonBlankString(Required(element, "id", path), $"{path}.id");
         var exportName = ReadIdentifierString(Required(element, "exportName", path), $"{path}.exportName");
         var parameters = ReadParameters(Required(element, "parameters", path), $"{path}.parameters", out var expressionParameters);
         var states = element.TryGetProperty("states", out var stateArray)
             ? ReadStates(stateArray, $"{path}.states", expressionParameters)
             : [];
+        var identifiers = element.TryGetProperty("identifiers", out var identifierArray)
+            ? ReadIdentifiers(identifierArray, $"{path}.identifiers", expressionParameters)
+            : [];
         var content = ReadNodes(Required(element, "content", path), expressionParameters, $"{path}.content");
         var diagnostics = ReadDiagnostics(Required(element, "diagnostics", path), $"{path}.diagnostics");
         var span = ReadSpan(Required(element, "span", path), $"{path}.span");
-        return new ComponentModel(id, exportName, parameters, content, diagnostics, span, states);
+        return new ComponentModel(id, exportName, parameters, content, diagnostics, span, states, identifiers);
+    }
+
+    private static List<InstanceIdentifier> ReadIdentifiers(
+        JsonElement element, string path, Dictionary<string, Type> parameters)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            throw Structure(path);
+        }
+
+        var identifiers = new List<InstanceIdentifier>();
+        foreach (var item in element.EnumerateArray())
+        {
+            var itemPath = $"{path}[{identifiers.Count}]";
+            CheckFields(item, itemPath, "name", "span");
+            var name = ReadIdentifierString(Required(item, "name", itemPath), $"{itemPath}.name");
+            if (!parameters.TryAdd(name, typeof(string)))
+            {
+                throw new ComponentReadException("duplicate-id", $"{itemPath}.name");
+            }
+            identifiers.Add(new InstanceIdentifier(name, ReadSpan(Required(item, "span", itemPath), $"{itemPath}.span")));
+        }
+        return identifiers;
     }
 
     private static List<FlagState> ReadStates(JsonElement element, string path, Dictionary<string, Type> parameters)

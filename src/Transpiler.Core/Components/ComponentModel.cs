@@ -4,12 +4,15 @@ namespace Transpiler.Core.Components;
 
 public sealed record FlagState(string Name, Expression<bool> Initial, SourceSpan Span);
 
+public sealed record InstanceIdentifier(string Name, SourceSpan Span);
+
 public sealed record ComponentModel
 {
     public string Id { get; }
     public string ExportName { get; }
     public IReadOnlyList<ComponentParameter> Parameters { get; }
     public IReadOnlyList<FlagState> States { get; }
+    public IReadOnlyList<InstanceIdentifier> Identifiers { get; }
     public IReadOnlyList<UiNode> Content { get; }
     public IReadOnlyList<UiDiagnostic> Diagnostics { get; }
     public SourceSpan Span { get; }
@@ -21,7 +24,8 @@ public sealed record ComponentModel
         IEnumerable<UiNode> content,
         IEnumerable<UiDiagnostic> diagnostics,
         SourceSpan span,
-        IEnumerable<FlagState>? states = null)
+        IEnumerable<FlagState>? states = null,
+        IEnumerable<InstanceIdentifier>? identifiers = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(exportName);
@@ -34,6 +38,7 @@ public sealed record ComponentModel
         ExportName = exportName;
         Parameters = CopyNonNull(parameters, nameof(parameters));
         States = CopyNonNull(states ?? [], nameof(states));
+        Identifiers = CopyNonNull(identifiers ?? [], nameof(identifiers));
         Content = CopyNonNull(content, nameof(content));
         Diagnostics = CopyNonNull(diagnostics, nameof(diagnostics));
         Span = span;
@@ -194,6 +199,16 @@ internal static class ComponentValidator
                     throw new UiModelException("duplicate-id", $"{statePath}.name");
                 }
                 states.Add(state.Name);
+            }
+
+            for (var j = 0; j < component.Identifiers.Count; j++)
+            {
+                var identifier = component.Identifiers[j];
+                if (!scope.TryAdd(identifier.Name, new ComponentParameter(identifier.Name, ComponentParameterKind.Text,
+                    true, AttributeValue.Absent.Instance, identifier.Span)))
+                {
+                    throw new UiModelException("duplicate-id", $"{basePath}.identifiers[{j}].name");
+                }
             }
 
             var nodeIds = new HashSet<string>(StringComparer.Ordinal);
@@ -577,5 +592,8 @@ internal static class ComponentValidator
                 .Concat(conditional.WhenFalse.Accept(this));
 
         public IEnumerable<(string Name, Type ExpectedType)> Visit(TextEquals equality) => equality.Value.Accept(this);
+
+        public IEnumerable<(string Name, Type ExpectedType)> Visit(TextConcat concat) =>
+            concat.Left.Accept(this).Concat(concat.Right.Accept(this));
     }
 }

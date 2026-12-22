@@ -28,6 +28,11 @@ public sealed record TextEquals(Expression<string> Value, string Expected) : Exp
     public override TResult Accept<TResult>(IExpressionVisitor<TResult> visitor) => visitor.Visit(this);
 }
 
+public sealed record TextConcat(Expression<string> Left, Expression<string> Right) : Expression<string>
+{
+    public override TResult Accept<TResult>(IExpressionVisitor<TResult> visitor) => visitor.Visit(this);
+}
+
 public sealed record ConditionalExpression<T>(
     Expression<bool> Condition,
     Expression<T> WhenTrue,

@@ -15,7 +15,8 @@ public sealed class ComponentReferenceCollector :
             .SelectMany(parameter => parameter.DefaultValue.Accept(this))
             .Concat(component.States.SelectMany(state => state.Initial.Accept(_expressionCollector)))
             .Concat(component.Content.SelectMany(node => node.Accept(this))
-                .Where(name => !component.States.Any(state => state.Name == name)));
+                .Where(name => !component.States.Any(state => state.Name == name)
+                    && !component.Identifiers.Any(identifier => identifier.Name == name)));
     }
 
     private static IEnumerable<string> EventReferences(UiEvent item)
@@ -169,6 +170,7 @@ public static class ComponentEquivalence
         string.Equals(left.ExportName, right.ExportName, StringComparison.Ordinal)
         && AreParameterListsEqual(left.Parameters, right.Parameters)
         && left.States.Select(s => (s.Name, s.Initial)).SequenceEqual(right.States.Select(s => (s.Name, s.Initial)))
+        && left.Identifiers.Select(i => i.Name).SequenceEqual(right.Identifiers.Select(i => i.Name))
         && AreNodeListsEqual(left.Content, right.Content, leftTargets, rightTargets)
         && AreDiagnosticListsEqual(left.Diagnostics, right.Diagnostics);
 
