@@ -14,6 +14,7 @@ function scriptEdges(path, text, edges, names, warn) {
     }
   }
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+  const localExports = [];
   if (source.parseDiagnostics.length) warn("invalid-syntax", path);
   for (const node of source.statements) {
     if (ts.isImportDeclaration(node)) {
@@ -21,12 +22,14 @@ function scriptEdges(path, text, edges, names, warn) {
       if (clause?.isTypeOnly) continue;
       const bindings = clause?.namedBindings;
       const spec = node.moduleSpecifier.text;
-      if (clause?.name) edges.push({ spec, original: "default" });
+      if (clause?.name) edges.push({ spec, original: "default", local: clause.name.text });
       if (!clause || (bindings && ts.isNamespaceImport(bindings))) edges.push({ spec });
       if (bindings && ts.isNamedImports(bindings)) {
         if (!bindings.elements.length) edges.push({ spec });
         for (const binding of bindings.elements) {
-          if (!binding.isTypeOnly) edges.push({ spec, original: (binding.propertyName ?? binding.name).text });
+          if (!binding.isTypeOnly) edges.push({
+            spec, original: (binding.propertyName ?? binding.name).text, local: binding.name.text
+          });
         }
       }
     } else if (ts.isExportDeclaration(node)) {
@@ -39,7 +42,7 @@ function scriptEdges(path, text, edges, names, warn) {
         for (const item of node.exportClause.elements) {
           if (item.isTypeOnly) continue;
           if (spec) edges.push({ spec, name: item.name.text, original: (item.propertyName ?? item.name).text });
-          else names.add(item.name.text);
+          else localExports.push(item);
         }
       }
     } else if (ts.isExportAssignment(node)) names.add("default");
@@ -53,6 +56,15 @@ function scriptEdges(path, text, edges, names, warn) {
         names.add(node.name.text);
       }
     }
+  }
+  for (const item of localExports) {
+    const local = (item.propertyName ?? item.name).text;
+    const binding = edges.find(edge => edge.local === local);
+    if (binding) {
+      binding.aliases ??= [];
+      binding.aliases.push(item.name.text);
+    }
+    names.add(item.name.text);
   }
 }
 
@@ -151,7 +163,7 @@ export function inventory(folder, selection = []) {
     if (seen.has(key)) return [];
     seen.add(key);
     if (item.explicit.has(name)) {
-      const edge = item.edges.find(e => e.name === name);
+      const edge = item.edges.find(e => e.name === name || e.aliases?.includes(name));
       return edge?.target && edge.original ? origins(edge.target, edge.original, seen) : [key];
     }
     return item.edges.flatMap(e => e.star && e.target?.names.has(name)
@@ -198,9 +210,22 @@ export function inventory(folder, selection = []) {
     active.delete(item);
   }
 
+  const discovery = new Set();
+  function explainMissing(item) {
+    if (discovery.has(item)) return;
+    discovery.add(item);
+    for (const edge of item.edges.filter(e => e.star)) {
+      if (edge.error) warn(edge.error, item.id, edge.spec);
+      else explainMissing(edge.target);
+    }
+  }
+
   if (!selection.length) visit(entry, null);
   for (const name of sorted(selection)) {
-    if (!entry.names.has(name)) warn("unknown-export", entry.id, name);
+    if (!entry.names.has(name)) {
+      warn("unknown-export", entry.id, name);
+      explainMissing(entry);
+    }
     else visit(entry, name);
   }
   const packages = sorted(versions.keys()).map(name => {
@@ -217,6 +242,6 @@ export function inventory(folder, selection = []) {
     packages, modules, bytes: modules.reduce((sum, m) => sum + m.bytes, 0)
   };
   report.revision = hash(JSON.stringify(report));
-  report.diagnostics = diagnostics.filter(d => d.source === entry.id || graph.get(d.source)?.visited);
+  report.diagnostics = diagnostics.filter(d => discovery.has(graph.get(d.source)) || graph.get(d.source)?.visited);
   return report;
 }

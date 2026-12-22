@@ -11,10 +11,23 @@ function fail(code) {
 function entryPoint(manifest, subpath = ".") {
   const exports = manifest.exports;
   if (exports === undefined) return subpath === "." ? manifest.module ?? manifest.main ?? "index" : subpath;
-  const target = Object.hasOwn(exports ?? {}, subpath) ? exports[subpath] : subpath === "." && exports;
+  let target = Object.hasOwn(exports ?? {}, subpath) ? exports[subpath] : subpath === "." ? exports : undefined;
+  let capture;
+  if (target === undefined && exports && typeof exports === "object") {
+    const patterns = Object.keys(exports).filter(key => key.includes("*"))
+      .sort((a, b) => b.indexOf("*") - a.indexOf("*") || b.length - a.length);
+    for (const pattern of patterns) {
+      const [prefix, suffix] = pattern.split("*");
+      if (!subpath.startsWith(prefix) || !subpath.endsWith(suffix)) continue;
+      capture = subpath.slice(prefix.length, subpath.length - suffix.length);
+      if (!capture || capture.split("/").some(part => part === ".." || part === ".")) continue;
+      target = exports[pattern];
+      break;
+    }
+  }
   const path = typeof target === "string" ? target : target?.import ?? target?.default;
   if (typeof path !== "string") fail("unexported-path");
-  return path;
+  return capture ? path.replaceAll("*", () => capture) : path;
 }
 
 export function localFiles(folder) {

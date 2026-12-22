@@ -156,3 +156,28 @@ test("CSS imports accept url syntax and declarations expose destructured binding
   });
   assert.deepEqual(inspect(root).exports, ["Button", "Panel"]);
 });
+
+test("subpath patterns map imports to public package files", t => {
+  const root = fixture(t, {
+    "index.js": 'import "kit/components/Button";',
+    "node_modules/kit/package.json": '{"exports":{"./components/*":"./dist/*.js"}}',
+    "node_modules/kit/dist/Button.js": ""
+  });
+  assert.equal(inspect(root).modules[1].id, "node_modules/kit/dist/Button.js");
+});
+
+test("reexporting an imported alias preserves its declaration identity", t => {
+  const root = fixture(t, {
+    "index.js": 'export * from "./a"; export * from "./b";',
+    "a.js": 'import { X as Y } from "./shared"; export { Y as X };',
+    "b.js": 'export { X } from "./shared";',
+    "shared.js": "export const X = 1;"
+  });
+  assert.deepEqual(inspect(root).exports, ["X"]);
+});
+
+test("failed wildcard discovery explains an unavailable selection", t => {
+  const root = fixture(t, { "index.js": 'export * from "./absent";' });
+  assert.deepEqual(inspect(root, ["A"], 1).diagnostics.map(d => d.code).sort(),
+    ["missing-import", "unknown-export"]);
+});
