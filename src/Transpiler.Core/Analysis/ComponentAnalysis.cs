@@ -1,0 +1,287 @@
+using Transpiler.Core.Components;
+
+namespace Transpiler.Core.Analysis;
+
+public sealed class ComponentReferenceCollector :
+    IUiNodeVisitor<IEnumerable<string>>,
+    IAttributeValueVisitor<IEnumerable<string>>
+{
+    private readonly ReferenceCollector _expressionCollector = new();
+
+    public IEnumerable<string> Collect(ComponentModel component)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        return component.Parameters
+            .SelectMany(parameter => parameter.DefaultValue.Accept(this))
+            .Concat(component.Content.SelectMany(node => node.Accept(this)));
+    }
+
+    public IEnumerable<string> Visit(TextNode node) => [];
+
+    public IEnumerable<string> Visit(ExpressionNode node) =>
+        node.Expression.Accept(_expressionCollector);
+
+    public IEnumerable<string> Visit(ElementNode node) =>
+        node.Attributes.SelectMany(attribute => attribute.Value.Accept(this))
+            .Concat(node.Events.Select(item => item.HandlerParameter))
+            .Concat(node.Children.SelectMany(child => child.Accept(this)));
+
+    public IEnumerable<string> Visit(ComponentReferenceNode node) =>
+        node.Attributes.SelectMany(attribute => attribute.Value.Accept(this))
+            .Concat(node.Events.Select(item => item.HandlerParameter))
+            .Concat(node.Children.SelectMany(child => child.Accept(this)));
+
+    public IEnumerable<string> Visit(SlotNode node) =>
+        node.FallbackContent.SelectMany(child => child.Accept(this));
+
+    public IEnumerable<string> Visit(OpaqueNode node) => [];
+
+    public IEnumerable<string> Visit(AttributeValue.Absent value) => [];
+
+    public IEnumerable<string> Visit(AttributeValue.Empty value) => [];
+
+    public IEnumerable<string> Visit(AttributeValue.LiteralText value) => [];
+
+    public IEnumerable<string> Visit(AttributeValue.Flag value) => [];
+
+    public IEnumerable<string> Visit(AttributeValue.TextExpression value) =>
+        value.Expression.Accept(_expressionCollector);
+
+    public IEnumerable<string> Visit(AttributeValue.FlagExpression value) =>
+        value.Expression.Accept(_expressionCollector);
+
+    public IEnumerable<string> Visit(AttributeValue.Opaque value) => [];
+}
+
+public sealed class ComponentDiagnosticCollector :
+    IUiNodeVisitor<IEnumerable<UiDiagnostic>>,
+    IAttributeValueVisitor<IEnumerable<UiDiagnostic>>
+{
+    public IEnumerable<UiDiagnostic> Collect(ComponentModule module)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        return module.Diagnostics.Concat(module.Components.SelectMany(Collect));
+    }
+
+    public IEnumerable<UiDiagnostic> Collect(ComponentModel component)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        return component.Diagnostics
+            .Concat(component.Parameters.SelectMany(parameter => parameter.DefaultValue.Accept(this)))
+            .Concat(component.Content.SelectMany(node => node.Accept(this)));
+    }
+
+    public IEnumerable<UiDiagnostic> Visit(TextNode node) => [];
+
+    public IEnumerable<UiDiagnostic> Visit(ExpressionNode node) => [];
+
+    public IEnumerable<UiDiagnostic> Visit(ElementNode node) =>
+        node.Attributes.SelectMany(attribute => attribute.Value.Accept(this))
+            .Concat(node.Children.SelectMany(child => child.Accept(this)));
+
+    public IEnumerable<UiDiagnostic> Visit(ComponentReferenceNode node) =>
+        node.Attributes.SelectMany(attribute => attribute.Value.Accept(this))
+            .Concat(node.Children.SelectMany(child => child.Accept(this)));
+
+    public IEnumerable<UiDiagnostic> Visit(SlotNode node) =>
+        node.FallbackContent.SelectMany(child => child.Accept(this));
+
+    public IEnumerable<UiDiagnostic> Visit(OpaqueNode node) => [node.Diagnostic];
+
+    public IEnumerable<UiDiagnostic> Visit(AttributeValue.Absent value) => [];
+
+    public IEnumerable<UiDiagnostic> Visit(AttributeValue.Empty value) => [];
+
+    public IEnumerable<UiDiagnostic> Visit(AttributeValue.LiteralText value) => [];
+
+    public IEnumerable<UiDiagnostic> Visit(AttributeValue.Flag value) => [];
+
+    public IEnumerable<UiDiagnostic> Visit(AttributeValue.TextExpression value) => [];
+
+    public IEnumerable<UiDiagnostic> Visit(AttributeValue.FlagExpression value) => [];
+
+    public IEnumerable<UiDiagnostic> Visit(AttributeValue.Opaque value) => [value.Diagnostic];
+}
+
+public static class ComponentEquivalence
+{
+    public static bool AreEquivalent(ComponentModel left, ComponentModel right)
+    {
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+
+        return string.Equals(left.ExportName, right.ExportName, StringComparison.Ordinal)
+            && AreParameterListsEqual(left.Parameters, right.Parameters)
+            && AreNodeListsEqual(left.Content, right.Content)
+            && AreDiagnosticListsEqual(left.Diagnostics, right.Diagnostics);
+    }
+
+    public static bool AreEquivalent(ComponentModule left, ComponentModule right)
+    {
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+
+        if (left.Components.Count != right.Components.Count
+            || !AreDiagnosticListsEqual(left.Diagnostics, right.Diagnostics))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Components.Count; i++)
+        {
+            if (!AreEquivalent(left.Components[i], right.Components[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreParameterListsEqual(
+        IReadOnlyList<ComponentParameter> left,
+        IReadOnlyList<ComponentParameter> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Count; i++)
+        {
+            var a = left[i];
+            var b = right[i];
+            if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+                || a.Kind != b.Kind
+                || a.IsRequired != b.IsRequired
+                || !AreAttributeValuesEqual(a.DefaultValue, b.DefaultValue))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreNodeListsEqual(IReadOnlyList<UiNode> left, IReadOnlyList<UiNode> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (!AreNodesEqual(left[i], right[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreNodesEqual(UiNode left, UiNode right) =>
+        (left, right) switch
+        {
+            (TextNode a, TextNode b) => string.Equals(a.Text, b.Text, StringComparison.Ordinal),
+            (ExpressionNode a, ExpressionNode b) => a.Expression.Equals(b.Expression),
+            (ElementNode a, ElementNode b) =>
+                string.Equals(a.TagName, b.TagName, StringComparison.Ordinal)
+                && a.Namespace == b.Namespace
+                && AreAttributesEqual(a.Attributes, b.Attributes)
+                && AreEventsEqual(a.Events, b.Events)
+                && AreNodeListsEqual(a.Children, b.Children),
+            (ComponentReferenceNode a, ComponentReferenceNode b) =>
+                string.Equals(a.TargetComponentId, b.TargetComponentId, StringComparison.Ordinal)
+                && AreAttributesEqual(a.Attributes, b.Attributes)
+                && AreEventsEqual(a.Events, b.Events)
+                && AreNodeListsEqual(a.Children, b.Children),
+            (SlotNode a, SlotNode b) =>
+                string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+                && AreNodeListsEqual(a.FallbackContent, b.FallbackContent),
+            (OpaqueNode a, OpaqueNode b) => AreDiagnosticsEqual(a.Diagnostic, b.Diagnostic),
+            _ => false
+        };
+
+    private static bool AreAttributesEqual(IReadOnlyList<UiAttributeBinding> left, IReadOnlyList<UiAttributeBinding> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Count; i++)
+        {
+            var a = left[i];
+            var b = right[i];
+            if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+                || a.Kind != b.Kind
+                || !AreAttributeValuesEqual(a.Value, b.Value))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreEventsEqual(IReadOnlyList<UiEvent> left, IReadOnlyList<UiEvent> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Count; i++)
+        {
+            var a = left[i];
+            var b = right[i];
+            if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+                || !string.Equals(a.HandlerParameter, b.HandlerParameter, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreAttributeValuesEqual(AttributeValue left, AttributeValue right) =>
+        (left, right) switch
+        {
+            (AttributeValue.Absent, AttributeValue.Absent) => true,
+            (AttributeValue.Empty, AttributeValue.Empty) => true,
+            (AttributeValue.LiteralText a, AttributeValue.LiteralText b) =>
+                string.Equals(a.Value, b.Value, StringComparison.Ordinal),
+            (AttributeValue.Flag a, AttributeValue.Flag b) => a.Value == b.Value,
+            (AttributeValue.TextExpression a, AttributeValue.TextExpression b) => a.Expression.Equals(b.Expression),
+            (AttributeValue.FlagExpression a, AttributeValue.FlagExpression b) => a.Expression.Equals(b.Expression),
+            (AttributeValue.Opaque a, AttributeValue.Opaque b) => AreDiagnosticsEqual(a.Diagnostic, b.Diagnostic),
+            _ => false
+        };
+
+    private static bool AreDiagnosticListsEqual(
+        IReadOnlyList<UiDiagnostic> left,
+        IReadOnlyList<UiDiagnostic> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (!AreDiagnosticsEqual(left[i], right[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool AreDiagnosticsEqual(UiDiagnostic left, UiDiagnostic right) =>
+        string.Equals(left.Code, right.Code, StringComparison.Ordinal)
+        && string.Equals(left.Message, right.Message, StringComparison.Ordinal);
+}
