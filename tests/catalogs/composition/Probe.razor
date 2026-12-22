@@ -7,6 +7,7 @@
 <Choice First="@(step == 0)" Names="names" />
 <Panel Items="items" Mounted="@(step != 4)" Hidden="@(step == 2)" />
 <StateProbe />
+<DisclosureProbe />
 
 @code {
     private string[] items = ["a", "b", "c"];

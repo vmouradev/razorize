@@ -7,11 +7,20 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { auditAccessibility, compareAccessibility, readSemantics } from "./comparison/accessibility.js";
 import { expandTailwind } from "../../src/Transpiler.Tsx/styles.js";
 
 const catalog = import.meta.dirname;
 const root = resolve(catalog, "../..");
-const source = `import { useState } from "react";
+const source = `import { useId, useState } from "react";
+export function Unnamed() { return <p><button/></p> }
+export function Disclosure({title,disabled}:{title:string;disabled:boolean}) {
+  const id = useId();
+  const [open,setOpen] = useState(false);
+  return <div><h2 id={\`\${id}-title\`}><button aria-expanded={open} aria-controls={\`\${id}-panel\`} disabled={disabled}
+    onClick={() => setOpen(!open)}>{title}</button></h2>
+    <div id={\`\${id}-panel\`} role="region" aria-labelledby={\`\${id}-title\`} hidden={!open}><a href="#more">More</a></div></div>;
+}
 export function Local({initial,disabled}:{initial:boolean;disabled:boolean}) {
   const [active,setActive]=useState(initial);
   return <button disabled={disabled} onClick={()=>setActive(!active)}>{active?"yes":"no"}</button>
@@ -117,6 +126,13 @@ async function renderReact(page) {
           <Panel items={step ? ["b", "a", "c"] : ["a", "b", "c"]}
                  mounted={step !== 4} hidden={step === 2}/>
           <StateProbe/>
+          <div id="disclosures">
+            <button id="start">Start</button>
+            <Disclosure title="First" disabled={false}/>
+            <Disclosure title="Blocked" disabled={true}/>
+            <Disclosure title="Second" disabled={false}/>
+            <Unnamed/>
+          </div>
         </>;
       }
       createRoot(document.getElementById("root")).render(<Probe/>);
@@ -154,6 +170,39 @@ async function exercise(page) {
     }));
   }
   return states;
+}
+
+async function exerciseKeyboard(page) {
+  const region = "#disclosures";
+  const steps = [];
+  const issues = [];
+  const toggle = index => page.locator(region + " [aria-expanded]").nth(index);
+  async function record(name) {
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    steps.push({ name, ...await readSemantics(page, region) });
+  }
+  async function press(key, index, expanded) {
+    await page.keyboard.press(key);
+    if (index !== undefined) {
+      await toggle(index).and(page.locator(`[aria-expanded="${expanded}"]`)).waitFor({ timeout: 2000 }).catch(() => {});
+    }
+    await record(key + steps.length);
+  }
+  await page.locator("#start").focus();
+  await record("start");
+  issues.push(...await auditAccessibility(page, region));
+  await press("Tab");
+  await press("Enter", 0, true);
+  await press("Tab");
+  await press("Tab");
+  await press("Space", 2, true);
+  issues.push(...await auditAccessibility(page, region));
+  await press("Space", 2, false);
+  await press("Shift+Tab");
+  await press("Shift+Tab");
+  await press("Enter", 0, false);
+  await press("Tab");
+  return { steps, issues };
 }
 
 async function exerciseEvents(page) {
@@ -227,6 +276,24 @@ test("Blazor matches React for keyed composition, local state and controlled cal
         [on, off, off], [on, off, off], [on, off], [on, off], [on, off, off]
       ]);
       assert.deepEqual(await exerciseEvents(page), events);
+      const accessible = await exerciseKeyboard(reference);
+      assert.deepEqual(accessible.steps.map(step => step.focus), [0, 3, 3, 5, 13, 13, 13, 5, 3, 3, 13]);
+      assert.ok(accessible.steps.every(step => step.duplicateIds === 0 && step.relations.length === 6));
+      assert.ok(accessible.steps.every(step => step.relations.every(([, , targets]) => targets.every(target => target >= 0))));
+      const comparison = compareAccessibility(accessible, await exerciseKeyboard(page));
+      assert.deepEqual(comparison.differences, []);
+      assert.deepEqual(comparison.regressions, []);
+      assert.deepEqual([...new Set(comparison.referenceIssues.map(issue => issue.rule))], ["button-name"]);
+      assert.equal(comparison.failed, false);
+      await page.locator("#disclosures [aria-expanded]").first().evaluate(button => {
+        const lookalike = document.createElement("div");
+        for (const { name, value } of button.attributes) lookalike.setAttribute(name, value);
+        lookalike.append(...button.childNodes);
+        button.replaceWith(lookalike);
+      });
+      const broken = compareAccessibility(accessible, await exerciseKeyboard(page));
+      assert.equal(broken.failed, true);
+      assert.ok(broken.differences.some(item => item.step === "Tab1"));
     } finally {
       await browser.close();
     }
