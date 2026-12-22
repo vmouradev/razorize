@@ -10,9 +10,11 @@ function fail(code) {
 
 function entryPoint(manifest, subpath = ".") {
   const exports = manifest.exports;
-  const target = exports?.[subpath] ?? (subpath === "." ? exports : undefined);
-  return (typeof target === "string" ? target : target?.import ?? target?.default)
-    ?? (subpath === "." ? manifest.module ?? manifest.main ?? "index" : subpath);
+  if (exports === undefined) return subpath === "." ? manifest.module ?? manifest.main ?? "index" : subpath;
+  const target = Object.hasOwn(exports ?? {}, subpath) ? exports[subpath] : subpath === "." && exports;
+  const path = typeof target === "string" ? target : target?.import ?? target?.default;
+  if (typeof path !== "string") fail("unexported-path");
+  return path;
 }
 
 export function localFiles(folder) {
@@ -87,7 +89,7 @@ export function localFiles(folder) {
         const pkg = config(metadata);
         return { path: find(resolve(dirName, entryPoint(pkg, subpath))), name, version: pkg.version };
       }
-      if (parent === root) break;
+      if (!relative(root, parent) || dirname(parent) === parent) break;
     }
     return {};
   }

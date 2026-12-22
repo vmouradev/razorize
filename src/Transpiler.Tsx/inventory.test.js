@@ -89,3 +89,70 @@ test("refuses traversal, external links and remote imports", t => {
     ["outside-root", "outside-root", "remote-import"]);
   assert.equal(report.modules.length, 1);
 });
+
+test("Vue, HTML and CSS references share a single local image", t => {
+  const root = fixture(t, {
+    "index.ts": 'export { default as Tile } from "./Tile.vue";',
+    "Tile.vue": '<script setup>import "./card.html"</script><style>@import "./base.css";</style>',
+    "card.html": '<img src="icon.png">',
+    "base.css": 'div { background: url(icon.png) }',
+    "icon.png": "data"
+  });
+  const report = inspect(root, ["Tile"]);
+  assert.deepEqual(report.modules.map(m => m.reader), ["vue", "css", "html", "asset", "ts"]);
+});
+
+test("ambiguous module paths and missing named imports are reported", t => {
+  const root = fixture(t, {
+    "index.js": 'import "./button"; import { Missing } from "./labels";',
+    "button.ts": "",
+    "button.js": "",
+    "labels.js": "export const Label = 'label';"
+  });
+  assert.deepEqual(inspect(root, [], 1).diagnostics.map(d => d.code).sort(),
+    ["ambiguous-module", "missing-export"]);
+});
+
+test("a manifest link cannot redirect inspection outside the library", t => {
+  const outside = fixture(t, { "package.json": '{"main":"secret.js"}' });
+  const root = fixture(t, { "index.js": 'import "pkg";' });
+  symlinkSync(outside, join(root, "node_modules"), "junction");
+  assert.equal(inspect(root, [], 1).diagnostics[0].code, "outside-root");
+});
+
+test("selection ignores unresolved siblings and type-only imports", t => {
+  const root = fixture(t, {
+    "index.ts": 'export { A } from "./a"; export { B } from "./absent";',
+    "a.ts": 'import { type Props } from "./types"; export const A = 1;'
+  });
+  assert.deepEqual(inspect(root, ["A"]).diagnostics, []);
+  assert.deepEqual(inspect(root, [], 1).diagnostics.map(d => d.detail), ["./absent"]);
+});
+
+test("diamond reexports identify the same declaration through both paths", t => {
+  const root = fixture(t, {
+    "index.ts": 'export * from "./a"; export * from "./b";',
+    "a.ts": 'export * from "./shared";',
+    "b.ts": 'export { X } from "./shared";',
+    "shared.ts": "export const X = 1;"
+  });
+  assert.deepEqual(inspect(root).exports, ["X"]);
+});
+
+test("package exports restrict subpaths even if a private file exists", t => {
+  const root = fixture(t, {
+    "index.js": 'import "kit/private";',
+    "node_modules/kit/package.json": '{"exports":{".":"./public.js"}}',
+    "node_modules/kit/private.js": ""
+  });
+  assert.equal(inspect(root, [], 1).diagnostics[0].code, "unexported-path");
+});
+
+test("CSS imports accept url syntax and declarations expose destructured bindings", t => {
+  const root = fixture(t, {
+    "index.js": 'import "./main.css"; export const { Button, Card: [Panel] } = kit;',
+    "main.css": "@import url(theme.css);",
+    "theme.css": ""
+  });
+  assert.deepEqual(inspect(root).exports, ["Button", "Panel"]);
+});

@@ -7,11 +7,28 @@ const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const sorted = values => [...new Set(values)].sort();
 
 function scriptEdges(path, text, edges, names, warn) {
+  function addBinding(binding) {
+    if (ts.isIdentifier(binding)) names.add(binding.text);
+    else for (const element of binding.elements) {
+      if (ts.isBindingElement(element)) addBinding(element.name);
+    }
+  }
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
   if (source.parseDiagnostics.length) warn("invalid-syntax", path);
   for (const node of source.statements) {
     if (ts.isImportDeclaration(node)) {
-      if (!node.importClause?.isTypeOnly) edges.push({ spec: node.moduleSpecifier.text });
+      const clause = node.importClause;
+      if (clause?.isTypeOnly) continue;
+      const bindings = clause?.namedBindings;
+      const spec = node.moduleSpecifier.text;
+      if (clause?.name) edges.push({ spec, original: "default" });
+      if (!clause || (bindings && ts.isNamespaceImport(bindings))) edges.push({ spec });
+      if (bindings && ts.isNamedImports(bindings)) {
+        if (!bindings.elements.length) edges.push({ spec });
+        for (const binding of bindings.elements) {
+          if (!binding.isTypeOnly) edges.push({ spec, original: (binding.propertyName ?? binding.name).text });
+        }
+      }
     } else if (ts.isExportDeclaration(node)) {
       if (node.isTypeOnly) continue;
       const spec = node.moduleSpecifier?.text;
@@ -30,7 +47,7 @@ function scriptEdges(path, text, edges, names, warn) {
       if (node.modifiers.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) names.add("default");
       else if (ts.isVariableStatement(node)) {
         for (const decl of node.declarationList.declarations) {
-          if (ts.isIdentifier(decl.name)) names.add(decl.name.text);
+          addBinding(decl.name);
         }
       } else if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) || ts.isEnumDeclaration(node)) {
         names.add(node.name.text);
@@ -50,7 +67,7 @@ function scan(id, bytes, warn) {
   }
   function styles(text) {
     const css = text.replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const match of css.matchAll(/(?:@import\s+|url\(\s*)["']?([^"')\s;]+)/gi)) asset(match[1]);
+    for (const match of css.matchAll(/(?:@import\s+(?=["'])|url\(\s*)["']?([^"')\s;]+)/gi)) asset(match[1]);
   }
   if ([".tsx", ".jsx", ".ts", ".js", ".mjs", ".cjs"].includes(ext)) {
     reader = ext.slice(1);
@@ -94,10 +111,10 @@ export function inventory(folder, selection = []) {
       try {
         result = files.locate(path, edge.spec);
       } catch (error) {
-        warn(error.code ?? "invalid-import", id, edge.spec);
+        edge.error = error.code ?? "invalid-import";
         continue;
       }
-      if (!result.path) warn("missing-import", id, edge.spec);
+      if (!result.path) edge.error = "missing-import";
       else {
         edge.target = load(result.path);
         if (result.version) edge.package = result;
@@ -129,6 +146,18 @@ export function inventory(folder, selection = []) {
     }
   } while (changed);
 
+  function origins(item, name, seen = new Set()) {
+    const key = JSON.stringify([item.id, name]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    if (item.explicit.has(name)) {
+      const edge = item.edges.find(e => e.name === name);
+      return edge?.target && edge.original ? origins(edge.target, edge.original, seen) : [key];
+    }
+    return item.edges.flatMap(e => e.star && e.target?.names.has(name)
+      ? origins(e.target, name, seen) : []);
+  }
+
   const versions = new Map();
   const active = new Set();
   function visit(item, selected) {
@@ -138,20 +167,25 @@ export function inventory(folder, selection = []) {
     item.visited.add(selected);
     item.dependencies ??= new Set();
     active.add(item);
-    const providers = new Map();
+    const checked = new Set();
     for (const edge of item.edges) {
       const target = edge.target;
-      if (!target) continue;
       if (selected && edge.name && selected !== edge.name) continue;
+      if (edge.star && selected && item.explicit.has(selected)) continue;
+      if (edge.error) {
+        warn(edge.error, item.id, edge.spec);
+        continue;
+      }
       if (edge.star) {
-        if (selected && (item.explicit.has(selected) || !target.names.has(selected))) continue;
+        if (selected && !target.names.has(selected)) continue;
         for (const name of target.names) {
           if (name === "default" || item.explicit.has(name) || (selected && selected !== name)) continue;
-          if (providers.has(name) && providers.get(name) !== target) warn("ambiguous-export", item.id, name);
-          providers.set(name, target);
+          if (!checked.has(name) && origins(item, name).length > 1) warn("ambiguous-export", item.id, name);
+          checked.add(name);
         }
       }
-      if (edge.original && !target.names.has(edge.original)) warn("missing-export", item.id, edge.original);
+      if (edge.original && !["html", "css", "asset"].includes(target.reader) &&
+          !target.names.has(edge.original)) warn("missing-export", item.id, edge.original);
       if (edge.package) {
         const { name, version } = edge.package;
         if (!versions.has(name)) versions.set(name, new Set());
