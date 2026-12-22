@@ -243,6 +243,7 @@ export function RestAndMutations(props: {
       {open && <button onClick={props.onSave}>Fechar</button>}
       {children}
       <span>{label}</span>
+      {unknown && <button onClick={props.onSave}/>}
     </div>
   );
 }
@@ -270,8 +271,11 @@ export function OptionalRestEvent({ onSave, ...rest }: { onSave: () => void; onC
   const pillRef = div.children[0];
   assert.equal(pillRef.attributes[0].name, "tone");
   assert.equal(pillRef.attributes[1].value.diagnostic.code, "opaque-attribute");
+  assert.equal(div.children[1].kind, "conditional");
+  assert.equal(div.children[1].whenTrue[0].events[0].handlerParameter, "onSave");
   assert.equal(div.children[2].kind, "slot");
   assert.equal(div.children[3].children[0].kind, "expression");
+  assert.equal(div.children[4].kind, "opaque");
 
   const optEventBtn = doc.components[3].content[0];
   assert.equal(optEventBtn.events[0].handlerParameter, "onSave");
@@ -691,4 +695,89 @@ export function SvgConditionalForeign() {
   const guardedLabel = condSvg.content[0].children[1].children[0];
   assert.equal(guardedLabel.namespace, "html");
   assert.equal(guardedLabel.attributes[0].name, "for");
+});
+
+test("lowers JSX branches in returns and children while keeping text ternaries as expressions", () => {
+  const { components: [panel, badge] } = readReactComponents(`
+    export function Panel({ show }: { show: boolean }) {
+      return show ? <section>{show && <b/>}{show ? null : <i/>}{show ? "yes" : "no"}</section> : <aside/>;
+    }
+    export const Badge = (p: { show: boolean }) => p.show && <><b/><i/></>;
+  `, "Panel.tsx");
+  const root = panel.content[0];
+  assert.equal(root.kind, "conditional");
+  assert.deepEqual(root.condition, { kind: "reference", name: "show" });
+  assert.equal(root.whenFalse[0].tagName, "aside");
+  const [guard, inverse, text] = root.whenTrue[0].children;
+  assert.equal(guard.whenTrue[0].tagName, "b");
+  assert.deepEqual(guard.whenFalse, []);
+  assert.deepEqual(inverse.whenTrue, []);
+  assert.equal(inverse.whenFalse[0].tagName, "i");
+  assert.equal(text.kind, "expression");
+  assert.equal(text.expression.kind, "conditional");
+  assert.deepEqual(badge.content[0].whenTrue.map(n => n.tagName), ["b", "i"]);
+});
+
+test("maps string lists to keyed components and elements with a scoped string reference", () => {
+  const { components: [list, rows] } = readReactComponents(`
+    export const List = ({ items: names }: { items: string[] }) =>
+      <ul>{names.map(item => <li key={item}>{item}</li>)}{item}</ul>;
+    export const Rows = (p: { items: Array<string> }) =>
+      p.items.map(item => <Row key={item} label={item}/>);
+    function Row({ label }: { label: string }) { return <span>{label}</span>; }
+  `, "List.tsx");
+  const [elements, outside] = list.content[0].children;
+  const refs = rows.content[0];
+  for (const [component, node] of [[list, elements], [rows, refs]]) {
+    assert.equal(component.parameters[0].kind, "text-list");
+    assert.deepEqual(component.parameters[0].defaultValue, { kind: "absent" });
+    assert.equal(node.kind, "keyed-list");
+    assert.ok(node.id && node.span);
+    assert.equal(node.items, "items");
+    assert.equal(node.item, "item");
+    assert.equal(node.content.length, 1);
+  }
+  const reference = { kind: "reference", name: "item" };
+  assert.deepEqual(elements.content[0].attributes, []);
+  assert.deepEqual(elements.content[0].children[0].expression, reference);
+  assert.equal(outside.kind, "opaque");
+  assert.equal(refs.content[0].kind, "component");
+  assert.deepEqual(refs.content[0].attributes.map(a => a.name), ["label"]);
+  assert.deepEqual(refs.content[0].attributes[0].value.expression, reference);
+});
+
+test("keeps unsupported conditions, keys, lists and render contexts opaque", () => {
+  const { components: [list] } = readReactComponents(`
+    export const List = ({ items, label }: { items: string[]; label: string }) => <div>
+      {label && <b/>}
+      {missing ? <b/> : null}
+      {items.map(x => <b>{x}</b>)}
+      {items.map(x => <b key={label}/>)}
+      {items.map((x, i) => <b key={i}/>)}
+      {items.map(label => <b key={label}/>)}
+      {items.map(x => <b {...attrs} key={x}/>)}
+      {items.map(x => <b key={x} key={x}/>)}
+      {items.map(x => <b key={x.id}/>)}
+      {items.map(x => <b key={x}>{x}</b>, other)}
+      {unknown.map(x => <b key={x}/>)}
+      {context => <b>{context.name}</b>}
+    </div>;
+  `, "Unknown.tsx");
+  const children = list.content[0].children;
+  assert.equal(children.length, 12);
+  for (const node of children) {
+    assert.equal(node.kind, "opaque");
+    assert.ok(node.diagnostic.code);
+  }
+});
+
+test("does not map lists with unsupported defaults or non-string elements", () => {
+  const { components } = readReactComponents(`
+    export const Defaults = ({ items = [] }: { items?: string[] }) =>
+      items.map(x => <b key={x}>{x}</b>);
+    export const Numbers = (p: { items: number[] }) =>
+      p.items.map(x => <b key={x}>{x}</b>);
+  `, "Unsupported.tsx");
+  assert.equal(components[0].content[0].kind, "opaque");
+  assert.equal(components[1].content[0].kind, "opaque");
 });
