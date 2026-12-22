@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test reader.test.js bindings.test.js optimizer.test.js",
+    "test": "node --test reader.test.js bindings.test.js optimizer.test.js inventory.test.js",
     "test:integration": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test pipeline.test.js"
   },
   "dependencies": {

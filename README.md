@@ -27,6 +27,24 @@ Console.WriteLine(string.Join(", ", references)); // isActive
 
 O coletor preserva a ordem e as ocorrências repetidas. A resolução de escopos do TSX acontece no leitor, antes de qualquer geração de código.
 
+## Inventário de bibliotecas locais
+
+Instale as dependências do leitor uma vez e informe a pasta da biblioteca. O comando escreve JSON na saída padrão. Ele lê arquivos locais sem executar o código da biblioteca, baixar pacotes ou escrever na origem.
+
+```powershell
+npm.cmd --prefix src/Transpiler.Tsx ci --ignore-scripts
+node src/Transpiler.Tsx/cli.js inspect ./minha-biblioteca
+node src/Transpiler.Tsx/cli.js inspect ./minha-biblioteca --select Button --select Card
+```
+
+A entrada vem de `exports["."]`, `exports` simples, `module`, `main` ou de um arquivo `index`. O leitor acompanha imports e reexports estáticos de módulos ES, aliases em `tsconfig.json` e pacotes já presentes em `node_modules` dentro da raiz. Links simbólicos e junções internos são recusados por precaução.
+
+Sem seleção, o inventário inclui todos os exports e as dependências da entrada. Cada `--select` escolhe um nome público e restringe os caminhos de reexportação. Imports diretos dos módulos incluídos são preservados. O comando pode ler módulos fora da seleção para descobrir nomes disponíveis.
+
+O relatório v1 lista `exports`, `selected`, versões de pacotes e `modules`. Cada módulo informa caminho relativo, leitor escolhido pela extensão, tamanho em bytes, revisão SHA-256 e dependências diretas. A lista inclui as dependências transitivas uma vez por caminho. O código de saída 1 indica falha ou diagnóstico, inclusive ciclo, ambiguidade, versão conflitante ou import ausente. Consulte `diagnostics` antes de consumir um inventário parcial.
+
+O suporte a HTML, Vue e CSS cobre referências literais simples em atributos, blocos de script e estilo, `@import` e `url()`. A análise ainda não resolve CommonJS, imports dinâmicos, plugins de bundlers ou todas as condições e padrões de `exports`.
+
 ## Inspeção de conteúdo TSX
 
 O leitor em Node usa o parser do TypeScript para extrair uma expressão sem executar o módulo. O utilitário `Transpiler.Inspect` lê o documento JSON pela entrada padrão, valida os tipos em C# e escreve as referências como uma lista JSON.
