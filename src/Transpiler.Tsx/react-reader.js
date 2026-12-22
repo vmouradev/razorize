@@ -1149,7 +1149,11 @@ function isAssignmentOperator(kind) {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
 }
 
-export function readReactComponents(source, sourceName = "input.tsx", { resolveAsset } = {}) {
+export function readReactComponents(source, sourceName, options) {
+  return readLinkedComponents(source, sourceName, options).document;
+}
+
+export function readLinkedComponents(source, sourceName = "input.tsx", { resolveAsset, resolveComponent } = {}) {
   const file = ts.createSourceFile(sourceName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const syntaxError = file.parseDiagnostics[0];
   if (syntaxError) {
@@ -2244,7 +2248,27 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
     scanRenderActions(candidate.body);
   }
 
+  function isShadowed(node) {
+    const declares = binding => ts.isIdentifier(binding) ? binding.text === node.text
+      : binding.elements.some(element => ts.isBindingElement(element) && declares(element.name));
+    for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
+      if (parent.parameters?.some(item => declares(item.name))) return true;
+      if (ts.isBlock(parent) && parent.statements.some(item => ts.isVariableStatement(item)
+        ? item.declarationList.declarations.some(declaration => declares(declaration.name))
+        : item.name && ts.isIdentifier(item.name) && declares(item.name))) return true;
+    }
+    return false;
+  }
+
+  function findTarget(tagName) {
+    if (!ts.isIdentifier(tagName) || isShadowed(tagName)) return null;
+    const imported = importsByLocal.get(tagName.text);
+    return localComponentMap.get(tagName.text) ??
+      (imported && !imported.isTypeOnly ? resolveComponent?.(tagName.text) : null) ?? null;
+  }
+
   function resolveTargetSlotNamespace(targetCtx, visiting = new Set()) {
+    if (targetCtx?.slotNamespace !== undefined) return targetCtx.slotNamespace;
     if (!targetCtx?.bodyResult?.returnExpr) return null;
     if (visiting.has(targetCtx.candidate.id)) return null;
     visiting.add(targetCtx.candidate.id);
@@ -2308,8 +2332,9 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
           for (const child of children) walk(child, childNs);
           return;
         }
-        if (localComponentMap.has(tagText)) {
-          const innerNs = resolveTargetSlotNamespace(localComponentMap.get(tagText), visiting) ?? currentNs;
+        const target = findTarget(opening.tagName);
+        if (target) {
+          const innerNs = resolveTargetSlotNamespace(target, visiting) ?? currentNs;
           for (const child of children) walk(child, innerNs);
         }
       }
@@ -3176,8 +3201,8 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
         ];
       }
 
-      if (localComponentMap.has(tagText)) {
-        const targetCtx = localComponentMap.get(tagText);
+      const targetCtx = findTarget(opening.tagName);
+      if (targetCtx) {
         const { attributes, events } = lowerJsxAttributes(opening.attributes, "html", targetCtx, consumedKey);
         const childNamespace = resolveTargetSlotNamespace(targetCtx) ?? parentNamespace;
         return [
@@ -3251,10 +3276,16 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
   }
 
   return {
-    componentSchemaVersion: 1,
-    expressionSchemaVersion: 1,
-    imports,
-    components,
-    diagnostics: moduleDiagnostics,
+    document: {
+      componentSchemaVersion: 1,
+      expressionSchemaVersion: 1,
+      imports,
+      components,
+      diagnostics: moduleDiagnostics,
+    },
+    targets: new Map(componentContexts.map(ctx => [ctx.candidate.exportName, {
+      candidate: { id: `${sourceName}#${ctx.candidate.id}` }, paramMeta: ctx.paramMeta,
+      slotNamespace: resolveTargetSlotNamespace(ctx)
+    }])),
   };
 }

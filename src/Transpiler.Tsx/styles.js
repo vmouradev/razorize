@@ -81,8 +81,9 @@ export function collectClasses(components) {
   function visit(node) {
     if (Array.isArray(node)) node.forEach(visit);
     else if (node && typeof node === "object") {
-      if (node.name === "class" && node.value?.kind) {
-        const { kind, value, expression } = node.value;
+      const text = node.value ?? node.defaultValue;
+      if (/^class$|^className$|ClassName$/.test(node.name) && text?.kind) {
+        const { kind, value, expression } = text;
         if (kind === "literal-text") add(value);
         else if (kind === "text-expression") readExpression(expression, node.span);
         else if (kind === "opaque") report(node.span);
@@ -90,7 +91,7 @@ export function collectClasses(components) {
       Object.values(node).forEach(visit);
     }
   }
-  visit(components.map(component => component.content));
+  visit(components.map(({ parameters, content }) => [parameters, content]));
   return { classes: [...classes].sort(), diagnostics };
 }
 

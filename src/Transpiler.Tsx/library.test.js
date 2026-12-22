@@ -98,13 +98,12 @@ test("two clean destinations receive the same library, which builds without the 
 test("unsupported exports are counted and reported without entering the library", async t => {
   const source = folder(t, {
     "package.json": '{"name":"sample","main":"index.tsx"}',
-    "index.tsx": `import { useRef } from "react"; import { Other } from "./other";
+    "index.tsx": `import { useRef } from "react"; import { Other } from "remote-ui";
       export function Good() { return <p>ok</p>; }
       export function Focus() { const ref = useRef(null); return <input ref={ref}/>; }
       export function Remote() { return <img src="https://example.com/a.png"/>; }
       export function Outer() { return <Other/>; }
-      export const size = 3;`,
-    "other.tsx": "export function Other() { return <i/>; }"
+      export const size = 3;`
   });
   const output = folder(t);
   const result = await convert(source, output);
@@ -146,4 +145,83 @@ test("invalid outputs and names are rejected before writing", async t => {
   }
   assert.deepEqual(tree(parent), before);
   assert.equal(existsSync(join(parent, "out")), false);
+});
+
+test("components from other files are linked through barrels, aliases and default exports", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"sample","main":"index.ts","license":"MIT"}',
+    "tsconfig.json": '{"compilerOptions":{"paths":{"@/*":["./*"]}}}',
+    "index.ts": 'export * from "./card"; export { Button as Action } from "./ui"; export { Loop } from "./loop";',
+    "ui/index.ts": 'export { default as Button } from "./button"; export * from "./icon"; export { Broken } from "./broken";',
+    "ui/button.tsx": `import type { ReactNode } from "react"; import Glyph from "../glyph/index";
+      export function Button({label, busy = false, className = "p-1", onPress, children}: {label: string; busy?: boolean; className?: string;
+        onPress: () => void; children: ReactNode}) {
+        return <button className={className} aria-label={label} disabled={busy} onClick={onPress}><Glyph/>{children}</button>; }
+      export default Button;`,
+    "glyph/index.tsx": "export default function G() { return <i>*</i>; }",
+    "ui/icon.tsx": 'import type { ReactNode } from "react"; export function Icon({children}: {children: ReactNode}) { return <svg>{children}</svg>; }',
+    "ui/broken.tsx": 'import { useRef } from "react"; export function Broken() { const r = useRef(null); return <i ref={r}/>; }',
+    "loop.tsx": 'import { Back } from "./back"; export function Loop() { return <Back/>; }',
+    "back.tsx": 'import { Loop } from "./loop"; export function Back() { return <Loop/>; }',
+    "card.tsx": `import { Button, Icon, Broken } from "@/ui"; import Direct from "./ui/button";
+      export function Card({title, onSave}: {title: string; onSave: () => void}) {
+        return <div><Button label={title} onPress={onSave} className="mt-4">Save</Button><Direct label="x" onPress={onSave} busy>y</Direct>
+          <Icon><a>t</a></Icon></div>; }
+      export function Wrong() { return <Broken/>; }
+      export function Shadow({Icon}: {Icon: string}) { return <Icon/>; }`
+  });
+  const output = folder(t);
+  const result = await convert(source, output);
+  assert.equal(result.status, 2, JSON.stringify(result));
+  const codes = Object.fromEntries(result.exports.map(item => [item.export, item.diagnostics.map(({ code }) => code)]));
+  assert.deepEqual(codes.Action, []);
+  assert.deepEqual(codes.Card, []);
+  assert.deepEqual(codes.Wrong, ["blocked-component"]);
+  assert.ok(codes.Loop.length > 0);
+  assert.ok(codes.Shadow.length > 0);
+  const components = join(output, "src/MinhaUI/Components");
+  assert.deepEqual(readdirSync(components).sort(), ["Action.razor", "Card.razor", "Glyph.razor", "Icon.razor"]);
+  const card = readFileSync(join(components, "Card.razor"), "utf8");
+  assert.equal(card.match(/<Action /g).length, 2);
+  assert.match(card, /ClassName="@\("mt-4"\)"/);
+  assert.match(card, /<Icon[^>]*><a/);
+});
+
+test("tailwind classes passed to a component from another file are generated", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"sample","main":"index.tsx","license":"MIT"}',
+    "index.tsx": `import "./x.css"; import { Box } from "./box";
+      export function Page() { return <Box className="mt-4"/>; }`,
+    "box.tsx": 'export function Box({className = "p-3"}: {className?: string}) { return <div className={className}/>; }',
+    "x.css": '@import "tailwindcss";'
+  });
+  const output = folder(t);
+  const result = await convertLibrary(source, { output, name: "MinhaUI", compile: approve });
+  assert.equal(result.isPromoted, true, JSON.stringify(result));
+  const css = readFileSync(join(output, "src/MinhaUI/wwwroot/minha-ui.css"), "utf8");
+  assert.ok(css.includes(".mt-4") && css.includes(".p-3"));
+});
+
+test("splitting a library into files does not change the generated markup", async t => {
+  const badge = `export function Badge({text, on, onPick, children}: {text: string; on: boolean; onPick: () => void; children: ReactNode}) {
+    return <button aria-pressed={on} title={text} onClick={onPick}>{children}</button>; }`;
+  const mark = "export function Mark({children}: {children: ReactNode}) { return <svg><g>{children}</g></svg>; }";
+  const list = `export function List({items, onPick}: {items: string[]; onPick: () => void}) {
+    const [open, setOpen] = useState(false);
+    return <div><button onClick={() => setOpen(!open)}>x</button>{items.map(item => <Badge key={item} text={item} on={open} onPick={onPick}>
+      <b>{item}</b></Badge>)}{open ? <Mark><a/></Mark> : <Mark><title>t</title></Mark>}</div>; }`;
+  const react = 'import { useState, type ReactNode } from "react";\n';
+  const manifest = { "package.json": '{"name":"sample","main":"index.tsx","license":"MIT"}' };
+  const together = { ...manifest, "index.tsx": [react, badge, mark, list].join("\n") };
+  const apart = { ...manifest, "index.tsx": 'export * from "./list"; export * from "./parts/badge"; export * from "./parts/mark";',
+    "parts/badge.tsx": react + badge, "parts/mark.tsx": react + mark,
+    "list.tsx": react + 'import { Badge } from "./parts/badge"; import { Mark } from "./parts/mark";\n' + list };
+  const [first, second] = await Promise.all([together, apart].map(async files => {
+    const output = folder(t);
+    const result = await convertLibrary(folder(t, files), { output, name: "MinhaUI", compile: approve });
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+    return tree(join(output, "src/MinhaUI/Components"));
+  }));
+  assert.deepEqual(Object.keys(first), ["Badge.razor", "List.razor", "Mark.razor"]);
+  assert.deepEqual(second, first);
 });

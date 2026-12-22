@@ -282,6 +282,14 @@ export function inventory(folder, selection = []) {
   };
   report.origins = Object.fromEntries(report.exports.map(name =>
     [name, [...new Set(origins(entry, name))].map(item => JSON.parse(item))]));
+  report.bindings = {};
+  for (const { id, reader } of modules) {
+    if (reader !== "tsx" && reader !== "jsx") continue;
+    const links = graph.get(id).edges.filter(edge => edge.local && edge.target && !edge.error)
+      .map(edge => [edge.local, [...new Set(origins(edge.target, edge.original))]])
+      .filter(([, found]) => found.length === 1).map(([local, [found]]) => [local, JSON.parse(found)]);
+    if (links.length) report.bindings[id] = Object.fromEntries(links);
+  }
   report.revision = hash(JSON.stringify(report));
   report.diagnostics = diagnostics.filter(d => discovery.has(graph.get(d.source)) || graph.get(d.source)?.visited);
   return report;

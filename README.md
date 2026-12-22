@@ -321,7 +321,9 @@ O comando compila tudo em uma pasta temporária, sem acessar a rede, e só entã
 
 O código de saída é 0 para conversão completa, 1 para falha de entrada, ferramenta ou conflito e 2 para cobertura incompleta. Com cobertura incompleta, somente os componentes convertidos entram na biblioteca, e `reports/conversion.json` lista os demais exports com o motivo. Pendências de licença não mudam o código de saída, mas deixam `isDistributable` falso.
 
-Um componente que usa outro definido em arquivo diferente ainda é bloqueado por `external-component`. O projeto gerado referencia `Microsoft.AspNetCore.App` e não funciona em Blazor WebAssembly.
+Componentes podem usar outros definidos em arquivos diferentes da mesma biblioteca, inclusive por reexports, aliases de `tsconfig.json` e `export default`. Se um deles for bloqueado, os que dependem dele recebem `blocked-component`. Continuam bloqueados por `external-component` os componentes de pacotes ausentes, os usados por namespace, como `<UI.Button>`, e os que fazem parte de um ciclo de imports entre arquivos. Um componente interno, que não é exportado pela entrada, também é gerado quando outro precisa dele.
+
+O projeto gerado referencia `Microsoft.AspNetCore.App` e não funciona em Blazor WebAssembly.
 
 ## Compilação e testes
 
