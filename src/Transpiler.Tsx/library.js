@@ -68,12 +68,12 @@ export function rulesHash() {
   return hash.digest("hex");
 }
 
-function rewriteIds(value, prefix, ownPrefix) {
-  if (Array.isArray(value)) return value.map(item => rewriteIds(item, prefix, ownPrefix));
+function rewriteIds(value, prefix, target) {
+  if (Array.isArray(value)) return value.map(item => rewriteIds(item, prefix, target));
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
-    typeof item !== "string" ? rewriteIds(item, prefix, ownPrefix)
-      : key === "id" ? ownPrefix + item : key === "targetComponentId" ? prefix + item : item]));
+    typeof item !== "string" ? rewriteIds(item, prefix, target)
+      : key === "id" ? prefix + item : key === "targetComponentId" ? target(item) : item]));
 }
 
 function childIds(value) {
@@ -82,17 +82,36 @@ function childIds(value) {
   return own.concat(Object.values(value).flatMap(childIds));
 }
 
+function internalName(source, exportName) {
+  const stem = basename(source, extname(source));
+  const file = stem === "index" ? basename(dirname(source)) : stem;
+  const name = exportName.replace(/^__local_/, "");
+  const normalize = text => text.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  if (name === "default") return file;
+  return normalize(name).startsWith(normalize(file)) ? name : file + "_" + name;
+}
+
 function mergeComponents(report, converted) {
   const documents = new Map(converted.components.map(({ source, document }, index) => [source, { document, prefix: `m${index}-` }]));
-  const components = [];
-  const added = new Set();
   const names = new Set(report.exports);
+  const ids = new Map();
+  const entries = [];
+  const identity = (source, { span }) => JSON.stringify([source, span.startLine, span.startColumn]);
+  const locate = (source, id) => {
+    const separator = id.lastIndexOf("#");
+    const owner = separator < 0 ? source : id.slice(0, separator);
+    const component = documents.get(owner).document.components.find(item => item.id === id.slice(separator + 1));
+    return { source: owner, component };
+  };
 
-  function add(source, component, exportName, isAlias) {
+  function add(source, component, exportName) {
+    const key = identity(source, component);
     const { prefix } = documents.get(source);
-    const ownPrefix = isAlias ? `${prefix}${exportName}-` : prefix;
-    components.push({ ...rewriteIds(component, prefix, ownPrefix), exportName });
-    return ownPrefix + component.id;
+    const ownPrefix = ids.has(key) ? `${prefix}${exportName}-` : prefix;
+    const id = ownPrefix + component.id;
+    if (!ids.has(key)) ids.set(key, id);
+    entries.push({ source, component, exportName, prefix: ownPrefix });
+    return id;
   }
 
   const exported = report.exports.map(name => {
@@ -100,28 +119,26 @@ function mergeComponents(report, converted) {
     const [source, original] = origins[0] ?? [report.entry];
     const component = origins.length === 1 &&
       documents.get(source)?.document.components.find(item => item.exportName === original);
-    if (!component) return { name, source };
-    const key = documents.get(source).prefix + component.id;
-    const isAlias = added.has(key);
-    added.add(key);
-    return { name, source, component, id: add(source, component, name, isAlias) };
+    return component ? { name, source, component, id: add(source, component, name) } : { name, source };
   });
 
-  const pending = exported.filter(item => item.component);
-  for (const { source, component } of pending) {
-    const { document, prefix } = documents.get(source);
-    for (const id of childIds(component.content)) {
-      if (added.has(prefix + id)) continue;
-      added.add(prefix + id);
-      const child = document.components.find(item => item.id === id);
-      const stem = basename(source, extname(source)) + "_" + child.exportName.replace(/^__local_/, "");
+  for (const entry of entries) {
+    for (const id of childIds(entry.component.content)) {
+      const { source, component } = locate(entry.source, id);
+      if (ids.has(identity(source, component))) continue;
+      const stem = internalName(source, component.exportName);
       let name = stem;
       for (let suffix = 2; names.has(name); suffix++) name = stem + "_" + suffix;
       names.add(name);
-      add(source, child, name, false);
-      pending.push({ source, component: child });
+      add(source, component, name);
     }
   }
+  const components = entries.map(({ source, component, exportName, prefix }) => ({
+    ...rewriteIds(component, prefix, id => {
+      const target = locate(source, id);
+      return ids.get(identity(target.source, target.component));
+    }), exportName
+  }));
   return { exported, components };
 }
 
@@ -177,7 +194,7 @@ export async function convertLibrary(folder, { output, name, compile = build }) 
   const root = realpathSync.native(folder);
   const target = outputFolder(root, output);
   const report = inventory(folder);
-  const converted = await convertResources(folder, { scope });
+  const converted = await convertResources(folder, { scope, isLinked: true });
   const diagnostics = converted.diagnostics.filter(item =>
     !(item.code === "missing-import" && /^react(?:-dom)?(?:\/|$)/.test(item.message)));
   if (report.styles.length && !converted.style) {

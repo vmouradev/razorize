@@ -3,7 +3,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { inventory } from "./inventory.js";
 import { localFiles } from "./local-files.js";
-import { readReactComponents } from "./react-reader.js";
+import { readLinkedComponents } from "./react-reader.js";
 import { checkScope, collectClasses, convertStyles } from "./styles.js";
 
 const media = new Set([".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".cur",
@@ -125,7 +125,7 @@ function scopeIdentifiers(component, scope) {
   return names;
 }
 
-export async function convertResources(folder, { scope }) {
+export async function convertResources(folder, { scope, isLinked = false }) {
   checkScope(scope);
   const root = realpathSync.native(folder);
   const files = localFiles(folder);
@@ -198,20 +198,31 @@ export async function convertResources(folder, { scope }) {
   const base = `_content/${scope}/`;
   const components = [];
   const identifiers = new Set();
-  for (const { id, reader } of report.modules) {
-    if (reader !== "tsx" && reader !== "jsx") continue;
-    let document;
+  const readers = new Map(report.modules.map(item => [item.id, item.reader]));
+  const linked = new Map();
+  function read(id) {
+    if (linked.has(id)) return linked.get(id);
+    linked.set(id, null);
+    if (!["tsx", "jsx"].includes(readers.get(id))) return null;
     try {
-      document = readReactComponents(files.read(join(root, id)).toString("utf8"), id, {
+      linked.set(id, readLinkedComponents(files.read(join(root, id)).toString("utf8"), id, {
+        resolveComponent(local) {
+          const [source, name] = (isLinked && report.bindings[id]?.[local]) || [];
+          return source && read(source)?.targets.get(name);
+        },
         resolveAsset(specifier) {
           const output = specifier.startsWith(".") ? resolve(id, specifier) : null;
           return output && base + output;
         }
-      });
+      }));
     } catch (error) {
       if (error.code !== "component") warn(error.code ?? "invalid-input", id, error.message, error.line, error.column);
-      continue;
     }
+    return linked.get(id);
+  }
+  for (const { id } of report.modules) {
+    const document = read(id)?.document;
+    if (!document) continue;
     for (const component of document.components) {
       for (const name of scopeIdentifiers(component, scope).keys()) identifiers.add(name);
       visitElements(component.content, node => {
