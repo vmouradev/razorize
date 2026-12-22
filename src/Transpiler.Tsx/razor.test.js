@@ -22,8 +22,8 @@ function read(source) {
   return JSON.parse(result.stdout);
 }
 
-function emit(document, status = 0) {
-  const result = spawnSync("dotnet", [inspector, "--razor"], {
+function emit(document, status = 0, ...args) {
+  const result = spawnSync("dotnet", [inspector, "--razor", ...args], {
     input: JSON.stringify(document), encoding: "utf8"
   });
   assert.equal(result.status, status, result.stderr || result.stdout);
@@ -119,10 +119,43 @@ test("local flags initialize once and typed callbacks support Blazor binding", t
   ]);
 });
 
+test("finite variants select the same classes in Blazor", t => {
+  const result = emit(read(`const sizes = { sm: "p-1", lg: "p-6" } as const;
+    export function Sized({size = "sm", tone}:{size?:"sm"|"lg";tone:string}) {
+      return <i className={\`b \${sizes[size]} \${tone === 'a"b' ? "x" : "y"}\`} hidden={size !== "sm"}/>;
+    }`));
+  assert.deepEqual(render(t, result, `
+    foreach (var (size, tone) in new[] { (null, "a\\"b"), ("lg", "z") })
+        Console.WriteLine((await renderer.RenderComponentAsync<Sized>(ParameterView.FromDictionary(
+            new Dictionary<string, object?> { ["Size"] = size, ["Tone"] = tone }))).ToHtmlString());`), [
+    '<i class="b p-1 x"></i>', '<i class="b p-6 y" hidden></i>'
+  ]);
+});
+
 test("effects without a disposal translation block emission", () => {
   const doc = read(`import {useEffect} from "react";
     export function Alert(){useEffect(()=>{document.title="title"},[]);return <span>Ok</span>}`);
   assert.equal(emit(doc, 1).files.length, 0);
+});
+
+test("a style scope marks every generated element without touching consumer content", t => {
+  const document = read(`export function Box({on, children}:{on:boolean; children:React.ReactNode}) {
+    return <section>{on && <b>on</b>}<br/>{children}</section>;
+  }`);
+  assert.doesNotMatch(emit(document).files[0].content, /data-ui/);
+  const result = emit(document, 0, "--scope", "lib");
+  assert.deepEqual(render(t, result, `
+    var values = new Dictionary<string, object?> { ["On"] = true,
+      ["ChildContent"] = (RenderFragment)(b => b.AddMarkupContent(0, "<i>mine</i>")) };
+    Console.WriteLine((await renderer.RenderComponentAsync<Box>(ParameterView.FromDictionary(values))).ToHtmlString());`),
+  ['<section data-ui="lib"><b data-ui="lib">on</b><br data-ui="lib"><i>mine</i></section>']);
+  const invalid = spawnSync("dotnet", [inspector, "--razor", "--scope", 'x"y'], { input: "{}", encoding: "utf8" });
+  assert.equal(invalid.status, 1);
+  assert.equal(JSON.parse(invalid.stderr).code, "option");
+  document.components[0].content[0].attributes.push({
+    name: "data-ui", kind: "text", value: { kind: "literal-text", value: "other" }, span: document.components[0].span
+  });
+  assert.equal(emit(document, 1, "--scope", "lib").diagnostics[0].code, "unsupported-attribute");
 });
 
 const frame = `export function Frame({children="empty", onClick}:{children?:React.ReactNode; onClick?:()=>void}) {

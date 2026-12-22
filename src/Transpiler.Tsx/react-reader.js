@@ -395,6 +395,57 @@ function collectTypeDeclarations(file) {
   return declarations;
 }
 
+function readConstantMap(file, name) {
+  let entries = null;
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+    const declaration = statement.declarationList.declarations.find(item => ts.isIdentifier(item.name) && item.name.text === name);
+    const value = declaration?.initializer && unwrap(declaration.initializer);
+    if (!value || !ts.isObjectLiteralExpression(value) || !value.properties.length || value.properties.length > 16) continue;
+    entries = value.properties.map(property => {
+      const text = ts.isPropertyAssignment(property) && unwrap(property.initializer);
+      const isKnown = text && (ts.isStringLiteral(text) || ts.isNoSubstitutionTemplateLiteral(text)) &&
+        (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text !== "__proto__";
+      return isKnown ? [property.name.text, text.text] : null;
+    });
+  }
+  if (!entries?.every(Boolean) || new Set(entries.map(([key]) => key)).size !== entries.length) return null;
+  let isReadOnly = true;
+  const visit = node => {
+    if (ts.isIdentifier(node) && node.text === name) {
+      const parent = node.parent;
+      const isDeclaration = ts.isVariableDeclaration(parent) && parent.name === node;
+      const isPropertyName = (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) && parent.name === node;
+      const isRead = ts.isElementAccessExpression(parent) && parent.expression === node &&
+        !(ts.isBinaryExpression(parent.parent) && parent.parent.left === parent && isAssignmentOperator(parent.parent.operatorToken.kind)) &&
+        !ts.isDeleteExpression(parent.parent) && !ts.isPrefixUnaryExpression(parent.parent) &&
+        !ts.isPostfixUnaryExpression(parent.parent) && !ts.isCallExpression(parent.parent);
+      if (!isDeclaration && !isPropertyName && !isRead && !ts.isTypeQueryNode(parent)) isReadOnly = false;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return isReadOnly ? entries : null;
+}
+
+function joinFiniteText(prefix, parts) {
+  let remaining = 64;
+  function join(text, index) {
+    if (index === parts.length) return remaining-- > 0 ? { kind: "literal", value: text } : null;
+    function expand(expression) {
+      if (expression.kind === "literal") return join(text + expression.value + parts[index].text, index + 1);
+      if (expression.kind !== "conditional") return null;
+      const whenTrue = expand(expression.whenTrue);
+      const whenFalse = whenTrue && expand(expression.whenFalse);
+      return whenFalse && { kind: "conditional", condition: expression.condition, whenTrue, whenFalse };
+    }
+    return expand(parts[index].value.expression);
+  }
+  const expression = join(prefix, 0);
+  const depth = node => node.kind === "conditional" ? 1 + Math.max(depth(node.whenTrue), depth(node.whenFalse)) : 1;
+  return expression && depth(expression) <= 24 ? expression : null;
+}
+
 function classifyPropType(typeNode, typeDeclarations, visiting = new Set()) {
   if (!typeNode) return { kind: "unknown" };
   if (ts.isParenthesizedTypeNode(typeNode)) {
@@ -1217,6 +1268,51 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           };
         }
         return { isOk: false, code: "opaque-expression", message: "Conditional expression could not be statically typed.", node };
+      }
+
+      if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsEqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(node.operatorToken.kind)) {
+        const sides = [node.left, node.right].map(side => lowerExpressionCore(side, depth + 1));
+        const known = sides.findIndex(side => side.isOk && side.type === "string" && side.expression.kind === "literal");
+        const value = sides[1 - known];
+        if (known >= 0 && value.isOk && value.type === "string") {
+          const equality = { kind: "equals", value: value.expression, expected: sides[known].expression.value };
+          return {
+            isOk: true, type: "boolean",
+            expression: node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ? equality : {
+              kind: "conditional", condition: equality,
+              whenTrue: { kind: "literal", value: false }, whenFalse: { kind: "literal", value: true }
+            }
+          };
+        }
+      }
+
+      if (ts.isTemplateExpression(node)) {
+        const parts = node.templateSpans.map(part => ({
+          value: lowerExpressionCore(part.expression, depth + 1), text: part.literal.text
+        }));
+        if (parts.every(part => part.value.isOk && part.value.type === "string")) {
+          const expression = joinFiniteText(node.head.text, parts);
+          if (expression) return { isOk: true, type: "string", expression };
+        }
+        return { isOk: false, code: "opaque-expression", message: "Template depends on a value without a finite set.", node };
+      }
+
+      if (ts.isElementAccessExpression(node) && !node.questionDotToken) {
+        const target = unwrap(node.expression);
+        const isShadowed = ts.isIdentifier(target) && (localBindings.has(target.text) || opaqueLocals.has(target.text) ||
+          localRenderFunctions.has(target.text) || target.text === propsObjectName);
+        const entries = ts.isIdentifier(target) && !isShadowed && readConstantMap(file, target.text);
+        const key = lowerExpressionCore(node.argumentExpression, depth + 1);
+        if (entries && key.isOk && key.type === "string") {
+          return {
+            isOk: true, type: "string",
+            expression: entries.reduceRight((whenFalse, [expected, value]) => ({
+              kind: "conditional", condition: { kind: "equals", value: key.expression, expected },
+              whenTrue: { kind: "literal", value }, whenFalse
+            }), { kind: "literal", value: "" })
+          };
+        }
       }
 
       return { isOk: false, code: "opaque-expression", message: "Unsupported expression preserved as opaque.", node };
