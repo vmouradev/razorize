@@ -1,0 +1,10 @@
+.option {
+  padding: .5rem 1rem;
+  text-align: left;
+  box-shadow: 0 2px 6px #0013371f;
+}
+
+.option::before { content: "○ "; }
+.option[aria-pressed="true"]::before { content: "● "; }
+.option:disabled { opacity: .5; cursor: not-allowed; }
+.option.strong { background: var(--accent); color: var(--surface); letter-spacing: .02em; }
