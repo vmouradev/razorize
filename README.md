@@ -39,7 +39,9 @@ node src/Transpiler.Tsx/cli.js inspect ./minha-biblioteca --select Button --sele
 
 A entrada vem de `exports["."]`, `exports` simples, `module`, `main` ou de um arquivo `index`. O leitor acompanha imports e reexports estáticos de módulos ES, aliases em `tsconfig.json` e pacotes já presentes em `node_modules` dentro da raiz. Links simbólicos e junções internos são recusados por precaução.
 
-Sem seleção, o inventário inclui todos os exports e as dependências da entrada. Cada `--select` escolhe um nome público e restringe os caminhos de reexportação. Imports diretos dos módulos incluídos são preservados. O comando pode ler módulos fora da seleção para descobrir nomes disponíveis.
+Sem seleção, o inventário inclui todos os exports e as dependências da entrada. Cada `--select` escolhe um nome público. A seleção descarta imports usados exclusivamente para reexportar outros nomes e preserva imports de efeito colateral, de namespace ou com uso local explícito. O comando pode ler módulos fora da seleção para descobrir nomes disponíveis. Usos implícitos introduzidos por transformações como a de JSX clássico podem passar despercebidos.
+
+Use a grafia exata dos arquivos, inclusive no Windows. Se o arquivo pedido não existir, um import terminado em `.js` também procura `.ts` e `.tsx`, enquanto `.jsx` procura `.tsx`. Candidatos concorrentes geram `ambiguous-module`. Uma barra final indica uma busca pelo `index` do diretório.
 
 O relatório v1 lista `exports`, `selected`, versões de pacotes e `modules`. Cada módulo informa caminho relativo, leitor escolhido pela extensão, tamanho em bytes, revisão SHA-256 e dependências diretas. A lista inclui as dependências transitivas uma vez por caminho. O código de saída 1 indica falha ou diagnóstico, inclusive ciclo, ambiguidade, versão conflitante ou import ausente. Consulte `diagnostics` antes de consumir um inventário parcial.
 
