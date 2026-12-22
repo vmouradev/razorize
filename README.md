@@ -149,6 +149,8 @@ npm --prefix src/Transpiler.Tsx run test:integration
 
 Os [catálogos de teste](tests/catalogs/README.md) reproduzem um cartão interativo em HTML/CSS/JS, React TSX e Vue SFC. O inventário manual e a suíte de navegador verificam os componentes originais antes da comparação com a saída Blazor.
 
+Em `tests/catalogs`, execute `npm run compare` após instalar as dependências e o navegador conforme o [guia de reprodução](tests/catalogs/README.md). O comparador verifica a estabilidade da referência HTML, compara React e Vue em 12 cenários e registra imagens, eventos, foco e movimento.
+
 ## Contribuições
 
 Cada alteração segue em uma branch própria, com commits por etapa e um pull request que descreve o escopo, a validação e as limitações.

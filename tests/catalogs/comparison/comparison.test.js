@@ -43,6 +43,34 @@ test("focus and motion changes are detected without pixel changes", () => {
   assert.deepEqual(compare(sample(), candidate).failures.sort(), ["focus", "motion"]);
 });
 
+test("a change outside the card is still visible to the full-page comparison", () => {
+  const candidate = sample();
+  candidate.states[0].screen = image(10, 1);
+  const result = compare(sample(), candidate);
+  assert.deepEqual(result.failures, ["pixels"]);
+  assert.equal(result.states[0].region.changed, 0);
+});
+
+test("p95 tolerates a single outlier in 20 frames but not two", () => {
+  const original = sample();
+  original.motion.frames = Array.from({ length: 20 }, (_, time) => ({
+    ...original.motion.frames[0], time
+  }));
+  const candidate = sample();
+  candidate.motion.frames = structuredClone(original.motion.frames);
+  candidate.motion.frames[0].position = [3, 0];
+  assert.equal(compare(original, candidate).motion.failed, false);
+  candidate.motion.frames[1].position = [3, 0];
+  assert.equal(compare(original, candidate).motion.failed, true);
+});
+
+test("missing states and period changes fail independently", () => {
+  const candidate = sample();
+  candidate.states = [];
+  candidate.motion.period = 801;
+  assert.deepEqual(compare(sample(), candidate).failures, ["states", "motion"]);
+});
+
 test("isolated pages distinguish a stable control, three regressions and unstable calibration", async t => {
   const dir = await mkdtemp(join(tmpdir(), "catalog-comparison-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -53,6 +81,11 @@ test("isolated pages distinguish a stable control, three regressions and unstabl
   assert.equal(scenario.results.vue.status, "passed");
   assert.equal(scenario.results.control.status, "passed");
   assert.equal(scenario.results.unstable.status, "inconclusive");
+  const trace = JSON.parse(await readFile(join(dir, scenario.id, "reference-0", "trace.json"), "utf8"));
+  assert.deepEqual(trace.states.at(-1).events.map(event => event.open), [true, false, true]);
+  assert.equal(trace.motion.frames.length, 97);
+  assert.equal(trace.motion.period, 800);
+  assert.notDeepEqual(trace.motion.frames[0].matrix, trace.motion.frames[12].matrix);
   assert.deepEqual(scenario.results.duplicate.failures, ["events"]);
   assert.ok(scenario.results.color.failures.includes("pixels"));
   assert.ok(scenario.results.missing.failures.includes("motion"));
