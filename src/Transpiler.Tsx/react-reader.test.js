@@ -207,3 +207,73 @@ export function Complex({
   assert.equal(btn.children[1].kind, "opaque");
   assert.equal(btn.children[1].diagnostic.code, "unsupported-prop-type");
 });
+
+test("preserves optional rest events, nested opaque handlers, React namespace hooks, memo wrappers, SVG camelCase, children defaults, body destructuring, and mutation guards", () => {
+  const source = `
+import * as R from "react";
+
+type Tone = "primary" | "secondary";
+
+function Pill({ tone }: { tone: Tone }) {
+  return <span data-tone={tone} />;
+}
+
+export const MemoBox = R.memo(({ label, children = "Padrao" }: { label: string; children?: R.ReactNode }) => (
+  <svg className="box" viewBox="0 0 10 10">
+    <path strokeWidth="2" fillRule="evenodd" />
+    <text title="Salvar &amp; sair &mdash; ok">{label}</text>
+    {children}
+  </svg>
+));
+
+export function RestAndMutations(props: {
+  label: string;
+  open?: boolean;
+  onSave: () => void;
+  onClick?: () => void;
+  children?: R.ReactNode;
+}) {
+  const { label, open, children } = props;
+  R.useEffect(() => {});
+  const obj = { title: "a" };
+  obj.title = "b";
+  return (
+    <div {...obj}>
+      <Pill tone="primary" data-testid="p1" />
+      {open && <button onClick={props.onSave}>Fechar</button>}
+      {children}
+      <span>{label}</span>
+    </div>
+  );
+}
+
+export function OptionalRestEvent({ onSave, ...rest }: { onSave: () => void; onClick?: () => void }) {
+  return <button onClick={onSave} {...rest}>Go</button>;
+}
+`;
+
+  const doc = readReactComponents(source, "src/EdgeCases.tsx");
+  assert.deepEqual(doc.components.map(c => c.exportName), ["Pill", "MemoBox", "RestAndMutations", "OptionalRestEvent"]);
+
+  const memoSvg = doc.components[1].content[0];
+  assert.equal(memoSvg.children[0].attributes[0].name, "stroke-width");
+  assert.equal(memoSvg.children[0].attributes[1].name, "fill-rule");
+  assert.equal(memoSvg.children[1].attributes[0].value.value, "Salvar & sair \u2014 ok");
+  assert.equal(memoSvg.children[2].kind, "slot");
+  assert.equal(memoSvg.children[2].fallback[0].text, "Padrao");
+
+  const restMut = doc.components[2];
+  assert.ok(restMut.diagnostics.some(d => d.code === "unknown-hook"));
+  assert.ok(restMut.diagnostics.some(d => d.code === "opaque-handler"));
+  const div = restMut.content[0];
+  assert.equal(div.attributes[0].value.diagnostic.code, "unknown-spread");
+  const pillRef = div.children[0];
+  assert.equal(pillRef.attributes[0].name, "tone");
+  assert.equal(pillRef.attributes[1].value.diagnostic.code, "opaque-attribute");
+  assert.equal(div.children[2].kind, "slot");
+  assert.equal(div.children[3].children[0].kind, "expression");
+
+  const optEventBtn = doc.components[3].content[0];
+  assert.equal(optEventBtn.events[0].handlerParameter, "onSave");
+  assert.equal(optEventBtn.attributes[0].value.diagnostic.code, "unknown-spread");
+});
