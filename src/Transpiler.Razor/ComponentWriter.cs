@@ -22,6 +22,19 @@ internal sealed class ComponentWriter(
         "script", "style", "iframe", "object", "embed", "base", "plaintext", "xmp", "noembed", "noframes"
     };
 
+    private static readonly HashSet<string> SerializedFlags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "contenteditable", "draggable", "spellcheck", "focusable", "preserveAlpha", "externalResourcesRequired", "autoReverse"
+    };
+
+    private static readonly HashSet<string> PresenceFlags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "allowfullscreen", "alpha", "async", "autofocus", "autoplay", "checked", "controls", "default", "defer", "disabled",
+        "download", "formnovalidate", "hidden", "inert", "ismap", "itemscope", "loop", "multiple", "muted", "nomodule",
+        "novalidate", "open", "playsinline", "readonly", "required", "reversed", "selected", "shadowrootclonable",
+        "shadowrootdelegatesfocus", "shadowrootserializable"
+    };
+
     private readonly Dictionary<string, string> references = new(StringComparer.Ordinal);
     private readonly HashSet<string> optionalFlags = new(StringComparer.Ordinal);
     private int listCount;
@@ -45,12 +58,17 @@ internal sealed class ComponentWriter(
         {
             references.Add(component.States[i].Name, $"__state{i}");
         }
+        for (var i = 0; i < component.Identifiers.Count; i++)
+        {
+            references.Add(component.Identifiers[i].Name, $"__id{i}");
+        }
 
         foreach (var node in component.Content)
         {
             output.Append(node.Accept(this));
         }
-        if (component.Parameters.Count > 0 || component.States.Count > 0 || HasSlot)
+        if (component.Parameters.Count > 0 || component.States.Count > 0
+            || component.Identifiers.Count > 0 || HasSlot)
         {
             output.Append("\n@code {\n");
             if (HasSlot)
@@ -61,6 +79,11 @@ internal sealed class ComponentWriter(
             foreach (var parameter in component.Parameters)
             {
                 WriteParameter(output, parameter);
+            }
+            foreach (var identifier in component.Identifiers)
+            {
+                output.Append("    private readonly string ").Append(references[identifier.Name])
+                    .Append(" = \"id-\" + global::System.Guid.NewGuid().ToString(\"n\");\n");
             }
             if (component.States.Count > 0)
             {
@@ -147,6 +170,17 @@ internal sealed class ComponentWriter(
         output.Append('\n');
     }
 
+    private static bool IsSerializedFlag(string name) => SerializedFlags.Contains(name)
+        || name.StartsWith("aria-", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("data-", StringComparison.OrdinalIgnoreCase);
+
+    private string SerializedValue(AttributeValue value) => value switch
+    {
+        AttributeValue.Flag flag => flag.Value ? "\"true\"" : "\"false\"",
+        AttributeValue.FlagExpression flag => $"((bool?)({ForwardFlag(flag.Expression)}))?.ToString().ToLowerInvariant()",
+        _ => Value(value)
+    };
+
     private string Value(AttributeValue value) => value switch
     {
         AttributeValue.Empty => "\"\"",
@@ -183,6 +217,8 @@ internal sealed class ComponentWriter(
     public string Visit(TextEquals equality) =>
         $"({equality.Value.Accept(this)} == {JsonSerializer.Serialize(equality.Expected)})";
 
+    public string Visit(TextConcat concat) => $"({concat.Left.Accept(this)} + {concat.Right.Accept(this)})";
+
     public string Visit(TextNode node) => $"@({JsonSerializer.Serialize(node.Text)})";
 
     public string Visit(ExpressionNode node) => $"@({node.Expression.Accept(this)})";
@@ -216,6 +252,15 @@ internal sealed class ComponentWriter(
             var name = attribute.Name;
             if (!IsName(name) || name.StartsWith("on", StringComparison.OrdinalIgnoreCase)
                 || name.Equals("srcdoc", StringComparison.OrdinalIgnoreCase) || !attributes.Add(name))
+            {
+                return Block("unsupported-attribute", attribute.Span);
+            }
+            if (IsSerializedFlag(name))
+            {
+                result.Append(' ').Append(name).Append("=\"@(").Append(SerializedValue(attribute.Value)).Append(")\"");
+                continue;
+            }
+            if (attribute.Value is AttributeValue.Flag or AttributeValue.FlagExpression && !PresenceFlags.Contains(name))
             {
                 return Block("unsupported-attribute", attribute.Span);
             }

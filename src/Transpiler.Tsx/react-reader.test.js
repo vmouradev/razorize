@@ -909,7 +909,7 @@ test("finite variants from comparisons, templates and constant maps become typed
 
 test("indeterminate templates and maps that can change remain opaque", () => {
   const cases = [
-    "const m={a:'x'}; export function A({v}:{v:string}){return <i className={`p-${v}`}/>}",
+    "const m={a:'x'}; export function A({v}:{v?:string}){return <i className={`p-${v}`}/>}",
     "const m={a:'x'}; m.a='y'; export function A({v}:{v:string}){return <i className={m[v]}/>}",
     "const m={a:'x'}; change(m); export function A({v}:{v:string}){return <i className={m[v]}/>}",
     "let m={a:'x'}; export function A({v}:{v:string}){return <i className={m[v]}/>}",
@@ -922,4 +922,22 @@ test("indeterminate templates and maps that can change remain opaque", () => {
     const [component] = readReactComponents(source).components;
     assert.equal(component.content[0].attributes[0].value.kind, "opaque", source);
   }
+});
+
+test("instance identifiers require React and combine with finite and open text", () => {
+  const [field, fake] = readReactComponents(`import { useId } from "react"; import { useId as other } from "./x";
+    export function Field({label}:{label:string}) {
+      const id = useId();
+      return <p id={id} title={`+"`${id}-${label}`"+`}/>;
+    }
+    export function Fake() { const id = other(); return <p id={id}/>; }`).components;
+  assert.deepEqual(field.diagnostics, []);
+  assert.deepEqual(field.identifiers.map(item => item.name), ["id"]);
+  const reference = name => ({ kind: "reference", name });
+  assert.deepEqual(field.content[0].attributes[0].value.expression, reference("id"));
+  assert.deepEqual(field.content[0].attributes[1].value.expression, {
+    kind: "concat", left: { kind: "concat", left: reference("id"), right: { kind: "literal", value: "-" } }, right: reference("label")
+  });
+  assert.equal(fake.identifiers, undefined);
+  assert.equal(fake.content[0].attributes[0].value.kind, "opaque");
 });

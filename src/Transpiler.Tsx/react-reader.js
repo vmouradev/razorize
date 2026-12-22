@@ -428,6 +428,11 @@ function readConstantMap(file, name) {
   return isReadOnly ? entries : null;
 }
 
+function chooseFlag(condition, whenTrue, whenFalse) {
+  const flag = value => typeof value === "boolean" ? { kind: "literal", value } : value;
+  return { kind: "conditional", condition, whenTrue: flag(whenTrue), whenFalse: flag(whenFalse) };
+}
+
 function joinFiniteText(prefix, parts) {
   let remaining = 64;
   function join(text, index) {
@@ -1189,6 +1194,12 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
       fail(file, candidate.parameters[maxAllowedParams].getStart(file), "parameter", "Expected at most one props parameter.");
     }
 
+    function canBeMissing(expression) {
+      if (expression.kind === "conditional") return canBeMissing(expression.whenTrue) || canBeMissing(expression.whenFalse);
+      const parameter = expression.kind === "reference" && parameters.find(item => item.name === expression.name);
+      return Boolean(parameter && !parameter.isRequired && parameter.defaultValue.kind === "absent");
+    }
+
     function lowerExpressionCore(input, depth = 1) {
       const node = unwrap(input);
       if (depth > 32) {
@@ -1291,6 +1302,34 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
         }
       }
 
+      if (ts.isNumericLiteral(node)) {
+        return { isOk: true, type: "string", expression: { kind: "literal", value: node.text } };
+      }
+
+      if (ts.isPrefixUnaryExpression(node)) {
+        const operand = unwrap(node.operand);
+        if (node.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(operand)) {
+          return { isOk: true, type: "string", expression: { kind: "literal", value: String(-Number(operand.text)) } };
+        }
+        const value = node.operator === ts.SyntaxKind.ExclamationToken && lowerExpressionCore(operand, depth + 1);
+        if (value?.isOk && value.type === "boolean") {
+          return { isOk: true, type: "boolean", expression: chooseFlag(value.expression, false, true) };
+        }
+      }
+
+      if (ts.isBinaryExpression(node) && [ts.SyntaxKind.AmpersandAmpersandToken,
+        ts.SyntaxKind.BarBarToken].includes(node.operatorToken.kind)) {
+        const left = lowerExpressionCore(node.left, depth + 1);
+        const right = lowerExpressionCore(node.right, depth + 1);
+        if (left.isOk && right.isOk && left.type === "boolean" && right.type === "boolean") {
+          return {
+            isOk: true, type: "boolean",
+            expression: node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+              ? chooseFlag(left.expression, true, right.expression) : chooseFlag(left.expression, right.expression, false)
+          };
+        }
+      }
+
       if (ts.isTemplateExpression(node)) {
         const parts = node.templateSpans.map(part => ({
           value: lowerExpressionCore(part.expression, depth + 1), text: part.literal.text
@@ -1298,6 +1337,12 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
         if (parts.every(part => part.value.isOk && part.value.type === "string")) {
           const expression = joinFiniteText(node.head.text, parts);
           if (expression) return { isOk: true, type: "string", expression };
+          if (parts.every(part => !canBeMissing(part.value.expression))) {
+            const pieces = [node.head.text, ...parts.flatMap(part => [part.value.expression, part.text])]
+              .map(part => typeof part === "string" ? { kind: "literal", value: part } : part)
+              .filter(part => part.kind !== "literal" || part.value);
+            return { isOk: true, type: "string", expression: pieces.reduce((left, right) => ({ kind: "concat", left, right })) };
+          }
         }
         return { isOk: false, code: "opaque-expression", message: "Template depends on a value without a finite set.", node };
       }
@@ -1719,6 +1764,7 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
     } = ctx;
 
     ctx.states = [];
+    ctx.identifiers = [];
     ctx.setters = new Map();
     const loweredHooks = new Set();
 
@@ -1732,6 +1778,19 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
       const name = item.kind === "named" && root === callee ? item.importedName :
         item.kind !== "named" && root !== callee ? callee.name.text : "";
       return /^use[A-Z]/.test(name) ? name : null;
+    }
+
+    function lowerIdentifier(decl, init, mutatedIds) {
+      if (!ts.isIdentifier(decl.name) || !ts.isCallExpression(init) || init.arguments.length || init.questionDotToken ||
+          importedHook(init) !== "useId") return false;
+      const name = decl.name.text;
+      if (mutatedIds.has(name) || localBindings.has(name) || paramMeta.has(name) || !isValidIdentifier(name)) return false;
+      ctx.identifiers.push({ name, span: spanOf(file, sourceName, decl) });
+      localBindings.set(name, {
+        kind: "expr", result: { isOk: true, type: "string", expression: { kind: "reference", name } }
+      });
+      loweredHooks.add(init);
+      return true;
     }
 
     function lowerState(decl, init, mutatedIds) {
@@ -1977,7 +2036,7 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
           for (const decl of stmt.declarationList.declarations) {
             if (!decl.initializer) continue;
             const init = unwrap(decl.initializer);
-            if (isConst && lowerState(decl, init, mutatedIds)) continue;
+            if (isConst && (lowerState(decl, init, mutatedIds) || lowerIdentifier(decl, init, mutatedIds))) continue;
 
             if (
               propsObjectName &&
@@ -3184,6 +3243,7 @@ export function readReactComponents(source, sourceName = "input.tsx", { resolveA
       exportName: candidate.exportName,
       parameters,
       ...(ctx.states.length ? { states: ctx.states } : {}),
+      ...(ctx.identifiers.length ? { identifiers: ctx.identifiers } : {}),
       content,
       diagnostics,
       span: spanOf(file, sourceName, candidate.spanNode),

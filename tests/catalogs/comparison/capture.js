@@ -73,6 +73,7 @@ export async function capture(browser, files, scenario, dir, mutation) {
   try {
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
+    page.setDefaultNavigationTimeout(30000);
     const errors = [];
     page.on("pageerror", e => errors.push(e.message));
     page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
@@ -130,6 +131,7 @@ export async function capture(browser, files, scenario, dir, mutation) {
       const y = box.y + box.height / 2;
       if (touch) await device.tap(x, y);
       else await device.click(x, y);
+      await button.and(page.locator(":not(:active)")).waitFor();
     });
     await page.evaluate(() => document.querySelector("article").remove());
     await page.clock.runFor(100);

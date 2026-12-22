@@ -14,4 +14,7 @@ public sealed class ReferenceCollector : IExpressionVisitor<IEnumerable<string>>
             .Concat(conditional.WhenFalse.Accept(this));
 
     public IEnumerable<string> Visit(TextEquals equality) => equality.Value.Accept(this);
+
+    public IEnumerable<string> Visit(TextConcat concat) =>
+        concat.Left.Accept(this).Concat(concat.Right.Accept(this));
 }

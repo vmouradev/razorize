@@ -104,6 +104,13 @@ public static class ExpressionReader
                     ReadNode<string>(Required(node, "value", path), parameters, path + ".value"), expected.GetString()!);
                 return equality is Expression<T> comparison ? comparison : throw new ExpressionReadException("type", path);
 
+            case "concat":
+                CheckFields(node, path, "kind", "left", "right");
+                var concat = new TextConcat(
+                    ReadNode<string>(Required(node, "left", path), parameters, path + ".left"),
+                    ReadNode<string>(Required(node, "right", path), parameters, path + ".right"));
+                return concat is Expression<T> text ? text : throw new ExpressionReadException("type", path);
+
             default:
                 throw Structure(path + ".kind");
         }
