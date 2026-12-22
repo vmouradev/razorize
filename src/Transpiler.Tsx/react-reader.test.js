@@ -277,3 +277,95 @@ export function OptionalRestEvent({ onSave, ...rest }: { onSave: () => void; onC
   assert.equal(optEventBtn.events[0].handlerParameter, "onSave");
   assert.equal(optEventBtn.attributes[0].value.diagnostic.code, "unknown-spread");
 });
+
+test("handles inherited open prop types, string-keyed props, JSX handlers in locals/attrs, accented entities, props.children string, and Fragment aliases", () => {
+  const source = `
+import * as R from "react";
+import { Fragment as F } from "react";
+
+interface OpenButtonProps extends R.ButtonHTMLAttributes<HTMLButtonElement> {
+  label: string;
+}
+
+function OpenBtn({ label, disabled, className }: OpenButtonProps) {
+  return <button className={className} disabled={disabled}>{label}</button>;
+}
+
+function TextSlot(props: { children: string }) {
+  return <b>{props.children}</b>;
+}
+
+export function Showcase({
+  "aria-label": ariaLabel,
+  onSave,
+}: {
+  "aria-label"?: string;
+  onSave: () => void;
+}) {
+  const footer = <button onClick={onSave}>Rodape</button>;
+  const renderRow = () => <button onClick={onSave}>Linha</button>;
+  return (
+    <R.Fragment>
+      <F>
+        <OpenBtn label="Configura&ccedil;&atilde;o" />
+        <TextSlot>Texto</TextSlot>
+        <span aria-label={ariaLabel}>Configura&ccedil;&atilde;o &unknownent;</span>
+        <div data-slot={<button onClick={onSave}>Slot</button>}>
+          {footer}
+          {renderRow()}
+        </div>
+      </F>
+    </R.Fragment>
+  );
+}
+`;
+
+  const doc = readReactComponents(source, "src/OpenAndEntities.tsx");
+  const openBtn = doc.components[0];
+  const openParams = new Map(openBtn.parameters.map(p => [p.name, p]));
+  assert.equal(openParams.get("disabled").kind, "flag");
+  assert.equal(openParams.get("disabled").isRequired, false);
+  assert.equal(openParams.get("className").isRequired, false);
+
+  const textSlot = doc.components[1];
+  assert.equal(textSlot.parameters.length, 0);
+  assert.equal(textSlot.content[0].children[0].kind, "slot");
+
+  const showcase = doc.components[2];
+  assert.equal(showcase.parameters.map(p => p.name).includes("ariaLabel"), false);
+  const diagCodes = showcase.diagnostics.map(d => d.code);
+  assert.ok(diagCodes.includes("unsupported-prop-name"));
+  assert.ok(diagCodes.includes("unknown-html-entity"));
+  assert.equal(showcase.diagnostics.filter(d => d.code === "opaque-handler").length, 3);
+  assert.equal(showcase.content[0].kind, "component");
+  assert.equal(showcase.content[0].attributes[0].value.value, "Configuração");
+  assert.equal(showcase.content[2].children[0].text, "Configuração &unknownent;");
+
+  const badFlagDoc = readReactComponents(
+    `export function BadFlag({ label }: { label: string }) { return <button disabled={"yes"} title={label} />; }`,
+    "src/BadFlag.tsx"
+  );
+  const badDisabled = badFlagDoc.components[0].content[0].attributes.find(a => a.name === "disabled");
+  assert.equal(badDisabled.kind, "flag");
+  assert.equal(badDisabled.value.kind, "opaque");
+
+  const bodyDestructuredDoc = readReactComponents(
+    `import * as R from "react";
+import Fragment from "./CustomFragment";
+interface OpenProps extends R.ButtonHTMLAttributes<HTMLButtonElement> { label: string; }
+export function BodyOpen(props: OpenProps) {
+  const { label, disabled, "aria-label": ariaLabel } = props;
+  let extra = <button onClick={props.onClick} />;
+  return <Fragment><button disabled={disabled} aria-label={ariaLabel}>{label}{extra}</button></Fragment>;
+}`,
+    "src/BodyOpen.tsx"
+  );
+  const bodyOpen = bodyDestructuredDoc.components[0];
+  assert.equal(bodyOpen.parameters.find(p => p.name === "disabled").kind, "flag");
+  assert.equal(bodyOpen.parameters.find(p => p.name === "disabled").isRequired, false);
+  assert.equal(bodyOpen.parameters.some(p => p.name === "ariaLabel"), false);
+  assert.equal(bodyOpen.content[0].kind, "opaque");
+  assert.equal(bodyOpen.content[0].diagnostic.code, "external-component");
+  assert.ok(bodyOpen.diagnostics.some(d => d.code === "opaque-handler"));
+  assert.ok(bodyOpen.diagnostics.some(d => d.code === "unsupported-prop-name"));
+});

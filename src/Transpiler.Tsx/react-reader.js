@@ -119,6 +119,36 @@ const NAMED_HTML_ENTITIES = new Map([
   ["rarr", "\u2192"],
   ["uarr", "\u2191"],
   ["darr", "\u2193"],
+  ["aacute", "\u00E1"],
+  ["Aacute", "\u00C1"],
+  ["acirc", "\u00E2"],
+  ["Acirc", "\u00C2"],
+  ["agrave", "\u00E0"],
+  ["Agrave", "\u00C0"],
+  ["atilde", "\u00E3"],
+  ["Atilde", "\u00C3"],
+  ["ccedil", "\u00E7"],
+  ["Ccedil", "\u00C7"],
+  ["eacute", "\u00E9"],
+  ["Eacute", "\u00C9"],
+  ["ecirc", "\u00EA"],
+  ["Ecirc", "\u00CA"],
+  ["iacute", "\u00ED"],
+  ["Iacute", "\u00CD"],
+  ["ntilde", "\u00F1"],
+  ["Ntilde", "\u00D1"],
+  ["oacute", "\u00F3"],
+  ["Oacute", "\u00D3"],
+  ["ocirc", "\u00F4"],
+  ["Ocirc", "\u00D4"],
+  ["otilde", "\u00F5"],
+  ["Otilde", "\u00D5"],
+  ["uacute", "\u00FA"],
+  ["Uacute", "\u00DA"],
+  ["uuml", "\u00FC"],
+  ["Uuml", "\u00DC"],
+  ["ordf", "\u00AA"],
+  ["ordm", "\u00BA"],
 ]);
 
 function fail(file, position, code, message) {
@@ -155,7 +185,7 @@ function isValidIdentifier(name) {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
 }
 
-function decodeHtmlEntities(text) {
+function decodeHtmlEntities(text, onUnknownEntity = null) {
   return text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[A-Za-z]+);/g, (match, body) => {
     if (body.startsWith("#x") || body.startsWith("#X")) {
       const code = Number.parseInt(body.slice(2), 16);
@@ -165,14 +195,18 @@ function decodeHtmlEntities(text) {
       const code = Number.parseInt(body.slice(1), 10);
       return Number.isFinite(code) && code >= 0 && code <= 0x10FFFF ? String.fromCodePoint(code) : match;
     }
-    return NAMED_HTML_ENTITIES.get(body) ?? match;
+    if (NAMED_HTML_ENTITIES.has(body)) {
+      return NAMED_HTML_ENTITIES.get(body);
+    }
+    if (onUnknownEntity) onUnknownEntity(match);
+    return match;
   });
 }
 
-function normalizeJsxText(rawText) {
+function normalizeJsxText(rawText, onUnknownEntity = null) {
   const lines = rawText.split(/\r\n|\n|\r/);
   if (lines.length === 1) {
-    return decodeHtmlEntities(lines[0]);
+    return decodeHtmlEntities(lines[0], onUnknownEntity);
   }
 
   let lastNonEmpty = -1;
@@ -194,7 +228,7 @@ function normalizeJsxText(rawText) {
       cleaned.push(line);
     }
   }
-  return decodeHtmlEntities(cleaned.join(" "));
+  return decodeHtmlEntities(cleaned.join(" "), onUnknownEntity);
 }
 
 function containsJsx(root) {
@@ -215,6 +249,7 @@ function collectImports(file, sourceName) {
   const imports = [];
   const importsByLocal = new Map();
   const reactNamespaces = new Set(["React"]);
+  const fragmentAliases = new Set();
 
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
@@ -271,11 +306,14 @@ function collectImports(file, sourceName) {
         };
         imports.push(item);
         importsByLocal.set(item.localName, item);
+        if (isReactModule && importedName === "Fragment" && !item.isTypeOnly) {
+          fragmentAliases.add(localName);
+        }
       }
     }
   }
 
-  return { imports, importsByLocal, reactNamespaces };
+  return { imports, importsByLocal, reactNamespaces, fragmentAliases };
 }
 
 function collectTypeDeclarations(file) {
@@ -677,6 +715,7 @@ function mergeEvent(events, nextEvent) {
 
 function inferKindFromInitializer(initNode, name) {
   if (isEventAttrName(name)) return "event";
+  if (HTML_BOOLEAN_ATTRIBUTE_MAP.has(name)) return "flag";
   if (!initNode) return "text";
   const expr = unwrap(initNode);
   if (expr.kind === ts.SyntaxKind.TrueKeyword || expr.kind === ts.SyntaxKind.FalseKeyword) {
@@ -699,7 +738,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
     fail(file, syntaxError.start, "syntax", ts.flattenDiagnosticMessageText(syntaxError.messageText, " "));
   }
 
-  const { imports, importsByLocal, reactNamespaces } = collectImports(file, sourceName);
+  const { imports, importsByLocal, reactNamespaces, fragmentAliases } = collectImports(file, sourceName);
   const typeDeclarations = collectTypeDeclarations(file);
   const moduleDiagnostics = [];
   const candidates = extractComponentCandidates(file, sourceName, reactNamespaces, moduleDiagnostics);
@@ -861,9 +900,10 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       return { kind: "absent" };
     }
 
+    let shape = { props: new Map(), isOpen: false };
     if (candidate.parameters.length >= 1) {
       const param = candidate.parameters[0];
-      const shape = resolvePropTypeShape(param.type, typeDeclarations);
+      shape = resolvePropTypeShape(param.type, typeDeclarations);
       const declaredDestructured = new Set();
       const destructuredDefaults = new Map();
       const destructuredAliases = new Map();
@@ -871,8 +911,15 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       if (ts.isIdentifier(param.name)) {
         propsObjectName = param.name.text;
         for (const [propName, info] of shape.props) {
-          if (propName === "children" && info.kind === "children") continue;
-          if (!isValidIdentifier(propName)) continue;
+          if (propName === "children") continue;
+          if (!isValidIdentifier(propName)) {
+            diagnostics.push({
+              code: "unsupported-prop-name",
+              message: `Prop name '${propName}' is not a valid component parameter identifier.`,
+              span: spanOf(file, sourceName, info.node),
+            });
+            continue;
+          }
           if (info.kind === "text" || info.kind === "flag" || info.kind === "event") {
             paramMeta.set(propName, {
               name: propName,
@@ -909,9 +956,10 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             continue;
           }
           if (!ts.isIdentifier(element.name)) continue;
-          const externalName = element.propertyName && ts.isIdentifier(element.propertyName)
-            ? element.propertyName.text
-            : element.name.text;
+          const externalName =
+            element.propertyName && (ts.isIdentifier(element.propertyName) || ts.isStringLiteral(element.propertyName))
+              ? element.propertyName.text
+              : element.name.text;
           const localName = element.name.text;
           declaredDestructured.add(externalName);
           destructuredAliases.set(localName, externalName);
@@ -927,7 +975,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         }
 
         for (const [propName, info] of shape.props) {
-          if (propName === "children" && (info.kind === "children" || childrenLocalName)) {
+          if (propName === "children") {
             if (!declaredDestructured.has("children") && restInfo) {
               restInfo.hasUnsupportedKeys = true;
               restInfo.unsupportedKeyNames.push("children");
@@ -935,6 +983,11 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             continue;
           }
           if (!isValidIdentifier(propName)) {
+            diagnostics.push({
+              code: "unsupported-prop-name",
+              message: `Prop name '${propName}' is not a valid component parameter identifier.`,
+              span: spanOf(file, sourceName, info.node),
+            });
             if (!declaredDestructured.has(propName) && restInfo) {
               restInfo.hasUnsupportedKeys = true;
               restInfo.unsupportedKeyNames.push(propName);
@@ -965,6 +1018,20 @@ export function readReactComponents(source, sourceName = "input.tsx") {
 
         for (const [localName, externalName] of destructuredAliases) {
           if (externalName === "children") continue;
+          if (!isValidIdentifier(externalName)) {
+            if (!shape.props.has(externalName)) {
+              diagnostics.push({
+                code: "unsupported-prop-name",
+                message: `Prop name '${externalName}' is not a valid component parameter identifier.`,
+                span: spanOf(file, sourceName, param),
+              });
+            }
+            opaqueLocals.set(localName, {
+              code: "unsupported-prop-name",
+              message: `Prop name '${externalName}' is not a valid component parameter identifier.`,
+            });
+            continue;
+          }
           if (shape.props.has(externalName) && !paramMeta.has(externalName)) {
             opaqueLocals.set(localName, {
               code: "unsupported-prop-type",
@@ -972,13 +1039,13 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             });
             continue;
           }
-          if (!paramMeta.has(externalName) && isValidIdentifier(externalName)) {
+          if (!paramMeta.has(externalName)) {
             const init = destructuredDefaults.get(externalName);
             const inferredKind = inferKindFromInitializer(init, externalName);
             paramMeta.set(externalName, {
               name: externalName,
               kind: inferredKind,
-              isRequired: !init,
+              isRequired: !shape.isOpen && !init,
               defaultValue: { kind: "absent" },
               span: spanOf(file, sourceName, param),
             });
@@ -1010,6 +1077,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
 
     const ctx = {
       candidate,
+      shape,
       diagnostics,
       parameters,
       paramMeta,
@@ -1036,6 +1104,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
   for (const ctx of componentContexts) {
     const {
       candidate,
+      shape,
       diagnostics,
       parameters,
       paramMeta,
@@ -1213,6 +1282,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
 
         if (ts.isFunctionDeclaration(stmt) && stmt.name) {
           localRenderFunctions.add(stmt.name.text);
+          scanOpaqueSubtreeHandlers(stmt);
           continue;
         }
 
@@ -1230,9 +1300,10 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             ) {
               for (const elem of decl.name.elements) {
                 if (elem.dotDotDotToken || !ts.isIdentifier(elem.name)) continue;
-                const extName = elem.propertyName && ts.isIdentifier(elem.propertyName)
-                  ? elem.propertyName.text
-                  : elem.name.text;
+                const extName =
+                  elem.propertyName && (ts.isIdentifier(elem.propertyName) || ts.isStringLiteral(elem.propertyName))
+                    ? elem.propertyName.text
+                    : elem.name.text;
                 const locName = elem.name.text;
                 if (mutatedIds.has(locName)) {
                   opaqueLocals.set(locName, {
@@ -1245,6 +1316,32 @@ export function readReactComponents(source, sourceName = "input.tsx") {
                   childrenLocalName = locName;
                   if (elem.initializer) childrenDefaultNode = elem.initializer;
                   continue;
+                }
+                if (!isValidIdentifier(extName)) {
+                  if (!shape.props.has(extName)) {
+                    diagnostics.push({
+                      code: "unsupported-prop-name",
+                      message: `Prop name '${extName}' is not a valid component parameter identifier.`,
+                      span: spanOf(file, sourceName, elem),
+                    });
+                  }
+                  opaqueLocals.set(locName, {
+                    code: "unsupported-prop-name",
+                    message: `Prop name '${extName}' is not a valid component parameter identifier.`,
+                  });
+                  continue;
+                }
+                if (!paramMeta.has(extName) && shape.isOpen && !shape.props.has(extName)) {
+                  const inferredKind = inferKindFromInitializer(elem.initializer, extName);
+                  const newMeta = {
+                    name: extName,
+                    kind: inferredKind,
+                    isRequired: false,
+                    defaultValue: { kind: "absent" },
+                    span: spanOf(file, sourceName, elem),
+                  };
+                  paramMeta.set(extName, newMeta);
+                  parameters.push(newMeta);
                 }
                 if (paramMeta.has(extName)) {
                   localBindings.set(locName, { kind: "prop", propName: extName });
@@ -1301,6 +1398,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
               }
               if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
                 localRenderFunctions.add(decl.name.text);
+                scanOpaqueSubtreeHandlers(init);
                 continue;
               }
               if (ts.isObjectLiteralExpression(init)) {
@@ -1317,13 +1415,25 @@ export function readReactComponents(source, sourceName = "input.tsx") {
                 localBindings.set(decl.name.text, { kind: "expr", result: lowered });
                 continue;
               }
+              scanOpaqueSubtreeHandlers(init);
               opaqueLocals.set(decl.name.text, {
                 code: "opaque-local",
                 message: `Local binding '${decl.name.text}' could not be statically resolved.`,
               });
+            } else {
+              scanOpaqueSubtreeHandlers(init);
+              if (ts.isIdentifier(decl.name)) {
+                opaqueLocals.set(decl.name.text, {
+                  code: "opaque-local",
+                  message: `Mutable local binding '${decl.name.text}' could not be statically resolved.`,
+                });
+              }
             }
           }
+          continue;
         }
+
+        scanOpaqueSubtreeHandlers(stmt);
       }
 
       const mainReturn = topLevelReturns.at(-1)?.node.expression ?? null;
@@ -1349,12 +1459,20 @@ export function readReactComponents(source, sourceName = "input.tsx") {
     }
 
     function lowerAttributeValue(attrName, rawValueNode, expectedKind, attrSpan, isHtml) {
+      const reportUnknownEntity = entity => {
+        diagnostics.push({
+          code: "unknown-html-entity",
+          message: `Unrecognized HTML entity '${entity}' kept literal.`,
+          span: attrSpan,
+        });
+      };
+
       if (!rawValueNode) {
         return { kind: "flag", value: { kind: "literal-flag", value: true } };
       }
 
       if (ts.isStringLiteral(rawValueNode)) {
-        const text = decodeHtmlEntities(rawValueNode.text);
+        const text = decodeHtmlEntities(rawValueNode.text, reportUnknownEntity);
         if (isHtml && HTML_BOOLEAN_ATTRIBUTE_MAP.has(attrName)) {
           return {
             kind: "flag",
@@ -1380,6 +1498,19 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           return { kind: expectedKind, value: { kind: "absent" } };
         }
         if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+          if (isHtml && HTML_BOOLEAN_ATTRIBUTE_MAP.has(attrName)) {
+            return {
+              kind: "flag",
+              value: {
+                kind: "opaque",
+                diagnostic: {
+                  code: "opaque-attribute",
+                  message: `String value on HTML boolean attribute '${attrName}' preserved as opaque.`,
+                  span: attrSpan,
+                },
+              },
+            };
+          }
           return {
             kind: "text",
             value: expr.text.length === 0 ? { kind: "empty" } : { kind: "literal-text", value: expr.text },
@@ -1395,11 +1526,25 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         const lowered = lowerExpression(expr);
         if (lowered.isOk) {
           if (lowered.type === "string") {
+            if (isHtml && HTML_BOOLEAN_ATTRIBUTE_MAP.has(attrName)) {
+              return {
+                kind: "flag",
+                value: {
+                  kind: "opaque",
+                  diagnostic: {
+                    code: "opaque-attribute",
+                    message: `Text expression on HTML boolean attribute '${attrName}' preserved as opaque.`,
+                    span: spanOf(file, sourceName, expr),
+                  },
+                },
+              };
+            }
             return { kind: "text", value: { kind: "text-expression", expression: lowered.expression } };
           }
           return { kind: "flag", value: { kind: "flag-expression", expression: lowered.expression } };
         }
 
+        scanOpaqueSubtreeHandlers(expr);
         return {
           kind: expectedKind,
           value: {
@@ -1819,13 +1964,20 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       const result = [];
       for (const child of childrenNodes) {
         if (ts.isJsxText(child)) {
-          const normalized = normalizeJsxText(child.text);
+          const textSpan = spanOf(file, sourceName, child);
+          const normalized = normalizeJsxText(child.text, entity => {
+            diagnostics.push({
+              code: "unknown-html-entity",
+              message: `Unrecognized HTML entity '${entity}' kept literal.`,
+              span: textSpan,
+            });
+          });
           if (!normalized.length) continue;
           result.push({
             kind: "text",
             id: nextId("txt"),
             text: normalized,
-            span: spanOf(file, sourceName, child),
+            span: textSpan,
           });
           continue;
         }
@@ -1954,7 +2106,11 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       const tagText = opening.tagName.getText(file);
       const nodeSpan = spanOf(file, sourceName, node);
 
-      if (tagText === "Fragment" || tagText === "React.Fragment") {
+      const isFragmentTag =
+        fragmentAliases.has(tagText) ||
+        (tagText === "Fragment" && !importsByLocal.has("Fragment") && !localComponentMap.has("Fragment")) ||
+        Array.from(reactNamespaces).some(ns => tagText === `${ns}.Fragment`);
+      if (isFragmentTag) {
         return lowerJsxChildren(children, parentNamespace);
       }
 

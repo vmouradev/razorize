@@ -169,3 +169,41 @@ export function CardButton({ label, title = label, onPress }: { label: string; t
   assert.equal(summary.components[1].exportName, "CardButton");
   assert.deepEqual(summary.diagnostics.map(item => item.code), ["react-key"]);
 });
+
+test("sends open inherited React props, Fragment aliases, accented entities, and props.children slot to C#", () => {
+  const source = `
+import * as R from "react";
+import { Fragment as Frag } from "react";
+
+interface OpenButtonProps extends R.ButtonHTMLAttributes<HTMLButtonElement> {
+  label: string;
+}
+
+export function OpenBtn({ label, disabled, "aria-label": ariaLabel }: OpenButtonProps) {
+  return (
+    <R.Fragment>
+      <Frag>
+        <button disabled={disabled} aria-label={ariaLabel}>A&ccedil;&atilde;o: {label}</button>
+      </Frag>
+    </R.Fragment>
+  );
+}
+
+export function TextSlot(props: { children: string }) {
+  return <span>{props.children}</span>;
+}
+`;
+
+  const reader = run(process.execPath, cli, source, "--component", "--source", "src/OpenBtn.tsx");
+  assert.equal(reader.status, 0, reader.stderr);
+
+  const analysis = run("dotnet", inspector, reader.stdout, "--component");
+  assert.equal(analysis.status, 0, analysis.stderr);
+
+  const summary = JSON.parse(analysis.stdout);
+  assert.equal(summary.components.length, 2);
+  assert.equal(summary.components[0].exportName, "OpenBtn");
+  assert.deepEqual(summary.components[0].references, ["disabled", "label"]);
+  assert.equal(summary.components[1].exportName, "TextSlot");
+  assert.deepEqual(summary.components[1].references, []);
+});
