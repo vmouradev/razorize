@@ -781,3 +781,103 @@ test("does not map lists with unsupported defaults or non-string elements", () =
   assert.equal(components[0].content[0].kind, "opaque");
   assert.equal(components[1].content[0].kind, "opaque");
 });
+
+test("local boolean state captures the initial parameter and toggles its own reference", () => {
+  const [local] = readReactComponents(`
+    import { useState } from "react";
+    export function Local({initial}:{initial:boolean}) {
+      const [active,setActive] = useState(initial);
+      return <button onClick={() => setActive(!active)}>{active?"yes":"no"}</button>
+    }`).components;
+  assert.deepEqual(local.diagnostics, []);
+  assert.deepEqual(local.states[0].initial, {kind:"reference", name:"initial"});
+  assert.equal(local.states[0].name, "active");
+  const {name, handlerParameter, toggle} = local.content[0].events[0];
+  assert.deepEqual([name, handlerParameter, toggle], ["click", "", "active"]);
+});
+
+test("controlled flags use typed callbacks and allow forwarding to compatible components", () => {
+  const [control, parent, direct] = readReactComponents(`
+    export function Control({value,onValueChanged}:{value:boolean;onValueChanged:(next:boolean)=>void}) {
+      return <button onClick={()=>onValueChanged(!value)}>{value?"yes":"no"}</button>
+    }
+    export function Parent({onValueChange}:{onValueChange:(next:boolean)=>void}) {
+      return <Control value={false} onValueChanged={onValueChange}/>
+    }
+    export function Direct({onValueChange}:{onValueChange:(next:boolean)=>void}) {
+      return <button onClick={onValueChange}/>
+    }`).components;
+  assert.equal(control.parameters[1].kind, "flag-event");
+  assert.equal(control.content[0].events[0].handlerParameter, "onValueChanged");
+  assert.equal(control.content[0].events[0].toggle, "value");
+  assert.equal(parent.content[0].events[0].handlerParameter, "onValueChange");
+  assert.equal(direct.content[0].events.length, 0);
+});
+
+test("state hooks require a React binding and unsupported effects and actions cannot disappear", () => {
+  const [local, effect, fake, action] = readReactComponents(`
+    import * as R from "react";
+    import { useEffect as listen } from "react";
+    import { useState } from "./other";
+    export function Local(){const [a,setA]=R.useState(false);return <button onClick={()=>setA(!a)}/>}
+    export function Effect(){listen(()=>subscribe(),[]);return <div/>}
+    export function Fake(){const [a,setA]=useState(false);return <div/>}
+    export function Action(){const [a,setA]=R.useState(false);return <button onClick={()=>setA(true)}/>}
+  `).components;
+  assert.deepEqual(local.states[0].initial, {kind:"literal",value:false});
+  assert.ok(effect.diagnostics.some(d=>d.code==="unknown-hook"));
+  assert.ok(fake.diagnostics.some(d=>d.code==="unknown-hook"));
+  assert.equal(action.content[0].events.length, 0);
+  assert.equal(action.content[0].attributes[0].value.diagnostic.code,"opaque-handler");
+});
+
+test("calls changing state during render cannot be silently removed", () => {
+  const [local, controlled] = readReactComponents(`
+    import { useState as state } from "react";
+    export function Local(){
+      const [active, set] = state(false);
+      set(!active);
+      return <button/>
+    }
+    export function Controlled({onValueChange}:{onValueChange:(next:boolean)=>void}){
+      onValueChange(false);
+      return <button/>
+    }`).components;
+  for (const component of [local, controlled]) {
+    assert.ok(component.diagnostics.some(d => d.code === "render-action"));
+  }
+});
+
+test("actions hidden in nested functions or aliases are diagnosed instead of being dropped", () => {
+  const bodies = [
+    "setTimeout(() => setActive(true), 1)",
+    "[1].forEach(() => setActive(!active))",
+    "(() => { setActive(!active); })()",
+    "const enable = () => setActive(true); enable()",
+    "const alias = setActive; alias(true)",
+    "queueMicrotask(() => onValueChange(!value))",
+  ];
+  for (const body of bodies) {
+    const [component] = readReactComponents(`import { useState } from "react";
+      export function Hidden({value,onValueChange}:{value:boolean;onValueChange:(next:boolean)=>void}) {
+        const [active,setActive] = useState(false);
+        ${body};
+        return <i>{active ? "yes" : "no"}</i>;
+      }`).components;
+    assert.ok(component.diagnostics.some(d => d.code === "render-action"), body);
+  }
+  const [nested] = readReactComponents(`import * as React from "react";
+    export function Nested(){const run=()=>React.useEffect(()=>{});run();return <i/>}`).components;
+  assert.ok(nested.diagnostics.some(d => d.code === "unknown-hook"));
+});
+
+test("toggles inside keyed lists and conditionals keep converting", () => {
+  const [component] = readReactComponents(`import { useState } from "react";
+    export function Rows({items}:{items:string[]}) {
+      const [open,setOpen] = useState(false);
+      return <div>{open && <button onClick={()=>setOpen(!open)}>close</button>}
+        {items.map(item => <button key={item} onClick={()=>setOpen(!open)}>{item}</button>)}</div>;
+    }`).components;
+  assert.deepEqual(component.diagnostics, []);
+  assert.equal(JSON.stringify(component).match(/"toggle":"open"/g).length, 2);
+});

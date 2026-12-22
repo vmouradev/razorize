@@ -410,7 +410,12 @@ function classifyPropType(typeNode, typeDeclarations, visiting = new Set()) {
       typeNode.typeArguments?.length === 1 && typeNode.typeArguments[0].kind === ts.SyntaxKind.StringKeyword) {
     return { kind: "text-list" };
   }
-  if (ts.isFunctionTypeNode(typeNode)) return { kind: "event" };
+  if (ts.isFunctionTypeNode(typeNode)) {
+    const [arg] = typeNode.parameters;
+    if (typeNode.parameters.length === 1 && arg.type?.kind === ts.SyntaxKind.BooleanKeyword &&
+        !arg.dotDotDotToken && !arg.questionToken) return { kind: "flag-event" };
+    return { kind: "event" };
+  }
 
   if (ts.isLiteralTypeNode(typeNode)) {
     if (ts.isStringLiteral(typeNode.literal)) return { kind: "text" };
@@ -433,6 +438,7 @@ function classifyPropType(typeNode, typeDeclarations, visiting = new Set()) {
       if (kinds.every(k => k === "text")) return { kind: "text" };
       if (kinds.every(k => k === "flag")) return { kind: "flag" };
       if (kinds.every(k => k === "event")) return { kind: "event" };
+      if (kinds.every(k => k === "flag-event")) return { kind: "flag-event" };
     }
   }
 
@@ -1251,7 +1257,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         });
         return { kind: "absent" };
       }
-      if (paramKind === "event") {
+      if (paramKind === "event" || paramKind === "flag-event") {
         scanOpaqueSubtreeHandlers(node);
         diagnostics.push({
           code: "opaque-handler",
@@ -1333,7 +1339,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             });
             continue;
           }
-          if (["text", "flag", "event", "text-list"].includes(info.kind)) {
+          if (["text", "flag", "event", "flag-event", "text-list"].includes(info.kind)) {
             paramMeta.set(propName, {
               name: propName,
               kind: info.kind,
@@ -1407,7 +1413,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             }
             continue;
           }
-          if (!["text", "flag", "event", "text-list"].includes(info.kind)) {
+          if (!["text", "flag", "event", "flag-event", "text-list"].includes(info.kind)) {
             diagnostics.push({
               code: "unsupported-prop-type",
               message: `Prop '${propName}' has an unsupported TypeScript type.`,
@@ -1612,16 +1618,73 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       scanOpaqueSubtreeHandlers,
     } = ctx;
 
-    const seenHookPositions = new Set();
-    function scanAllHooks(rootNode) {
-      const visit = node => {
-        if (node !== candidate.fnNode && (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node))) {
-          return;
+    ctx.states = [];
+    ctx.setters = new Map();
+    const loweredHooks = new Set();
+
+    function importedHook(call) {
+      const callee = unwrap(call.expression);
+      const root = ts.isPropertyAccessExpression(callee) ? callee.expression : callee;
+      if (!ts.isIdentifier(root) || localBindings.has(root.text) || root.text === propsObjectName ||
+          opaqueLocals.has(root.text) || localRenderFunctions.has(root.text)) return null;
+      const item = importsByLocal.get(root.text);
+      if (item?.specifier !== "react" || item.isTypeOnly) return null;
+      const name = item.kind === "named" && root === callee ? item.importedName :
+        item.kind !== "named" && root !== callee ? callee.name.text : "";
+      return /^use[A-Z]/.test(name) ? name : null;
+    }
+
+    function lowerState(decl, init, mutatedIds) {
+      if (!ts.isArrayBindingPattern(decl.name) || decl.name.elements.length !== 2 ||
+          !ts.isCallExpression(init) || init.arguments.length !== 1 || init.questionDotToken ||
+          importedHook(init) !== "useState") return false;
+      const pair = decl.name.elements;
+      if (!pair.every(item => ts.isBindingElement(item) && ts.isIdentifier(item.name) &&
+          !item.initializer && !item.dotDotDotToken && isValidIdentifier(item.name.text) &&
+          !mutatedIds.has(item.name.text) && !localBindings.has(item.name.text))) return false;
+      const [name, setter] = pair.map(item => item.name.text);
+      if (name === setter || paramMeta.has(name)) return false;
+      const initial = lowerExpression(init.arguments[0]);
+      if (initial.type !== "boolean") return false;
+      const expr = initial.expression;
+      if (expr.kind !== "literal" && !(expr.kind === "reference" && paramMeta.get(expr.name)?.kind === "flag")) {
+        return false;
+      }
+      ctx.states.push({ name, initial: expr, span: spanOf(file, sourceName, decl) });
+      ctx.setters.set(setter, name);
+      localBindings.set(name, {
+        kind: "expr",
+        result: { isOk: true, type: "boolean", expression: { kind: "reference", name } },
+      });
+      localBindings.set(setter, { kind: "setter" });
+      loweredHooks.add(init);
+      return true;
+    }
+
+    function isSetterUse(node) {
+      if (!ts.isIdentifier(node) || !ctx.setters.has(node.text)) return false;
+      const parent = node.parent;
+      return !(ts.isBindingElement(parent) ||
+        (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+        (ts.isPropertyAssignment(parent) && parent.name === node) ||
+        ts.isJsxAttribute(parent));
+    }
+
+    function scanRenderActions(rootNode) {
+      const visit = (node, inHandler) => {
+        const isFunction = ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node);
+        if (inHandler && isFunction) return;
+        const isCall = ts.isCallExpression(node);
+        if (isSetterUse(node) || (isCall && resolveEventHandlerParam(node.expression))) {
+          diagnostics.push({
+            code: "render-action",
+            message: "Using a setter or callback outside a supported event handler is not supported.",
+            span: spanOf(file, sourceName, node),
+          });
         }
-        if (ts.isCallExpression(node)) {
-          const hookName = getHookCallName(node, reactNamespaces);
-          if (hookName && !seenHookPositions.has(node.getStart(file))) {
-            seenHookPositions.add(node.getStart(file));
+        if (isCall) {
+          const hookName = importedHook(node) ?? getHookCallName(node, reactNamespaces);
+          if (hookName && !loweredHooks.has(node)) {
             diagnostics.push({
               code: "unknown-hook",
               message: `Hook '${hookName}' is not statically lowered.`,
@@ -1629,9 +1692,10 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             });
           }
         }
-        ts.forEachChild(node, visit);
+        const entersHandler = ts.isJsxAttribute(node) && ts.isIdentifier(node.name) && isEventAttrName(node.name.text);
+        ts.forEachChild(node, child => visit(child, inHandler || entersHandler));
       };
-      visit(rootNode);
+      visit(rootNode, false);
     }
 
     function scanMutations(rootNode) {
@@ -1677,7 +1741,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         const bound = localBindings.get(node.text);
         if (bound?.kind === "prop") {
           const meta = paramMeta.get(bound.propName);
-          if (meta?.kind === "event") return meta.name;
+          if (meta?.kind === "event" || meta?.kind === "flag-event") return meta.name;
         }
         if (bound?.kind === "event") {
           return bound.propName;
@@ -1687,7 +1751,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         const target = unwrap(node.expression);
         if (propsObjectName && !getPropsObjectMutated() && ts.isIdentifier(target) && target.text === propsObjectName) {
           const meta = paramMeta.get(node.name.text);
-          if (meta?.kind === "event") return meta.name;
+          if (meta?.kind === "event" || meta?.kind === "flag-event") return meta.name;
         }
       }
       return null;
@@ -1758,7 +1822,6 @@ export function readReactComponents(source, sourceName = "input.tsx") {
     }
 
     function collectBodyContext(bodyNode) {
-      scanAllHooks(bodyNode);
       const mutatedIds = scanMutations(bodyNode);
 
       for (const name of mutatedIds) {
@@ -1814,6 +1877,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           for (const decl of stmt.declarationList.declarations) {
             if (!decl.initializer) continue;
             const init = unwrap(decl.initializer);
+            if (isConst && lowerState(decl, init, mutatedIds)) continue;
 
             if (
               propsObjectName &&
@@ -2018,6 +2082,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
     }
 
     ctx.bodyResult = collectBodyContext(candidate.body);
+    scanRenderActions(candidate.body);
   }
 
   function resolveTargetSlotNamespace(targetCtx, visiting = new Set()) {
@@ -2237,11 +2302,36 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       return { kind: expectedKind, value: { kind: "absent" } };
     }
 
+    function lowerToggle(expression) {
+      const fn = unwrap(expression);
+      if (!ts.isArrowFunction(fn) || fn.parameters.length || fn.modifiers?.length) return null;
+      const call = unwrap(fn.body);
+      if (!ts.isCallExpression(call) || call.questionDotToken || call.arguments.length !== 1) return null;
+      const arg = unwrap(call.arguments[0]);
+      if (!ts.isPrefixUnaryExpression(arg) || arg.operator !== ts.SyntaxKind.ExclamationToken) return null;
+      const value = lowerExpression(arg.operand);
+      if (value.type !== "boolean" || value.expression.kind !== "reference") return null;
+      const toggle = value.expression.name;
+      const target = unwrap(call.expression);
+      if (ts.isIdentifier(target) && ctx.setters.get(target.text) === toggle) {
+        return { handlerParameter: "", toggle };
+      }
+      const handlerParameter = resolveEventHandlerParam(target);
+      if (ctx.paramMeta.get(handlerParameter)?.kind !== "flag-event" ||
+          ctx.paramMeta.get(toggle)?.kind !== "flag") return null;
+      return { handlerParameter, toggle };
+    }
+
     function addResolvedEvent(rawName, handlerParam, span, attributes, events, isHtml, targetCtx) {
       const isComponentRef = Boolean(targetCtx);
+      const kind = ctx.paramMeta.get(handlerParam)?.kind;
+      if (!isComponentRef && kind === "flag-event") {
+        addOpaqueHandler(rawName, "Boolean callback cannot receive a DOM event.", span, attributes, events, isHtml, false);
+        return;
+      }
       if (isComponentRef) {
         const targetMeta = targetCtx.paramMeta.get(rawName);
-        if (!targetMeta || targetMeta.kind !== "event") {
+        if (!targetMeta || targetMeta.kind !== kind) {
           addOpaqueHandler(
             rawName,
             `Event '${rawName}' does not match a declared event parameter on target component.`,
@@ -2480,7 +2570,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
                 pushUnknownSpread(attributes, events, isHtml, spreadSpan, "List property in rest spread preserved as opaque.");
                 continue;
               }
-              if (meta.kind === "event") {
+              if (meta.kind === "event" || meta.kind === "flag-event") {
                 const eventName = isComponentRef ? meta.name : normalizeElementEventName(meta.name);
                 if (!meta.isRequired && (hasEvent(events, eventName) || hasAttribute(attributes, meta.name, isHtml))) {
                   pushUnknownSpread(
@@ -2580,6 +2670,14 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             continue;
           }
           if (prop.initializer && ts.isJsxExpression(prop.initializer) && prop.initializer.expression) {
+            if (!isComponentRef && rawName === "onClick") {
+              const toggle = lowerToggle(prop.initializer.expression);
+              if (toggle) {
+                removeAttribute(attributes, rawName, isHtml);
+                mergeEvent(events, { name: "click", ...toggle, span: attrSpan });
+                continue;
+              }
+            }
             const handlerParam = resolveEventHandlerParam(prop.initializer.expression);
             if (handlerParam) {
               addResolvedEvent(rawName, handlerParam, attrSpan, attributes, events, isHtml, targetCtx);
@@ -2985,6 +3083,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       id: candidate.id,
       exportName: candidate.exportName,
       parameters,
+      ...(ctx.states.length ? { states: ctx.states } : {}),
       content,
       diagnostics,
       span: spanOf(file, sourceName, candidate.spanNode),
