@@ -206,9 +206,14 @@ internal sealed class ComponentWriter(
             return parameters[binding.HandlerParameter];
         }
         var value = ReadReference(toggle);
-        return binding.HandlerParameter.Length == 0
-            ? $"() => {value} = !{value}"
-            : $"() => {parameters[binding.HandlerParameter]}.InvokeAsync(!{value})";
+        if (binding.HandlerParameter.Length == 0)
+        {
+            return $"() => {value} = !{value}";
+        }
+        var handler = parameters[binding.HandlerParameter];
+        return parameters.ContainsKey(toggle)
+            ? $"() => {handler}.InvokeAsync(!{value})"
+            : $"() => {{ {value} = !{value}; return {handler}.InvokeAsync({value}); }}";
     }
 
     public string Visit<T>(ConditionalExpression<T> conditional) =>

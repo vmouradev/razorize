@@ -450,7 +450,7 @@ internal static class ComponentValidator
                     throw new UiModelException("unknown-reference", $"{eventPath}.toggle");
                 }
                 if (targetParameters is not null || item.Name != "click" || source.Kind != ComponentParameterKind.Flag
-                    || states.Contains(toggle) != (item.HandlerParameter == ""))
+                    || item.HandlerParameter == "" && !states.Contains(toggle))
                 {
                     throw new UiModelException("incompatible-attribute", $"{eventPath}.toggle");
                 }
