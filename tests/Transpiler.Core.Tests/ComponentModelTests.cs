@@ -185,8 +185,77 @@ public sealed class ComponentModelTests
             [],
             span);
 
-        Assert.False(ComponentEquivalence.AreEquivalent(withAbsent, withEmpty));
-        Assert.False(ComponentEquivalence.AreEquivalent(withEmpty, withEmptyLiteral));
+        Assert.False(ComponentEquivalence.AreEquivalent(
+            new ComponentModule([withAbsent], []),
+            new ComponentModule([withEmpty], [])));
+        Assert.False(ComponentEquivalence.AreEquivalent(
+            new ComponentModule([withEmpty], []),
+            new ComponentModule([withEmptyLiteral], [])));
+    }
+
+    [Fact]
+    public void EquivalenceIgnoresOrderOfNamedParametersEventsAndNonOpaqueAttributes()
+    {
+        var span = Span("src/Order.tsx");
+        var first = new ComponentModel(
+            "a",
+            "Control",
+            [
+                new ComponentParameter("title", ComponentParameterKind.Text, false, AttributeValue.Absent.Instance, span),
+                new ComponentParameter("onClick", ComponentParameterKind.Event, false, AttributeValue.Absent.Instance, span),
+                new ComponentParameter("onFocus", ComponentParameterKind.Event, false, AttributeValue.Absent.Instance, span)
+            ],
+            [
+                new ElementNode(
+                    "el-a",
+                    "button",
+                    ElementNamespace.Html,
+                    [
+                        new UiAttributeBinding("type", UiAttributeKind.Text, new AttributeValue.LiteralText("button"), span),
+                        new UiAttributeBinding("title", UiAttributeKind.Text, new AttributeValue.TextExpression(new Reference<string>("title")), span),
+                        new UiAttributeBinding("hidden", UiAttributeKind.Text, new AttributeValue.LiteralText("until-found"), span)
+                    ],
+                    [
+                        new UiEvent("click", "onClick", span),
+                        new UiEvent("focus", "onFocus", span)
+                    ],
+                    [],
+                    span)
+            ],
+            [],
+            span);
+
+        var second = new ComponentModel(
+            "b",
+            "Control",
+            [
+                new ComponentParameter("onFocus", ComponentParameterKind.Event, false, AttributeValue.Absent.Instance, span),
+                new ComponentParameter("title", ComponentParameterKind.Text, false, AttributeValue.Absent.Instance, span),
+                new ComponentParameter("onClick", ComponentParameterKind.Event, false, AttributeValue.Absent.Instance, span)
+            ],
+            [
+                new ElementNode(
+                    "el-b",
+                    "button",
+                    ElementNamespace.Html,
+                    [
+                        new UiAttributeBinding("hidden", UiAttributeKind.Text, new AttributeValue.LiteralText("until-found"), span),
+                        new UiAttributeBinding("title", UiAttributeKind.Text, new AttributeValue.TextExpression(new Reference<string>("title")), span),
+                        new UiAttributeBinding("type", UiAttributeKind.Text, new AttributeValue.LiteralText("button"), span)
+                    ],
+                    [
+                        new UiEvent("focus", "onFocus", span),
+                        new UiEvent("click", "onClick", span)
+                    ],
+                    [],
+                    span)
+            ],
+            [],
+            span);
+
+        Assert.True(ComponentEquivalence.AreEquivalent(
+            new ComponentModule([first], []),
+            new ComponentModule([second], [])));
     }
 
     [Fact]
@@ -373,6 +442,25 @@ public sealed class ComponentModelTests
             [],
             span);
         Assert.Equal("incompatible-attribute", Assert.Throws<UiModelException>(() => new ComponentModule([cyclicDefaults], [])).Code);
+
+        var missingRequiredProp = new ComponentModel(
+            "missing-req",
+            "MissingReq",
+            [],
+            [
+                new ComponentReferenceNode(
+                    "ref-req",
+                    button.Id,
+                    [new UiAttributeBinding("label", UiAttributeKind.Text, AttributeValue.Absent.Instance, span)],
+                    [],
+                    [],
+                    span)
+            ],
+            [],
+            span);
+        Assert.Equal("incompatible-attribute", Assert.Throws<UiModelException>(() => new ComponentModule([button, missingRequiredProp], [])).Code);
+
+        Assert.Throws<InvalidCastException>(() => ((ComponentModel[])module.Components)[0] = form);
     }
 
     [Fact]

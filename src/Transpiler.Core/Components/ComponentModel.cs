@@ -34,7 +34,7 @@ public sealed record ComponentModel
         Span = span;
     }
 
-    internal static T[] CopyNonNull<T>(IEnumerable<T> items, string paramName) where T : class
+    internal static IReadOnlyList<T> CopyNonNull<T>(IEnumerable<T> items, string paramName) where T : class
     {
         ArgumentNullException.ThrowIfNull(items, paramName);
         var array = items.ToArray();
@@ -43,7 +43,7 @@ public sealed record ComponentModel
             ArgumentNullException.ThrowIfNull(array[i], paramName);
         }
 
-        return array;
+        return Array.AsReadOnly(array);
     }
 }
 
@@ -76,7 +76,6 @@ internal static class ComponentValidator
         "defer",
         "disabled",
         "formnovalidate",
-        "hidden",
         "inert",
         "ismap",
         "itemscope",
@@ -250,11 +249,20 @@ internal static class ComponentValidator
             }
 
             if (element.Namespace == ElementNamespace.Html &&
-                BooleanHtmlAttributes.Contains(attribute.Name) &&
-                attribute.Kind != UiAttributeKind.Flag &&
                 attribute.Value is not AttributeValue.Opaque)
             {
-                throw new UiModelException("incompatible-attribute", attrPath);
+                if (BooleanHtmlAttributes.Contains(attribute.Name) && attribute.Kind != UiAttributeKind.Flag)
+                {
+                    throw new UiModelException("incompatible-attribute", attrPath);
+                }
+
+                if (string.Equals(attribute.Name, "hidden", StringComparison.OrdinalIgnoreCase) &&
+                    attribute.Kind == UiAttributeKind.Text &&
+                    attribute.Value is AttributeValue.LiteralText hiddenText &&
+                    !string.Equals(hiddenText.Value, "until-found", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UiModelException("incompatible-attribute", attrPath);
+                }
             }
 
             ValidateAttributeValue(attribute.Value, parameters, $"{attrPath}.value");
@@ -268,6 +276,9 @@ internal static class ComponentValidator
         string path)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var providedPresent = new HashSet<string>(StringComparer.Ordinal);
+        var hasOpaqueAttribute = false;
+
         for (var i = 0; i < attributes.Count; i++)
         {
             var attribute = attributes[i];
@@ -279,6 +290,7 @@ internal static class ComponentValidator
 
             if (attribute.Value is AttributeValue.Opaque)
             {
+                hasOpaqueAttribute = true;
                 continue;
             }
 
@@ -299,7 +311,25 @@ internal static class ComponentValidator
                 throw new UiModelException("incompatible-attribute", attrPath);
             }
 
+            if (attribute.Value is not AttributeValue.Absent)
+            {
+                providedPresent.Add(attribute.Name);
+            }
+
             ValidateAttributeValue(attribute.Value, callerParameters, $"{attrPath}.value");
+        }
+
+        if (!hasOpaqueAttribute)
+        {
+            foreach (var parameter in targetParameters.Values)
+            {
+                if (parameter.IsRequired &&
+                    parameter.Kind != ComponentParameterKind.Event &&
+                    !providedPresent.Contains(parameter.Name))
+                {
+                    throw new UiModelException("incompatible-attribute", path);
+                }
+            }
         }
     }
 
@@ -390,42 +420,50 @@ internal static class ComponentValidator
         IReadOnlyList<ComponentParameter> parameters,
         Dictionary<string, (List<string> References, string Path)> dependencies)
     {
-        var visiting = new HashSet<string>(StringComparer.Ordinal);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-
-        void Visit(string name)
-        {
-            if (visited.Contains(name))
-            {
-                return;
-            }
-
-            var entry = dependencies[name];
-            if (!visiting.Add(name))
-            {
-                throw new UiModelException("incompatible-attribute", entry.Path);
-            }
-
-            foreach (var dependency in entry.References)
-            {
-                if (visiting.Contains(dependency))
-                {
-                    throw new UiModelException("incompatible-attribute", entry.Path);
-                }
-
-                if (dependencies.ContainsKey(dependency))
-                {
-                    Visit(dependency);
-                }
-            }
-
-            visiting.Remove(name);
-            visited.Add(name);
-        }
+        var state = new Dictionary<string, byte>(StringComparer.Ordinal);
 
         foreach (var parameter in parameters)
         {
-            Visit(parameter.Name);
+            if (state.ContainsKey(parameter.Name))
+            {
+                continue;
+            }
+
+            var stack = new Stack<(string Name, int Index)>();
+            state[parameter.Name] = 1;
+            stack.Push((parameter.Name, 0));
+
+            while (stack.Count > 0)
+            {
+                var (current, index) = stack.Pop();
+                var entry = dependencies[current];
+
+                if (index >= entry.References.Count)
+                {
+                    state[current] = 2;
+                    continue;
+                }
+
+                stack.Push((current, index + 1));
+                var dependency = entry.References[index];
+                if (!dependencies.ContainsKey(dependency))
+                {
+                    continue;
+                }
+
+                if (state.TryGetValue(dependency, out var depState))
+                {
+                    if (depState == 1)
+                    {
+                        throw new UiModelException("incompatible-attribute", entry.Path);
+                    }
+
+                    continue;
+                }
+
+                state[dependency] = 1;
+                stack.Push((dependency, 0));
+            }
         }
     }
 

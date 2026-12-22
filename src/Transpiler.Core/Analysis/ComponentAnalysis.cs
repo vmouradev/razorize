@@ -105,14 +105,6 @@ public sealed class ComponentDiagnosticCollector :
 
 public static class ComponentEquivalence
 {
-    public static bool AreEquivalent(ComponentModel left, ComponentModel right)
-    {
-        ArgumentNullException.ThrowIfNull(left);
-        ArgumentNullException.ThrowIfNull(right);
-
-        return AreComponentsEquivalent(left, right, null, null);
-    }
-
     public static bool AreEquivalent(ComponentModule left, ComponentModule right)
     {
         ArgumentNullException.ThrowIfNull(left);
@@ -143,8 +135,8 @@ public static class ComponentEquivalence
     private static bool AreComponentsEquivalent(
         ComponentModel left,
         ComponentModel right,
-        IReadOnlyDictionary<string, string>? leftTargets,
-        IReadOnlyDictionary<string, string>? rightTargets) =>
+        IReadOnlyDictionary<string, string> leftTargets,
+        IReadOnlyDictionary<string, string> rightTargets) =>
         string.Equals(left.ExportName, right.ExportName, StringComparison.Ordinal)
         && AreParameterListsEqual(left.Parameters, right.Parameters)
         && AreNodeListsEqual(left.Content, right.Content, leftTargets, rightTargets)
@@ -159,11 +151,10 @@ public static class ComponentEquivalence
             return false;
         }
 
-        for (var i = 0; i < left.Count; i++)
+        var rightByName = right.ToDictionary(item => item.Name, StringComparer.Ordinal);
+        foreach (var a in left)
         {
-            var a = left[i];
-            var b = right[i];
-            if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+            if (!rightByName.TryGetValue(a.Name, out var b)
                 || a.Kind != b.Kind
                 || a.IsRequired != b.IsRequired
                 || !AreAttributeValuesEqual(a.DefaultValue, b.DefaultValue))
@@ -178,8 +169,8 @@ public static class ComponentEquivalence
     private static bool AreNodeListsEqual(
         IReadOnlyList<UiNode> left,
         IReadOnlyList<UiNode> right,
-        IReadOnlyDictionary<string, string>? leftTargets,
-        IReadOnlyDictionary<string, string>? rightTargets)
+        IReadOnlyDictionary<string, string> leftTargets,
+        IReadOnlyDictionary<string, string> rightTargets)
     {
         if (left.Count != right.Count)
         {
@@ -200,8 +191,8 @@ public static class ComponentEquivalence
     private static bool AreNodesEqual(
         UiNode left,
         UiNode right,
-        IReadOnlyDictionary<string, string>? leftTargets,
-        IReadOnlyDictionary<string, string>? rightTargets) =>
+        IReadOnlyDictionary<string, string> leftTargets,
+        IReadOnlyDictionary<string, string> rightTargets) =>
         (left, right) switch
         {
             (TextNode a, TextNode b) => string.Equals(a.Text, b.Text, StringComparison.Ordinal),
@@ -209,7 +200,7 @@ public static class ComponentEquivalence
             (ElementNode a, ElementNode b) =>
                 string.Equals(a.TagName, b.TagName, StringComparison.Ordinal)
                 && a.Namespace == b.Namespace
-                && AreAttributesEqual(a.Attributes, b.Attributes)
+                && AreAttributesEqual(a.Attributes, b.Attributes, a.Namespace == ElementNamespace.Html)
                 && AreEventsEqual(a.Events, b.Events)
                 && AreNodeListsEqual(a.Children, b.Children, leftTargets, rightTargets),
             (ComponentReferenceNode a, ComponentReferenceNode b) =>
@@ -217,7 +208,7 @@ public static class ComponentEquivalence
                     ResolveTarget(a.TargetComponentId, leftTargets),
                     ResolveTarget(b.TargetComponentId, rightTargets),
                     StringComparison.Ordinal)
-                && AreAttributesEqual(a.Attributes, b.Attributes)
+                && AreAttributesEqual(a.Attributes, b.Attributes, false)
                 && AreEventsEqual(a.Events, b.Events)
                 && AreNodeListsEqual(a.Children, b.Children, leftTargets, rightTargets),
             (SlotNode a, SlotNode b) =>
@@ -227,21 +218,44 @@ public static class ComponentEquivalence
             _ => false
         };
 
-    private static string ResolveTarget(string targetId, IReadOnlyDictionary<string, string>? targets) =>
-        targets is not null && targets.TryGetValue(targetId, out var exportName) ? exportName : targetId;
+    private static string ResolveTarget(string targetId, IReadOnlyDictionary<string, string> targets) =>
+        targets.TryGetValue(targetId, out var exportName) ? exportName : targetId;
 
-    private static bool AreAttributesEqual(IReadOnlyList<UiAttributeBinding> left, IReadOnlyList<UiAttributeBinding> right)
+    private static bool AreAttributesEqual(
+        IReadOnlyList<UiAttributeBinding> left,
+        IReadOnlyList<UiAttributeBinding> right,
+        bool isCaseInsensitiveName)
     {
         if (left.Count != right.Count)
         {
             return false;
         }
 
-        for (var i = 0; i < left.Count; i++)
+        var comparer = isCaseInsensitiveName ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var hasOpaque = left.Any(item => item.Value is AttributeValue.Opaque)
+            || right.Any(item => item.Value is AttributeValue.Opaque);
+
+        if (hasOpaque)
         {
-            var a = left[i];
-            var b = right[i];
-            if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+            for (var i = 0; i < left.Count; i++)
+            {
+                var a = left[i];
+                var b = right[i];
+                if (!comparer.Equals(a.Name, b.Name)
+                    || a.Kind != b.Kind
+                    || !AreAttributeValuesEqual(a.Value, b.Value))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        var rightByName = right.ToDictionary(item => item.Name, comparer);
+        foreach (var a in left)
+        {
+            if (!rightByName.TryGetValue(a.Name, out var b)
                 || a.Kind != b.Kind
                 || !AreAttributeValuesEqual(a.Value, b.Value))
             {
@@ -259,11 +273,10 @@ public static class ComponentEquivalence
             return false;
         }
 
-        for (var i = 0; i < left.Count; i++)
+        var rightByName = right.ToDictionary(item => item.Name, StringComparer.Ordinal);
+        foreach (var a in left)
         {
-            var a = left[i];
-            var b = right[i];
-            if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal)
+            if (!rightByName.TryGetValue(a.Name, out var b)
                 || !string.Equals(a.HandlerParameter, b.HandlerParameter, StringComparison.Ordinal))
             {
                 return false;
