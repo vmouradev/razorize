@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Transpiler.Core.Components;
 
 namespace Transpiler.Razor;
 
@@ -16,6 +17,23 @@ internal static class RazorNameMapper
     public static bool IsValidNamespace(string value) => value.Split('.').All(part =>
         part.Length > 0 && !Keywords.Contains(part) && !char.IsAsciiDigit(part[0]) &&
         part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'));
+
+    public static Dictionary<string, string> MapParameters(ComponentModel component, string owner)
+    {
+        var names = Map(component.Parameters.Select(p => p.Name), owner);
+        var used = new HashSet<string>(names.Values, StringComparer.OrdinalIgnoreCase) { owner };
+        foreach (var flag in component.Parameters.Where(p => p.Kind == ComponentParameterKind.Flag))
+        {
+            var callback = "on" + char.ToUpperInvariant(flag.Name[0]) + flag.Name[1..] + "Changed";
+            var target = names[flag.Name] + "Changed";
+            if (component.Parameters.Any(p => p.Kind == ComponentParameterKind.FlagEvent && p.Name == callback)
+                && used.Add(target))
+            {
+                names[callback] = target;
+            }
+        }
+        return names;
+    }
 
     public static Dictionary<string, string> Map(IEnumerable<string> names, string? owner = null)
     {
