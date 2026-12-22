@@ -6,6 +6,7 @@
 <output data-step="@measuredStep">@disposals</output>
 <Choice First="@(step == 0)" Names="names" />
 <Panel Items="items" Mounted="@(step != 4)" Hidden="@(step == 2)" />
+<StateProbe />
 
 @code {
     private string[] items = ["a", "b", "c"];

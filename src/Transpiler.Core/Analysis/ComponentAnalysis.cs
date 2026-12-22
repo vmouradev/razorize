@@ -13,7 +13,21 @@ public sealed class ComponentReferenceCollector :
         ArgumentNullException.ThrowIfNull(component);
         return component.Parameters
             .SelectMany(parameter => parameter.DefaultValue.Accept(this))
-            .Concat(component.Content.SelectMany(node => node.Accept(this)));
+            .Concat(component.States.SelectMany(state => state.Initial.Accept(_expressionCollector)))
+            .Concat(component.Content.SelectMany(node => node.Accept(this))
+                .Where(name => !component.States.Any(state => state.Name == name)));
+    }
+
+    private static IEnumerable<string> EventReferences(UiEvent item)
+    {
+        if (item.HandlerParameter.Length > 0)
+        {
+            yield return item.HandlerParameter;
+        }
+        if (item.Toggle is not null)
+        {
+            yield return item.Toggle;
+        }
     }
 
     public IEnumerable<string> Visit(TextNode node) => [];
@@ -32,12 +46,12 @@ public sealed class ComponentReferenceCollector :
 
     public IEnumerable<string> Visit(ElementNode node) =>
         node.Attributes.SelectMany(attribute => attribute.Value.Accept(this))
-            .Concat(node.Events.Select(item => item.HandlerParameter))
+            .Concat(node.Events.SelectMany(EventReferences))
             .Concat(node.Children.SelectMany(child => child.Accept(this)));
 
     public IEnumerable<string> Visit(ComponentReferenceNode node) =>
         node.Attributes.SelectMany(attribute => attribute.Value.Accept(this))
-            .Concat(node.Events.Select(item => item.HandlerParameter))
+            .Concat(node.Events.SelectMany(EventReferences))
             .Concat(node.Children.SelectMany(child => child.Accept(this)));
 
     public IEnumerable<string> Visit(SlotNode node) =>
@@ -154,6 +168,7 @@ public static class ComponentEquivalence
         IReadOnlyDictionary<string, string> rightTargets) =>
         string.Equals(left.ExportName, right.ExportName, StringComparison.Ordinal)
         && AreParameterListsEqual(left.Parameters, right.Parameters)
+        && left.States.Select(s => (s.Name, s.Initial)).SequenceEqual(right.States.Select(s => (s.Name, s.Initial)))
         && AreNodeListsEqual(left.Content, right.Content, leftTargets, rightTargets)
         && AreDiagnosticListsEqual(left.Diagnostics, right.Diagnostics);
 
@@ -299,6 +314,7 @@ public static class ComponentEquivalence
         foreach (var a in left)
         {
             if (!rightByName.TryGetValue(a.Name, out var b)
+                || a.Toggle != b.Toggle
                 || !string.Equals(a.HandlerParameter, b.HandlerParameter, StringComparison.Ordinal))
             {
                 return false;

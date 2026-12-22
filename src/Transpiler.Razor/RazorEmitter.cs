@@ -31,7 +31,7 @@ public static class RazorEmitter
 
             var component = definitions[id];
             var name = names[component.ExportName];
-            var parameters = RazorNameMapper.Map(component.Parameters.Select(p => p.Name), name);
+            var parameters = RazorNameMapper.MapParameters(component, name);
             var issues = collector.Collect(component).Distinct().ToList();
             RazorFile? file = null;
             var writer = new ComponentWriter(parameters, issues, Compile);

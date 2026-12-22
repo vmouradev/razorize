@@ -40,12 +40,16 @@ internal sealed class ComponentWriter(
             }
             references.Add(parameter.Name, HasDefault(parameter) ? "__value" + name : name);
         }
+        for (var i = 0; i < component.States.Count; i++)
+        {
+            references.Add(component.States[i].Name, $"__state{i}");
+        }
 
         foreach (var node in component.Content)
         {
             output.Append(node.Accept(this));
         }
-        if (component.Parameters.Count > 0 || HasSlot)
+        if (component.Parameters.Count > 0 || component.States.Count > 0 || HasSlot)
         {
             output.Append("\n@code {\n");
             if (HasSlot)
@@ -56,6 +60,10 @@ internal sealed class ComponentWriter(
             foreach (var parameter in component.Parameters)
             {
                 WriteParameter(output, parameter);
+            }
+            if (component.States.Count > 0)
+            {
+                WriteStates(output, component.States);
             }
             if (listCount > 0)
             {
@@ -80,6 +88,21 @@ internal sealed class ComponentWriter(
         return output.ToString();
     }
 
+    private void WriteStates(StringBuilder output, IReadOnlyList<FlagState> states)
+    {
+        foreach (var state in states)
+        {
+            output.Append("    private bool ").Append(references[state.Name]).Append(";\n");
+        }
+        output.Append("    protected override void OnInitialized()\n    {\n");
+        foreach (var state in states)
+        {
+            output.Append("        ").Append(references[state.Name]).Append(" = ")
+                .Append(state.Initial.Accept(this)).Append(";\n");
+        }
+        output.Append("    }\n");
+    }
+
     private static bool HasDefault(ComponentParameter parameter) =>
         parameter.DefaultValue is not AttributeValue.Absent;
 
@@ -91,6 +114,7 @@ internal sealed class ComponentWriter(
             ComponentParameterKind.Text => "string",
             ComponentParameterKind.Flag => "bool",
             ComponentParameterKind.Event => "global::Microsoft.AspNetCore.Components.EventCallback",
+            ComponentParameterKind.FlagEvent => "global::Microsoft.AspNetCore.Components.EventCallback<bool>",
             ComponentParameterKind.TextList => "global::System.Collections.Generic.IReadOnlyList<string>",
             _ => throw new InvalidOperationException()
         };
@@ -134,9 +158,23 @@ internal sealed class ComponentWriter(
 
     public string Visit<T>(Literal<T> literal) => JsonSerializer.Serialize(literal.Value);
 
-    public string Visit<T>(Reference<T> reference) => optionalFlags.Contains(reference.Name)
-        ? $"({references[reference.Name]} ?? false)"
-        : references[reference.Name];
+    public string Visit<T>(Reference<T> reference) => ReadReference(reference.Name);
+
+    private string ReadReference(string name) => optionalFlags.Contains(name)
+        ? $"({references[name]} ?? false)"
+        : references[name];
+
+    private string EventHandler(UiEvent binding)
+    {
+        if (binding.Toggle is not { } toggle)
+        {
+            return parameters[binding.HandlerParameter];
+        }
+        var value = ReadReference(toggle);
+        return binding.HandlerParameter.Length == 0
+            ? $"() => {value} = !{value}"
+            : $"() => {parameters[binding.HandlerParameter]}.InvokeAsync(!{value})";
+    }
 
     public string Visit<T>(ConditionalExpression<T> conditional) =>
         $"({conditional.Condition.Accept(this)} ? {conditional.WhenTrue.Accept(this)} : {conditional.WhenFalse.Accept(this)})";
@@ -182,7 +220,7 @@ internal sealed class ComponentWriter(
                 return Block("unsupported-event", binding.Span);
             }
             result.Append(" @on").Append(binding.Name).Append("=\"@(")
-                .Append(parameters[binding.HandlerParameter]).Append(")\"");
+                .Append(EventHandler(binding)).Append(")\"");
         }
 
         if (node.Namespace == ElementNamespace.Html && VoidElements.Contains(tag))
@@ -271,6 +309,7 @@ internal sealed class ComponentWriter(
             var type = target.Model.Parameters.Single(p => p.Name == omitted).Kind switch
             {
                 ComponentParameterKind.Event => "global::Microsoft.AspNetCore.Components.EventCallback",
+                ComponentParameterKind.FlagEvent => "global::Microsoft.AspNetCore.Components.EventCallback<bool>",
                 ComponentParameterKind.Flag => "bool?",
                 _ => "string?"
             };

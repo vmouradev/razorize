@@ -95,6 +95,36 @@ ${program}
   return run.stdout.trim().split(/\r?\n/);
 }
 
+test("local flags initialize once and typed callbacks support Blazor binding", t => {
+  const result = emit(read(`import { useState } from "react";
+    export function Local({initial=true}:{initial?:boolean}) {
+      const [active,setActive] = useState(initial);
+      return <button onClick={() => setActive(!active)}>{active ? "yes" : "no"}</button>;
+    }
+    export function Toggle({value,onValueChanged}:{value:boolean;onValueChanged:(next:boolean)=>void}) {
+      return <button onClick={() => onValueChanged(!value)}>{value ? "yes" : "no"}</button>;
+    }
+    export function Relay({value,onValueChanged}:{value:boolean;onValueChanged:(next:boolean)=>void}) {
+      return <Toggle value={value} onValueChanged={onValueChanged}/>;
+    }`));
+  assert.deepEqual(result.components[0].parameterMap, { initial: "Initial" });
+  assert.deepEqual(result.components[1].parameterMap, { value: "Value", onValueChanged: "ValueChanged" });
+  result.files.push({ relativePath: "Owner.razor", content: `@namespace Generated.Components
+<Relay @bind-Value="selected" />
+@code { private bool selected = false; }` });
+  assert.deepEqual(render(t, result, `
+    Console.WriteLine((await renderer.RenderComponentAsync<Local>()).ToHtmlString());
+    Console.WriteLine((await renderer.RenderComponentAsync<Owner>()).ToHtmlString());`), [
+    "<button>yes</button>", "<button>no</button>"
+  ]);
+});
+
+test("effects without a disposal translation block emission", () => {
+  const doc = read(`import {useEffect} from "react";
+    export function Alert(){useEffect(()=>{document.title="title"},[]);return <span>Ok</span>}`);
+  assert.equal(emit(doc, 1).files.length, 0);
+});
+
 const frame = `export function Frame({children="empty", onClick}:{children?:React.ReactNode; onClick?:()=>void}) {
   return <button onClick={onClick}>{children}</button>;
 }

@@ -26,7 +26,7 @@ Use `--component` (com `--source <arquivo>` opcional) em `src/Transpiler.Tsx/cli
 $tsx | node src/Transpiler.Tsx/cli.js --component --source src/ActionButton.tsx | dotnet tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll --component
 ```
 
-O leitor preserva ordem de precedência dos atributos (expandindo spreads com conjunto finito de chaves conhecido e mantendo spreads desconhecidos como opacos na posição original), conserva handlers de eventos (referência de parâmetro como `UiEvent` ou handler inline como `opaque-handler`), traduz `children` para `SlotNode("default")` e diagnostica hooks (`unknown-hook`), funções de renderização (`unknown-render-function`) e componentes importados externos (`external-component`) sem executar o módulo React.
+O leitor preserva ordem de precedência dos atributos (expandindo spreads com conjunto finito de chaves conhecido e mantendo spreads desconhecidos como opacos na posição original), conserva handlers de eventos (referência de parâmetro como `UiEvent` ou handler inline como `opaque-handler`), traduz `children` para `SlotNode("default")` traduz `useState` booleano para estado local, diagnostica os demais hooks (`unknown-hook`), funções de renderização (`unknown-render-function`) e componentes importados externos (`external-component`) sem executar o módulo React.
 
 ## Gerar um componente Razor
 
@@ -77,6 +77,30 @@ export function Panel({items, mounted, hidden}: {
 O modelo v1 representa a montagem com `conditional` e a repetição com `keyed-list`. O parâmetro `text-list` gera `IReadOnlyList<string>`. Cada item precisa ter valor único e servir como chave explícita do elemento ou componente raiz. O Blazor usa `@key` para preservar a instância quando a posição muda. A renderização sinaliza `duplicate-key` para chaves repetidas.
 
 O atributo `hidden` mantém os filhos montados. Quando `mounted` fica falso, o bloco `@if` remove as instâncias. A lista deve ser consumida no componente que a recebe. Repasse de listas para outro componente local, listas de objetos, chaves por índice e templates com contexto desconhecido continuam fora do subconjunto suportado.
+
+## Estado local e valores controlados
+
+O leitor converte `useState` importado de `react` quando o valor inicial é um literal booleano ou um parâmetro booleano. O estado vira um campo privado da instância, preenchido em `OnInitialized`. Mudar o parâmetro inicial depois da montagem não altera a escolha local.
+
+```tsx
+import { useState } from "react";
+
+export function Local({initial}: {initial: boolean}) {
+  const [active, setActive] = useState(initial);
+  return <button onClick={() => setActive(!active)}>{active ? "Sim" : "Não"}</button>;
+}
+export function Controlled({value, onValueChange}: {
+  value: boolean; onValueChange: (next: boolean) => void
+}) {
+  return <button onClick={() => onValueChange(!value)}>{value ? "Sim" : "Não"}</button>;
+}
+```
+
+No componente controlado, o clique solicita a mudança por `EventCallback<bool>` e o pai decide se a aceita. Um callback com o nome `on<Valor>Change` gera `OnValueChange`. Com o nome `on<Valor>Changed`, o parâmetro gerado é `ValueChanged` e aceita `@bind-Value`.
+
+O modelo v1 registra os estados em `states`, os callbacks booleanos como `flag-event` e a inversão no campo `toggle` do evento. O único handler inline aceito é a inversão do próprio valor em `onClick`, sem argumentos ou outras ações. `preventDefault`, `stopPropagation`, atualização funcional e valores fixos geram `opaque-handler` e bloqueiam o componente. Em um consumidor Blazor, use `@onclick:preventDefault` e `@onclick:stopPropagation` no elemento que recebe o evento.
+
+Efeitos como `useEffect` geram `unknown-hook`, porque ainda não há tradução para o descarte. Setters e callbacks usados fora de um handler, inclusive em temporizadores e funções auxiliares, geram `render-action`.
 
 ## Exemplo
 

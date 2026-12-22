@@ -10,7 +10,15 @@ import { chromium } from "playwright";
 
 const catalog = import.meta.dirname;
 const root = resolve(catalog, "../..");
-const source = `export function EditItem({label, title="default"}:{label:string; title?:string}) { return <input data-id={label} title={title}/>; }
+const source = `import { useState } from "react";
+export function Local({initial,disabled}:{initial:boolean;disabled:boolean}) {
+  const [active,setActive]=useState(initial);
+  return <button disabled={disabled} onClick={()=>setActive(!active)}>{active?"yes":"no"}</button>
+}
+export function Controlled({value,onValueChange,disabled}:{value:boolean;onValueChange:(next:boolean)=>void;disabled:boolean}) {
+  return <button disabled={disabled} onClick={()=>onValueChange(!value)}>{value?"yes":"no"}</button>
+}
+export function EditItem({label, title="default"}:{label:string; title?:string}) { return <input data-id={label} title={title}/>; }
 export function Frame({children}:{children:React.ReactNode}) { return <aside>{children}</aside> }
 export function Choice({first, names}:{first:boolean; names:string[]}) {
   return first ? <><Frame><EditItem label="left" title="initial"/></Frame><main>{names.map(n => <input key={n} data-id={n}/>)}</main></>
@@ -66,10 +74,37 @@ async function renderReact(page) {
     bundle: true, write: false, jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
     stdin: { loader: "tsx", resolveDir: catalog, contents: `
-      import { useLayoutEffect, useState } from "react";
+      import { useLayoutEffect, useRef } from "react";
       import { createRoot } from "react-dom/client";
       let disposals = 0;
       ${instrumented}
+      function StateProbe() {
+        const [step, advance] = useState(0);
+        const [value, setValue] = useState(false);
+        const [calls, record] = useState("");
+        const [status, mark] = useState("idle");
+        const release = useRef(null);
+        async function change(next) {
+          record(history => history + Number(next));
+          if (step === 1) setValue(next);
+          if (step === 3) {
+            mark("pending");
+            await new Promise(resolve => { release.current = resolve; });
+            mark("completed");
+          }
+        }
+        return <>
+          <button id="stage" data-step={step} data-calls={calls} data-status={status}
+            onClick={() => { if (!step) setValue(true); advance(step + 1); }}>Next stage</button>
+          <button id="release" onClick={() => release.current()}>Release</button>
+          <div id="events">
+            <div id="first"><Local initial={step > 0} disabled={step === 2}/></div>
+            <Local initial={step > 0} disabled={step === 2}/>
+            <div id="controlled">{step !== 4 &&
+              <Controlled value={value} disabled={step === 2} onValueChange={change}/>}</div>
+          </div>
+        </>;
+      }
       function Probe() {
         const [step, advance] = useState(0);
         const [measurement, measure] = useState({ step: -1, count: 0 });
@@ -80,6 +115,7 @@ async function renderReact(page) {
           <Choice first={step === 0} names={["other"]}/>
           <Panel items={step ? ["b", "a", "c"] : ["a", "b", "c"]}
                  mounted={step !== 4} hidden={step === 2}/>
+          <StateProbe/>
         </>;
       }
       createRoot(document.getElementById("root")).render(<Probe/>);
@@ -119,7 +155,43 @@ async function exercise(page) {
   return states;
 }
 
-test("keyed Blazor composition matches React across reorder, hide, show, unmount and remount", async t => {
+async function exerciseEvents(page) {
+  const local = page.locator("#first button");
+  const controlled = page.locator("#controlled button");
+  const states = [];
+  async function capture(step, calls, status = "idle") {
+    await page.locator(`#stage[data-step="${step}"][data-calls="${calls}"][data-status="${status}"]`).waitFor();
+    states.push(await page.locator("#events button").evaluateAll(buttons =>
+      buttons.map(button => [button.textContent, button.disabled])));
+  }
+  const advance = () => page.locator("#stage").click();
+  await capture(0, "");
+  await local.click();
+  await page.locator("#first button:text-is('yes')").waitFor();
+  await capture(0, "");
+  await controlled.dblclick();
+  await capture(0, "11");
+  await advance();
+  await capture(1, "11");
+  await controlled.click();
+  await capture(1, "110");
+  await advance();
+  await capture(2, "110");
+  await page.locator("#events button").evaluateAll(buttons => buttons.forEach(button => button.click()));
+  await advance();
+  await capture(3, "110");
+  await controlled.click();
+  await capture(3, "1101", "pending");
+  await advance();
+  await capture(4, "1101", "pending");
+  await page.locator("#release").click();
+  await capture(4, "1101", "completed");
+  await advance();
+  await capture(5, "1101", "completed");
+  return states;
+}
+
+test("Blazor matches React for keyed composition, local state and controlled callbacks", async t => {
   const dir = await mkdtemp(join(tmpdir(), "composition-"));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }));
   await buildHost(dir);
@@ -145,6 +217,15 @@ test("keyed Blazor composition matches React across reorder, hide, show, unmount
       const page = await browser.newPage();
       await page.goto(url);
       assert.deepEqual(await exercise(page), expected);
+      const events = await exerciseEvents(reference);
+      const off = ["no", false], on = ["yes", false];
+      assert.deepEqual(events, [
+        [off, off, off], [on, off, off], [on, off, off],
+        [on, off, on], [on, off, off],
+        [["yes", true], ["no", true], ["no", true]],
+        [on, off, off], [on, off, off], [on, off], [on, off], [on, off, off]
+      ]);
+      assert.deepEqual(await exerciseEvents(page), events);
     } finally {
       await browser.close();
     }

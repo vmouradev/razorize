@@ -7,6 +7,44 @@ namespace Transpiler.Json.Tests;
 
 public sealed class ComponentReaderTests
 {
+    private static string ToggleDocument() => $$$"""
+        {
+          "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],
+          "components":[{"id":"toggle","exportName":"Toggle","span":{{{SpanJson()}}},"diagnostics":[],
+            "parameters":[
+              {"name":"change","kind":"flag-event","isRequired":true,"defaultValue":{"kind":"absent"},"span":{{{SpanJson()}}}},
+              {"name":"value","kind":"flag","isRequired":true,"defaultValue":{"kind":"absent"},"span":{{{SpanJson()}}}}
+            ],
+            "states":[{"name":"active","initial":{"kind":"reference","name":"value"},"span":{{{SpanJson()}}}}],
+            "content":[{"kind":"conditional","id":"if","span":{{{SpanJson()}}},
+              "condition":{"kind":"reference","name":"active"},"whenFalse":[],
+              "whenTrue":[{"kind":"element","id":"button","tagName":"button","namespace":"html","attributes":[],
+                "events":[{"name":"click","handlerParameter":"change","toggle":"value","span":{{{SpanJson()}}}}],
+                "span":{{{SpanJson()}}},"children":[]}]
+            }]
+          }]
+        }
+        """;
+
+    [Fact]
+    public void ReadsFlagStateAndControlledAndLocalToggles()
+    {
+        var json = ToggleDocument();
+        var component = Assert.Single(Read(json).Module.Components);
+        Assert.Equal(["value", "change", "value"], new ComponentReferenceCollector().Collect(component));
+        var local = json.Replace("\"change\",\"toggle\":\"value\"", "\"\",\"toggle\":\"active\"");
+        Assert.Equal(["value"], new ComponentReferenceCollector().Collect(Read(local).Module.Components[0]));
+    }
+
+    [Theory]
+    [InlineData("\"toggle\":\"value\",", "")]
+    [InlineData("\"toggle\":\"value\"", "\"toggle\":\"active\"")]
+    [InlineData("\"flag-event\"", "\"event\"")]
+    [InlineData("\"active\"", "\"value\"")]
+    [InlineData("\"handlerParameter\":\"change\"", "\"handlerParameter\":\"\"")]
+    public void RejectsInvalidToggleBinding(string original, string replacement) =>
+        Assert.Throws<ComponentReadException>(() => Read(ToggleDocument().Replace(original, replacement)));
+
     private static string RowsDocument() => $$$"""
         {
           "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],

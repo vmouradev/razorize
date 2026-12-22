@@ -7,6 +7,29 @@ namespace Transpiler.Core.Tests;
 public sealed class ComponentModelTests
 {
     [Fact]
+    public void LocalToggleCapturesOnlyItsInitialParameterAndComparesStateAndTarget()
+    {
+        var span = Span("Toggle.tsx");
+        ComponentModule Build(Expression<bool> initial, string target)
+        {
+            var button = new ElementNode("button", "button", ElementNamespace.Html, [],
+                [new UiEvent("click", "", span, target)], [], span);
+            return new ComponentModule([new ComponentModel("local", "Local",
+                [new ComponentParameter("initial", ComponentParameterKind.Flag, true, AttributeValue.Absent.Instance, span)],
+                [button], [], span, [new FlagState("active", initial, span), new FlagState("other", new Literal<bool>(false), span)])], []);
+        }
+
+        var initial = new Reference<bool>("initial");
+        var module = Build(initial, "active");
+        Assert.Equal(["initial"], new ComponentReferenceCollector().Collect(module.Components[0]));
+        Assert.True(ComponentEquivalence.AreEquivalent(module, Build(initial, "active")));
+        Assert.False(ComponentEquivalence.AreEquivalent(module, Build(initial, "other")));
+        Assert.False(ComponentEquivalence.AreEquivalent(module, Build(new Literal<bool>(true), "active")));
+        Assert.Throws<UiModelException>(() => Build(initial, "initial"));
+        Assert.Throws<UiModelException>(() => Build(new Reference<bool>("other"), "active"));
+    }
+
+    [Fact]
     public void CompositionCollectsFreeReferencesAndDiagnosticsAndComparesBothBranches()
     {
         var span = Span("Rows.tsx");

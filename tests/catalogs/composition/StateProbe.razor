@@ -1,0 +1,44 @@
+@using Microsoft.AspNetCore.Components.Web
+@using Generated.Components
+
+<button id="stage" data-step="@step" data-calls="@calls" data-status="@status" @onclick="Advance">Next stage</button>
+<button id="release" @onclick="Release">Release</button>
+<div id="events">
+    <div id="first"><Local Initial="@(step > 0)" Disabled="@(step == 2)" /></div>
+    <Local Initial="@(step > 0)" Disabled="@(step == 2)" />
+    <div id="controlled">
+        @if (step != 4)
+        {
+            <Controlled Value="isActive" Disabled="@(step == 2)" OnValueChange="Change" />
+        }
+    </div>
+</div>
+
+@code {
+    private readonly TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int step;
+    private bool isActive;
+    private string calls = "";
+    private string status = "idle";
+
+    private void Advance()
+    {
+        if (++step == 1)
+            isActive = true;
+    }
+
+    private async Task Change(bool isNext)
+    {
+        calls += isNext ? "1" : "0";
+        if (step == 1)
+            isActive = isNext;
+        if (step == 3)
+        {
+            status = "pending";
+            await completion.Task;
+            status = "completed";
+        }
+    }
+
+    private void Release() => completion.SetResult();
+}
