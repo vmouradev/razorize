@@ -1,0 +1,280 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inventory } from "./inventory.js";
+import { gallery, notices, project, readme } from "./library-files.js";
+import { digest, planPromotion, promote } from "./promotion.js";
+import { allows, convertResources } from "./resources.js";
+
+const repository = fileURLToPath(new URL("../../", import.meta.url));
+const inspector = join(repository, "tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll");
+const packages = createRequire(import.meta.url);
+const lockFile = "source.lock.json";
+const licenseCodes = new Set(["missing-license", "license-review"]);
+const json = value => JSON.stringify(value, null, 2) + "\n";
+
+function fail(code, message) {
+  throw Object.assign(new Error(message), { code });
+}
+
+function environment() {
+  const keys = ["SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATH", "LANG", "HOME", "USERPROFILE", "APPDATA",
+    "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "DOTNET_ROOT"];
+  return { ...Object.fromEntries(keys.filter(key => process.env[key]).map(key => [key, process.env[key]])),
+    DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1", DOTNET_CLI_UI_LANGUAGE: "en" };
+}
+
+function dotnet(args, options = {}) {
+  const result = spawnSync("dotnet", args,
+    { encoding: "utf8", env: environment(), maxBuffer: 1 << 28, timeout: 300000, windowsHide: true, ...options });
+  if (result.error) fail("dotnet-unavailable", `Unable to run dotnet: ${result.error.code}.`);
+  return result;
+}
+
+function contains(parent, child) {
+  const path = relative(parent, child);
+  return !path || (!isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep));
+}
+
+function outputFolder(root, output) {
+  if (/^[\\/]{2}/.test(output)) fail("invalid-output", "The output folder must be local.");
+  let existing = resolve(output);
+  const missing = [];
+  while (!existsSync(existing)) {
+    if (dirname(existing) === existing) fail("invalid-output", "The output drive does not exist.");
+    missing.unshift(basename(existing));
+    existing = dirname(existing);
+  }
+  const target = join(realpathSync.native(existing), ...missing);
+  if (dirname(target) === target || contains(root, target) || contains(target, root)) {
+    fail("invalid-output", "The output folder must be separate from the source folder.");
+  }
+  return target;
+}
+
+export function rulesHash() {
+  const hash = createHash("sha256");
+  for (const folder of ["src", "tools"]) {
+    const files = readdirSync(join(repository, folder), { recursive: true }).map(path => path.replaceAll("\\", "/"))
+      .filter(path => /\.(?:cs|js)$/.test(path) && !/\.test\.js$|(?:^|\/)(?:bin|obj|node_modules)\//.test(path)).sort();
+    for (const path of files) {
+      hash.update(`${folder}/${path}\0${digest(readFileSync(join(repository, folder, path)))}\n`);
+    }
+  }
+  return hash.digest("hex");
+}
+
+function rewriteIds(value, prefix, ownPrefix) {
+  if (Array.isArray(value)) return value.map(item => rewriteIds(item, prefix, ownPrefix));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
+    typeof item !== "string" ? rewriteIds(item, prefix, ownPrefix)
+      : key === "id" ? ownPrefix + item : key === "targetComponentId" ? prefix + item : item]));
+}
+
+function childIds(value) {
+  if (!value || typeof value !== "object") return [];
+  const own = typeof value.targetComponentId === "string" ? [value.targetComponentId] : [];
+  return own.concat(Object.values(value).flatMap(childIds));
+}
+
+function mergeComponents(report, converted) {
+  const documents = new Map(converted.components.map(({ source, document }, index) => [source, { document, prefix: `m${index}-` }]));
+  const components = [];
+  const added = new Set();
+  const names = new Set(report.exports);
+
+  function add(source, component, exportName, isAlias) {
+    const { prefix } = documents.get(source);
+    const ownPrefix = isAlias ? `${prefix}${exportName}-` : prefix;
+    components.push({ ...rewriteIds(component, prefix, ownPrefix), exportName });
+    return ownPrefix + component.id;
+  }
+
+  const exported = report.exports.map(name => {
+    const origins = report.origins[name];
+    const [source, original] = origins[0] ?? [report.entry];
+    const component = origins.length === 1 &&
+      documents.get(source)?.document.components.find(item => item.exportName === original);
+    if (!component) return { name, source };
+    const key = documents.get(source).prefix + component.id;
+    const isAlias = added.has(key);
+    added.add(key);
+    return { name, source, component, id: add(source, component, name, isAlias) };
+  });
+
+  const pending = exported.filter(item => item.component);
+  for (const { source, component } of pending) {
+    const { document, prefix } = documents.get(source);
+    for (const id of childIds(component.content)) {
+      if (added.has(prefix + id)) continue;
+      added.add(prefix + id);
+      const child = document.components.find(item => item.id === id);
+      const stem = basename(source, extname(source)) + "_" + child.exportName.replace(/^__local_/, "");
+      let name = stem;
+      for (let suffix = 2; names.has(name); suffix++) name = stem + "_" + suffix;
+      names.add(name);
+      add(source, child, name, false);
+      pending.push({ source, component: child });
+    }
+  }
+  return { exported, components };
+}
+
+function blockBrokenResources(components, diagnostics) {
+  for (const component of components) {
+    for (const { code, source, line, column, message } of diagnostics) {
+      const { span } = component;
+      if (source !== span.source || !["external-url", "unresolved-resource"].includes(code)
+        || line < span.startLine || line > span.endLine) continue;
+      component.diagnostics.push({ code, message,
+        span: { source, startLine: line, startColumn: column, endLine: line, endColumn: column } });
+    }
+  }
+}
+
+function emit(components, scope, namespace) {
+  if (!existsSync(inspector)) {
+    fail("tool-unavailable", "Build the emitter first: dotnet build tools/Transpiler.Inspect -c Release");
+  }
+  const input = { componentSchemaVersion: 1, expressionSchemaVersion: 1, imports: [], components, diagnostics: [] };
+  const result = dotnet([inspector, "--razor", "--scope", scope, "--namespace", namespace], { input: JSON.stringify(input) });
+  if (!result.stdout) fail("emitter-failed", `The Razor emitter rejected the library: ${result.stderr.trim()}`);
+  return JSON.parse(result.stdout);
+}
+
+function build(files) {
+  const stage = realpathSync.native(mkdtempSync(join(tmpdir(), "transpiler-convert-")));
+  try {
+    for (const [path, bytes] of files) {
+      mkdirSync(dirname(join(stage, path)), { recursive: true });
+      writeFileSync(join(stage, path), bytes);
+    }
+    writeFileSync(join(stage, "NuGet.Config"),
+      "<configuration><packageSources><clear /></packageSources></configuration>");
+    const result = dotnet(["build", "samples/Gallery/Gallery.csproj", "-c", "Release", "-warnaserror", "-nodeReuse:false",
+      "-p:UseSharedCompilation=false", "-p:NuGetAudit=false", "-v", "quiet"], { cwd: stage });
+    if (result.status === 0) return [];
+    const lines = (result.stdout + result.stderr).replaceAll(stage + sep, "").replaceAll("\\", "/").split(/\r?\n/)
+      .map(line => line.replace(/ \[[^\]]*\]$/, "").trim()).filter(line => /\berror\b/i.test(line));
+    return [...new Set(lines.length ? lines : ["The build stopped without an error message."])].slice(0, 20)
+      .map(message => ({ code: "build-failed", message }));
+  } finally {
+    rmSync(stage, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+}
+
+export async function convertLibrary(folder, { output, name, compile = build }) {
+  if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) {
+    fail("invalid-name", "The name must use PascalCase parts separated by dots.");
+  }
+  const scope = name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-").replaceAll(".", "-").toLowerCase();
+  const namespace = name + ".Components";
+  const root = realpathSync.native(folder);
+  const target = outputFolder(root, output);
+  const report = inventory(folder);
+  const converted = await convertResources(folder, { scope });
+  const diagnostics = converted.diagnostics.filter(item =>
+    !(item.code === "missing-import" && /^react(?:-dom)?(?:\/|$)/.test(item.message)));
+  if (report.styles.length && !converted.style) {
+    return { exitCode: 1, isPromoted: false, diagnostics };
+  }
+
+  const { exported, components } = mergeComponents(report, converted);
+  blockBrokenResources(components, diagnostics);
+  const emitted = emit(components, scope, namespace);
+  const byId = new Map(emitted.components.map(item => [item.componentId, item]));
+  const readers = new Map(report.modules.map(item => [item.id, item.reader]));
+  const moduleDiagnostics = new Map(converted.components.map(item => [item.source, item.document.diagnostics]));
+  const describe = ({ code, message, span }) =>
+    ({ code, origin: span.source, line: span.startLine, column: span.startColumn, reason: message });
+  const results = exported.map(({ name: exportName, source, id }) => {
+    const item = byId.get(id);
+    let issues = item?.diagnostics.map(describe);
+    if (!item) {
+      issues = (moduleDiagnostics.get(source) ?? []).filter(({ message }) => message.includes(`'${exportName}'`)).map(describe);
+      const isAmbiguous = report.origins[exportName].length !== 1;
+      const isSupported = ["tsx", "jsx"].includes(readers.get(source));
+      if (!issues.length) issues.push({
+        code: isAmbiguous ? "unresolved-export" : isSupported ? "not-a-component" : "unsupported-reader",
+        origin: source, line: 1, column: 1,
+        reason: isAmbiguous ? "The export does not have a single local origin."
+          : isSupported ? "The export is not a component that can be converted." : "This file type has no component reader."
+      });
+    }
+    return {
+      export: exportName, component: item?.razorTypeName ?? null,
+      file: item?.filePath ? `src/${name}/Components/${item.filePath}` : null,
+      conversion: item?.status ?? "blocked", verification: "not-run",
+      parameters: item?.parameterMap ?? {},
+      diagnostics: [...new Map(issues.map(issue => [JSON.stringify(issue), issue])).values()]
+    };
+  });
+
+  const licenses = converted.sources.filter(item => !item.license || !allows(item.license)).map(item => ({
+    code: item.license ? "license-review" : "missing-license", source: item.path, line: 1, column: 1,
+    message: item.license ? `License '${item.license}' needs a manual review.` : "No license was found for this source."
+  }));
+  const allDiagnostics = [...diagnostics, ...licenses];
+  const complete = results.filter(item => item.conversion === "complete").length;
+  const conversion = {
+    schemaVersion: 1, library: { name, namespace, scope, source: report.name, version: report.version },
+    totals: { exports: results.length, complete, blocked: results.length - complete },
+    isDistributable: allDiagnostics.length === 0, exports: results, diagnostics: allDiagnostics
+  };
+  const isPartial = complete < results.length || diagnostics.some(item => !licenseCodes.has(item.code));
+  const summary = { totals: conversion.totals, isDistributable: conversion.isDistributable, exports: results };
+  if (!complete) return { exitCode: 2, isPromoted: false, ...summary, diagnostics: allDiagnostics };
+
+  const files = new Map();
+  const write = (path, content) => files.set(path, Buffer.isBuffer(content) ? content : Buffer.from(content.replaceAll("\r\n", "\n")));
+  const library = `src/${name}/`;
+  for (const { relativePath, content } of emitted.files) write(`${library}Components/${relativePath}`, content);
+  if (converted.style) write(`${library}wwwroot/${scope}.css`, converted.style.css);
+  for (const item of converted.resources) {
+    const bytes = readFileSync(join(root, item.sources[0].path));
+    if (createHash("sha256").update(bytes).digest("hex") !== item.sha256) {
+      fail("source-changed", "A source file changed during the conversion.");
+    }
+    write(`${library}wwwroot/${item.output}`, bytes);
+  }
+  const context = {
+    name, namespace, scope, hasStyle: Boolean(converted.style), conversion,
+    tokens: converted.style?.inventory.tokens ?? [], sources: converted.sources, resources: converted.resources,
+    notices: converted.notices,
+    components: exported.flatMap(({ id }) => {
+      const item = byId.get(id);
+      return item?.filePath ? [{ item, model: components.find(value => value.id === id) }] : [];
+    })
+  };
+  write(`${library}${name}.csproj`, project(context));
+  for (const [path, content] of gallery(context)) write(`samples/Gallery/${path}`, content);
+  write("README.md", readme(context));
+  write("THIRD-PARTY-NOTICES.txt", notices(context));
+  write("reports/conversion.json", json(conversion));
+  write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
+
+  const versions = Object.fromEntries(["postcss", "postcss-selector-parser", "tailwindcss", "typescript"]
+    .map(item => [item, packages(item + "/package.json").version]));
+  write(lockFile, json({
+    schemaVersion: 1,
+    source: { name: report.name, version: report.version, revision: report.revision,
+      modules: report.modules.map(({ id, revision }) => ({ path: id, sha256: revision })) },
+    tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...versions },
+    rules: rulesHash(),
+    files: [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1)
+  }));
+
+  const plan = planPromotion(target, files, lockFile);
+  if (plan.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: plan.conflicts };
+  const failures = compile(files);
+  if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
+  const again = planPromotion(target, files, lockFile);
+  if (again.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: again.conflicts };
+  promote(target, files, again.stale, lockFile);
+  return { exitCode: isPartial ? 2 : 0, isPromoted: true, ...summary, removed: again.stale, diagnostics: allDiagnostics };
+}

@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test reader.test.js bindings.test.js optimizer.test.js inventory.test.js local-files.test.js react-reader.test.js styles.test.js resources.test.js",
-    "test:integration": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test pipeline.test.js razor.test.js"
+    "test": "node --test reader.test.js bindings.test.js optimizer.test.js inventory.test.js local-files.test.js react-reader.test.js styles.test.js resources.test.js promotion.test.js",
+    "test:integration": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test pipeline.test.js razor.test.js library.test.js"
   },
   "dependencies": {
     "postcss": "8.5.35",

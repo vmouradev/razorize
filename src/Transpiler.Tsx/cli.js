@@ -3,6 +3,7 @@ import { analyzeBindings, readExpression } from "./reader.js";
 import { optimizeSource } from "./optimizer.js";
 import { inventory } from "./inventory.js";
 import { readReactComponents } from "./react-reader.js";
+import { convertLibrary } from "./library.js";
 import { convertResources } from "./resources.js";
 import { collectClasses, convertStyles } from "./styles.js";
 
@@ -48,6 +49,20 @@ async function run([mode, folder, ...args]) {
     } catch (error) {
       process.exitCode = 1;
       return { diagnostics: [{ code: error.code ?? "invalid-input" }] };
+    }
+  }
+  if (mode === "convert") {
+    const options = Object.fromEntries([args.slice(0, 2), args.slice(2, 4)]);
+    if (!folder || args.length !== 4 || !options["--out"] || !options["--name"]) {
+      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name>"), { code: "option", line: 1, column: 1 });
+    }
+    try {
+      const { exitCode, ...result } = await convertLibrary(folder, { output: options["--out"], name: options["--name"] });
+      process.exitCode = exitCode;
+      return result;
+    } catch (error) {
+      process.exitCode = 1;
+      return { isPromoted: false, diagnostics: [{ code: error.code ?? "invalid-input", message: error.message }] };
     }
   }
   if (mode === "resources") {
