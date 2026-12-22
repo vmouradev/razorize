@@ -34,11 +34,12 @@ public sealed class ComponentReaderTests
         Assert.Equal(["value", "change", "value"], new ComponentReferenceCollector().Collect(component));
         var local = json.Replace("\"change\",\"toggle\":\"value\"", "\"\",\"toggle\":\"active\"");
         Assert.Equal(["value"], new ComponentReferenceCollector().Collect(Read(local).Module.Components[0]));
+        var notifying = json.Replace("\"toggle\":\"value\"", "\"toggle\":\"active\"");
+        Assert.Equal(["value", "change"], new ComponentReferenceCollector().Collect(Read(notifying).Module.Components[0]));
     }
 
     [Theory]
     [InlineData("\"toggle\":\"value\",", "")]
-    [InlineData("\"toggle\":\"value\"", "\"toggle\":\"active\"")]
     [InlineData("\"flag-event\"", "\"event\"")]
     [InlineData("\"active\"", "\"value\"")]
     [InlineData("\"handlerParameter\":\"change\"", "\"handlerParameter\":\"\"")]

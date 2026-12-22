@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +11,6 @@ import { allows, convertResources } from "./resources.js";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const inspector = join(repository, "tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll");
-const packages = createRequire(import.meta.url);
 const lockFile = "source.lock.json";
 const licenseCodes = new Set(["missing-license", "license-review"]);
 const json = value => JSON.stringify(value, null, 2) + "\n";
@@ -142,12 +140,16 @@ function mergeComponents(report, converted) {
   return { exported, components };
 }
 
+function hasAttributeAt(value, source, line, column) {
+  if (!value || typeof value !== "object") return false;
+  return (value.attributes ?? []).some(({ span }) => span.source === source && span.startLine === line && span.startColumn === column) ||
+    Object.values(value).some(item => hasAttributeAt(item, source, line, column));
+}
+
 function blockBrokenResources(components, diagnostics) {
   for (const component of components) {
     for (const { code, source, line, column, message } of diagnostics) {
-      const { span } = component;
-      if (source !== span.source || !["external-url", "unresolved-resource"].includes(code)
-        || line < span.startLine || line > span.endLine) continue;
+      if (!["external-url", "unresolved-resource"].includes(code) || !hasAttributeAt(component.content, source, line, column)) continue;
       component.diagnostics.push({ code, message,
         span: { source, startLine: line, startColumn: column, endLine: line, endColumn: column } });
     }
@@ -185,6 +187,21 @@ function build(files) {
   }
 }
 
+function withMarkup(report, converted) {
+  const names = new Set(report.exports);
+  const origins = { ...report.origins };
+  for (const { source, document } of converted.components) {
+    if (!/\.html$/i.test(source)) continue;
+    for (const { exportName } of document.components) {
+      let name = exportName;
+      for (let suffix = 2; names.has(name); suffix++) name = exportName + suffix;
+      names.add(name);
+      origins[name] = [[source, exportName]];
+    }
+  }
+  return { ...report, exports: [...names].sort(), origins };
+}
+
 export async function convertLibrary(folder, { output, name, compile = build }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) {
     fail("invalid-name", "The name must use PascalCase parts separated by dots.");
@@ -193,8 +210,9 @@ export async function convertLibrary(folder, { output, name, compile = build }) 
   const namespace = name + ".Components";
   const root = realpathSync.native(folder);
   const target = outputFolder(root, output);
-  const report = inventory(folder);
+  const inspected = inventory(folder);
   const converted = await convertResources(folder, { scope, isLinked: true });
+  const report = withMarkup(inspected, converted);
   const diagnostics = converted.diagnostics.filter(item =>
     !(item.code === "missing-import" && /^react(?:-dom)?(?:\/|$)/.test(item.message)));
   if (report.styles.length && !converted.style) {
@@ -275,13 +293,12 @@ export async function convertLibrary(folder, { output, name, compile = build }) 
   write("reports/conversion.json", json(conversion));
   write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
 
-  const versions = Object.fromEntries(["postcss", "postcss-selector-parser", "tailwindcss", "typescript"]
-    .map(item => [item, packages(item + "/package.json").version]));
+  const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
   write(lockFile, json({
     schemaVersion: 1,
     source: { name: report.name, version: report.version, revision: report.revision,
       modules: report.modules.map(({ id, revision }) => ({ path: id, sha256: revision })) },
-    tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...versions },
+    tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies },
     rules: rulesHash(),
     files: [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1)
   }));

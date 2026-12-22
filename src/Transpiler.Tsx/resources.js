@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, relative } from "node:path";
+import ts from "typescript";
+import { readHtmlComponents } from "./html-reader.js";
 import { inventory } from "./inventory.js";
 import { localFiles } from "./local-files.js";
 import { readLinkedComponents } from "./react-reader.js";
@@ -156,7 +158,7 @@ export async function convertResources(folder, { scope, isLinked = false }) {
     }
   }
   for (const { id, reader } of report.modules) {
-    if (["tsx", "jsx", "css"].includes(reader)) {
+    if (["tsx", "jsx", "html", "css"].includes(reader)) {
       const { source, noticeDirectory } = provenance(root, id);
       sources.push(source);
       addNotices(source, noticeDirectory);
@@ -220,9 +222,7 @@ export async function convertResources(folder, { scope, isLinked = false }) {
     }
     return linked.get(id);
   }
-  for (const { id } of report.modules) {
-    const document = read(id)?.document;
-    if (!document) continue;
+  function checkComponents(id, document) {
     for (const component of document.components) {
       for (const name of scopeIdentifiers(component, scope).keys()) identifiers.add(name);
       visitElements(component.content, node => {
@@ -243,7 +243,56 @@ export async function convertResources(folder, { scope, isLinked = false }) {
         }
       });
     }
+  }
+
+  function readMarkup() {
+    const pages = report.modules.filter(item => item.reader === "html").map(item => item.id);
+    if (!pages.length) return [];
+    const text = id => files.read(join(root, id)).toString("utf8");
+    const modules = new Map(report.modules.map(item => [item.id, item]));
+    const isScript = id => ["js", "mjs", "ts"].includes(readers.get(id));
+    const connected = new Set(pages);
+    for (let size = 0; size !== connected.size;) {
+      size = connected.size;
+      for (const item of modules.values()) if (isScript(item.id) && item.dependencies.some(id => connected.has(id))) connected.add(item.id);
+      for (const id of pages) modules.get(id).dependencies.filter(isScript).forEach(item => connected.add(item));
+    }
+    const units = [...connected].filter(isScript).flatMap(id => {
+      const imports = new Map();
+      const analyzed = new Set();
+      const source = text(id);
+      for (const { fileName } of ts.preProcessFile(source, true, true).importedFiles) {
+        let target;
+        try {
+          target = files.id(files.locate(join(root, id), fileName).path);
+        } catch {
+          continue;
+        }
+        if (readers.get(target) === "html") imports.set(fileName, target);
+        if (connected.has(target)) analyzed.add(fileName);
+      }
+      const owners = pages.filter(page => modules.get(page).dependencies.includes(id));
+      return (owners.length ? owners : [null]).map(page => ({ id, text: source, page, imports, analyzed }));
+    });
+    return readHtmlComponents(pages.map(id => ({ id, text: text(id) })), units, {
+      resolveAsset(id, reference) {
+        const output = remote.test(reference) || /^[a-z][\w+.-]*:/i.test(reference) ? null : resolve(id, reference);
+        return output && base + output;
+      }
+    });
+  }
+
+  for (const { id } of report.modules) {
+    const document = read(id)?.document;
+    if (!document) continue;
+    checkComponents(id, document);
     components.push({ source: id, document });
+  }
+
+  for (const { source, document } of readMarkup()) {
+    for (const { code, message, span } of document.diagnostics) warn(code, source, message, span.startLine, span.startColumn);
+    checkComponents(source, document);
+    components.push({ source, document });
   }
 
   const classes = collectClasses(components.flatMap(item => item.document.components)).classes;
