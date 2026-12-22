@@ -4,6 +4,7 @@
 <button id="advance" data-step="@step" @onclick="Advance">Next</button>
 <button id="measure" @onclick="Measure">Measure</button>
 <output data-step="@measuredStep">@disposals</output>
+<Choice First="@(step == 0)" />
 <Panel Items="items" Mounted="@(step != 4)" Hidden="@(step == 2)" />
 
 @code {

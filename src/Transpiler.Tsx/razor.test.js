@@ -113,6 +113,25 @@ test("local references project content and preserve slot fallback and callbacks"
   ]);
 });
 
+test("forwarding missing values preserves child defaults and distinguishes false and empty", t => {
+  const result = emit(read(`
+    export function Target({children="none", title="default", active=true}:
+      {children?:React.ReactNode; title?:string; active?:boolean}) {
+      return <div hidden={active} title={title}>{children}</div>;
+    }
+    export function Relay({children, title, active}:
+      {children?:React.ReactNode; title?:string; active?:boolean}) {
+      return <Target title={title} active={active}>{children}</Target>;
+    }`));
+  assert.deepEqual(render(t, result, `
+    Console.WriteLine((await renderer.RenderComponentAsync<Relay>()).ToHtmlString());
+    var values = new Dictionary<string, object?> { ["Title"] = "", ["Active"] = false };
+    var view = await renderer.RenderComponentAsync<Relay>(ParameterView.FromDictionary(values));
+    Console.WriteLine(view.ToHtmlString());`), [
+    '<div hidden title="default">none</div>', '<div title="">none</div>'
+  ]);
+});
+
 test("unknown slots block dependent parents without suppressing independent exports", () => {
   const doc = read(frame + button);
   doc.components[0].content[0].children[0].name = "context";
@@ -142,6 +161,22 @@ test("keyed components support both mount branches and reject duplicate keys", t
     catch (InvalidOperationException e) { Console.WriteLine(e.Message); }`), [
     "<div><ul><li>b</li><li>a</li></ul></div>", "<div><span>off</span></div>", "duplicate-key"
   ]);
+});
+
+test("guarded fragments keep sibling key scopes separate and preserve text", t => {
+  const result = emit(read(`export function Nested({on, items}:{on:boolean; items:string[]}) {
+    return <>{on && <>{items.map(x => <b key={x}>{x}</b>)}{items.map(y => <i key={y}>{y}</i>)}</>}</>
+  }`));
+  assert.deepEqual(render(t, result, `
+    var values = new Dictionary<string, object?> { ["Items"] = new[] { "x&y" }, ["On"] = true };
+    var view = await renderer.RenderComponentAsync<Nested>(ParameterView.FromDictionary(values));
+    Console.WriteLine(view.ToHtmlString());`), ["<b>x&amp;y</b><i>x&amp;y</i>"]);
+});
+
+test("component cycles are diagnosed before emitting recursive markup", () => {
+  const result = emit(read("export function Recursive(){return <Recursive/>}"), 1);
+  assert.deepEqual(result.files, []);
+  assert.equal(result.diagnostics[0].code, "component-cycle");
 });
 
 test("case insensitive collisions are resolved consistently for parameters and file names", () => {

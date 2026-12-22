@@ -4,7 +4,7 @@ using Transpiler.Core.Components;
 namespace Transpiler.Razor;
 
 internal sealed record CompiledComponent(
-    RazorComponentReport Report, RazorFile? File, bool HasSlot);
+    ComponentModel Model, RazorComponentReport Report, RazorFile? File, bool HasSlot);
 
 public static class RazorEmitter
 {
@@ -47,7 +47,7 @@ public static class RazorEmitter
             active.Remove(id);
             var report = new RazorComponentReport(id, component.ExportName, name, file?.RelativePath,
                 file is null ? RazorConversionStatus.Blocked : RazorConversionStatus.Complete, parameters, issues);
-            var result = new CompiledComponent(report, file, writer.HasSlot);
+            var result = new CompiledComponent(component, report, file, writer.HasSlot);
             compiled.Add(id, result);
             return result;
         }

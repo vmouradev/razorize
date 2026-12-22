@@ -10,7 +10,8 @@ import { chromium } from "playwright";
 
 const catalog = import.meta.dirname;
 const root = resolve(catalog, "../..");
-const source = `export function EditItem({label}:{label:string}) { return <input data-id={label}/>; }
+const source = `export function EditItem({label, title="default"}:{label:string; title?:string}) { return <input data-id={label} title={title}/>; }
+export function Choice({first}:{first:boolean}) { return first ? <EditItem label="left" title="initial"/> : <EditItem label="right"/>; }
 export function Panel({items, mounted, hidden}:{items:string[];mounted:boolean;hidden:boolean}) { return <section hidden={hidden}>{mounted && <div>{items.map(item => <EditItem key={item} label={item}/>)}</div>}</section>; }`;
 
 async function buildHost(dir) {
@@ -72,6 +73,7 @@ async function renderReact(page) {
           <button id="advance" data-step={step} onClick={() => advance(step + 1)}>Next</button>
           <button id="measure" onClick={() => measure({ step, count: disposals })}>Measure</button>
           <output data-step={measurement.step}>{measurement.count}</output>
+          <Choice first={step === 0}/>
           <Panel items={step ? ["b", "a", "c"] : ["a", "b", "c"]}
                  mounted={step !== 4} hidden={step === 2}/>
         </>;
@@ -85,6 +87,7 @@ async function renderReact(page) {
 
 async function exercise(page) {
   page.setDefaultTimeout(5000);
+  await page.locator('input[data-id="left"]').fill("retained");
   for (const id of ["a", "b", "c"]) {
     await page.locator(`input[data-id="${id}"]`).fill("edited-" + id);
   }
@@ -98,7 +101,9 @@ async function exercise(page) {
     states.push(await page.evaluate(async () => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       return {
-        rows: Array.from(document.querySelectorAll("input"), input => [input.dataset.id, input.value]),
+        rows: Array.from(document.querySelectorAll("section input"), input => [input.dataset.id, input.value]),
+        choice: document.querySelector("input").value,
+        title: document.querySelector("input").title,
         focus: document.activeElement.dataset.id ?? null,
         hidden: document.querySelector("section").hidden,
         disposals: Number(document.querySelector("output").textContent)
@@ -127,6 +132,9 @@ test("keyed Blazor composition matches React across reorder, hide, show, unmount
       assert.deepEqual(expected.map(state => state.focus), ["b", "b", null, null, null, null]);
       assert.deepEqual(expected.map(state => state.hidden), [false, false, true, false, false, false]);
       assert.deepEqual(expected.map(state => state.disposals), [0, 0, 0, 0, 3, 3]);
+      assert.ok(expected.every(state => state.choice === "retained"));
+      assert.deepEqual(expected.map(state => state.title),
+        ["initial", "default", "default", "default", "default", "default"]);
       const page = await browser.newPage();
       await page.goto(url);
       assert.deepEqual(await exercise(page), expected);
