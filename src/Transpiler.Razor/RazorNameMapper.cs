@@ -26,7 +26,7 @@ internal static class RazorNameMapper
             "ShouldRender", "StateHasChanged", "InvokeAsync", "DispatchExceptionAsync",
             "RendererInfo", "AssignedRenderMode", "Assets", "Equals", "GetHashCode",
             "GetType", "ToString", "MemberwiseClone", "Finalize", "ReferenceEquals",
-            "Con", "Prn", "Aux", "Nul", "Microsoft", "System"
+            "Con", "Prn", "Aux", "Nul", "Microsoft", "System", "ChildContent"
         };
         if (owner is not null)
         {
