@@ -6,7 +6,7 @@ import { localFiles } from "./local-files.js";
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const sorted = values => [...new Set(values)].sort();
 
-function scriptEdges(path, text, edges, names, warn) {
+function scriptEdges(path, text, edges, names, warn, isEmbedded = false) {
   function addBinding(binding) {
     if (ts.isIdentifier(binding)) names.add(binding.text);
     else for (const element of binding.elements) {
@@ -66,6 +66,18 @@ function scriptEdges(path, text, edges, names, warn) {
     }
     names.add(item.name.text);
   }
+  if (isEmbedded || source.parseDiagnostics.length || !localExports.length) return;
+  const used = new Set();
+  function collectUses(node) {
+    if (ts.isIdentifier(node)) used.add(node.text);
+    ts.forEachChild(node, collectUses);
+  }
+  for (const node of source.statements) {
+    if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) collectUses(node);
+  }
+  for (const edge of edges) {
+    if (edge.aliases && !used.has(edge.local)) edge.isExportOnly = true;
+  }
 }
 
 function scan(id, bytes, warn) {
@@ -73,9 +85,14 @@ function scan(id, bytes, warn) {
   const edges = [];
   const names = new Set();
   let reader = "asset";
-  function asset(spec) {
-    if (!spec || /^(?:#|data:)/i.test(spec)) return;
-    edges.push({ spec: /^[./\\]|^\w+:/.test(spec) ? spec : "./" + spec });
+  function asset(reference) {
+    if (/^data:/i.test(reference)) return;
+    if (/^(?:[a-z][\w+.-]*:|[\\/]{2})/i.test(reference)) {
+      edges.push({ spec: reference });
+      return;
+    }
+    const [spec] = reference.split(/[?#]/, 1);
+    if (spec) edges.push({ spec: /^[./\\]/.test(spec) ? spec : "./" + spec });
   }
   function styles(text) {
     const css = text.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -93,7 +110,7 @@ function scan(id, bytes, warn) {
     const markup = bytes.toString().replace(/<!--[\s\S]*?-->/g, "")
       .replace(/<(script|style)\b([^>]*)>([\s\S]*?)<\/\1>/gi, (_, tag, attrs, body) => {
         if (tag.toLowerCase() === "style") styles(body);
-        else scriptEdges(id + ".tsx", body, edges, names, warn);
+        else scriptEdges(id + ".tsx", body, edges, names, warn, true);
         return "<" + tag + attrs + ">";
       });
     for (const match of markup.matchAll(/<(?:script|style|link|img|source)\b[^>]*?\s(?:src|href)=["']([^"']+)["']/gi)) {
@@ -107,7 +124,11 @@ export function inventory(folder, selection = []) {
   const files = localFiles(folder);
   const graph = new Map();
   const diagnostics = [];
+  const seenDiagnostics = new Set();
   function warn(code, source, detail) {
+    const key = JSON.stringify([code, source, detail]);
+    if (seenDiagnostics.has(key)) return;
+    seenDiagnostics.add(key);
     diagnostics.push({ code, source, detail });
   }
 
@@ -171,18 +192,16 @@ export function inventory(folder, selection = []) {
   }
 
   const versions = new Map();
-  const active = new Set();
   function visit(item, selected) {
-    if (active.has(item)) return;
     if (item.visited?.has(null) || item.visited?.has(selected)) return;
     item.visited ??= new Set();
     item.visited.add(selected);
     item.dependencies ??= new Set();
-    active.add(item);
     const checked = new Set();
     for (const edge of item.edges) {
       const target = edge.target;
       if (selected && edge.name && selected !== edge.name) continue;
+      if (selected && edge.isExportOnly && !edge.aliases.includes(selected)) continue;
       if (edge.star && selected && item.explicit.has(selected)) continue;
       if (edge.error) {
         warn(edge.error, item.id, edge.spec);
@@ -204,10 +223,20 @@ export function inventory(folder, selection = []) {
         versions.get(name).add(version);
       }
       item.dependencies.add(target.id);
-      if (active.has(target)) warn("cycle", item.id, target.id);
-      else visit(target, edge.star ? selected : edge.original ?? null);
+      visit(target, edge.star ? selected : edge.original ?? null);
     }
-    active.delete(item);
+  }
+
+  const active = new Set();
+  const finished = new Set();
+  function detectCycles(item) {
+    active.add(item.id);
+    for (const id of item.dependencies) {
+      if (active.has(id)) warn("cycle", item.id, id);
+      else if (!finished.has(id)) detectCycles(graph.get(id));
+    }
+    active.delete(item.id);
+    finished.add(item.id);
   }
 
   const discovery = new Set();
@@ -228,6 +257,7 @@ export function inventory(folder, selection = []) {
     }
     else visit(entry, name);
   }
+  if (entry.visited) detectCycles(entry);
   const packages = sorted(versions.keys()).map(name => {
     const list = sorted(versions.get(name));
     if (list.length > 1) warn("version-conflict", entry.id, name);
