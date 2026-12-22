@@ -51,11 +51,21 @@ public sealed record ComponentModule
 {
     public IReadOnlyList<ComponentModel> Components { get; }
     public IReadOnlyList<UiDiagnostic> Diagnostics { get; }
+    public IReadOnlyList<ImportedSymbol> Imports { get; }
 
     public ComponentModule(IEnumerable<ComponentModel> components, IEnumerable<UiDiagnostic> diagnostics)
+        : this(components, diagnostics, [])
+    {
+    }
+
+    public ComponentModule(
+        IEnumerable<ComponentModel> components,
+        IEnumerable<UiDiagnostic> diagnostics,
+        IEnumerable<ImportedSymbol> imports)
     {
         Components = ComponentModel.CopyNonNull(components, nameof(components));
         Diagnostics = ComponentModel.CopyNonNull(diagnostics, nameof(diagnostics));
+        Imports = ComponentModel.CopyNonNull(imports, nameof(imports));
 
         ComponentValidator.Validate(this);
     }
@@ -99,6 +109,15 @@ internal static class ComponentValidator
 
     public static void Validate(ComponentModule module)
     {
+        var seenImports = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < module.Imports.Count; i++)
+        {
+            if (!seenImports.Add(module.Imports[i].LocalName))
+            {
+                throw new UiModelException("duplicate-id", $"$.imports[{i}].localName");
+            }
+        }
+
         var componentsById = new Dictionary<string, ComponentModel>(StringComparer.Ordinal);
         var exportNames = new HashSet<string>(StringComparer.Ordinal);
 

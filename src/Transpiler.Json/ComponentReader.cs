@@ -21,7 +21,8 @@ public static class ComponentReader
                 "componentSchemaVersion",
                 "expressionSchemaVersion",
                 "components",
-                "diagnostics");
+                "diagnostics",
+                "imports");
 
             var componentVersion = ReadVersion(
                 Required(root, "componentSchemaVersion", "$"),
@@ -35,7 +36,10 @@ public static class ComponentReader
             var componentsElement = Required(root, "components", "$");
             var components = ReadComponents(componentsElement);
             var diagnostics = ReadDiagnostics(Required(root, "diagnostics", "$"), "$.diagnostics");
-            var module = new ComponentModule(components, diagnostics);
+            var imports = root.TryGetProperty("imports", out var importsElement)
+                ? ReadImports(importsElement, "$.imports")
+                : [];
+            var module = new ComponentModule(components, diagnostics, imports);
             return new ComponentDocument(componentVersion, expressionVersion, module);
         }
         catch (ExpressionReadException error)
@@ -386,6 +390,45 @@ public static class ComponentReader
 
         return events;
     }
+
+    private static List<ImportedSymbol> ReadImports(JsonElement element, string path)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            throw Structure(path);
+        }
+
+        var list = new List<ImportedSymbol>();
+        var index = 0;
+        foreach (var item in element.EnumerateArray())
+        {
+            var itemPath = $"{path}[{index++}]";
+            CheckFields(item, itemPath, "localName", "importedName", "specifier", "kind", "isTypeOnly", "span");
+            var localName = ReadIdentifierString(Required(item, "localName", itemPath), $"{itemPath}.localName");
+            var importedName = ReadNonBlankString(Required(item, "importedName", itemPath), $"{itemPath}.importedName");
+            var specifier = ReadNonBlankString(Required(item, "specifier", itemPath), $"{itemPath}.specifier");
+            var kind = ReadImportKind(Required(item, "kind", itemPath), $"{itemPath}.kind");
+            var isTypeOnlyElement = Required(item, "isTypeOnly", itemPath);
+            if (isTypeOnlyElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw Structure($"{itemPath}.isTypeOnly");
+            }
+
+            var span = ReadSpan(Required(item, "span", itemPath), $"{itemPath}.span");
+            list.Add(new ImportedSymbol(localName, importedName, specifier, kind, isTypeOnlyElement.GetBoolean(), span));
+        }
+
+        return list;
+    }
+
+    private static ImportBindingKind ReadImportKind(JsonElement element, string path) =>
+        element.ValueKind == JsonValueKind.String ? element.GetString() switch
+        {
+            "default" => ImportBindingKind.Default,
+            "named" => ImportBindingKind.Named,
+            "namespace" => ImportBindingKind.Namespace,
+            _ => throw Structure(path)
+        } : throw Structure(path);
 
     private static List<UiDiagnostic> ReadDiagnostics(JsonElement element, string path)
     {
