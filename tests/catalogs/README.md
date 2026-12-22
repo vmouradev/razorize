@@ -11,8 +11,10 @@ Na pasta `tests/catalogs`, com Node.js 26 e npm, execute os comandos abaixo. No 
 ```sh
 npm ci --ignore-scripts
 npx playwright install chromium --only-shell
+npx playwright install ffmpeg
 npm test
 npm run build
+npm run compare
 ```
 
 A instalação inicial obtém os pacotes e o Chromium. Com os artefatos já em cache, use `npm ci --offline --ignore-scripts --no-audit --no-fund` e reutilize a revisão instalada do navegador. As dependências dos catálogos ficam separadas das dependências do leitor TSX.
@@ -21,9 +23,32 @@ Os testes fazem duas preparações em diretórios temporários distintos, com a 
 
 O build grava `dist/{html,react,vue}/index.html`, os scripts, o CSS e `dist/sha256.json`. Abra cada página com `?theme=dark` para testar o tema escuro. O conteúdo de `dist` é local e inclui código das dependências durante a execução.
 
+## Comparação no Chromium
+
+`npm test` inclui um cenário de comparação e testes das métricas. `npm run compare` executa a matriz completa de 12 cenários. São três larguras (390, 768 e 1440 px), altura de 844 px, escala 1, temas claro e escuro e preferência de movimento normal e reduzido. O navegador usa a fonte Inter local, localidade pt-BR, UTC e relógio controlado.
+
+Cada cenário executa o HTML três vezes em contextos independentes. O comparador verifica os três pares. Qualquer divergência acima dos limites torna a referência inconclusiva e impede aprovação. Com a referência estável, React e Vue são comparados à primeira captura HTML. O roteiro registra o estado inicial, o foco por Tab, a abertura por Enter, o fechamento por Espaço e uma nova abertura por toque ou mouse.
+
+No cenário claro de 390 px com movimento normal, o comando também valida o próprio comparador. Uma cópia inalterada precisa passar. Trocar a cor deve afetar pixels, duplicar a inscrição do callback deve alterar a sequência de eventos e remover o indicador animado via CSS deve afetar a série de movimento. Uma amostra de cor alterada entre as três referências deve produzir `inconclusive`. As falhas deliberadas são esperadas. O comando retorna um código diferente de zero se a verificação global falhar.
+
+### Limites de comparação
+
+| Dimensão | Medida |
+| --- | --- |
+| Imagem | Tela completa e cartão com margem de até 48 px. A região falha acima de 0,5% dos pixels com diferença maior que 16 em qualquer canal RGB ou se as dimensões mudarem. |
+| Geometria | Desvio máximo de 1 px por borda dos elementos observados. |
+| Movimento | 97 amostras nos mesmos instantes de 0 a 1600 ms, cobrindo dois ciclos do indicador. Período igual, erro máximo de 0,001 nos coeficientes de rotação, percentil 95 até 2 px nas bordas e 0,03 na opacidade. |
+| Comportamento | Mesma ordem e argumentos dos eventos de painel, foco e árvore de acessibilidade observada em cada estado. |
+
+Os limites em [metrics.js](comparison/metrics.js) se aplicam a estes controles. As animações CSS são pausadas e posicionadas pela linha do tempo do navegador. As amostras medem a trajetória em tempos definidos. Elas não medem FPS ou fluidez em tempo real.
+
+### Evidências
+
+Abra `artifacts/<execução>/report.json` para ver ambiente, hashes, limites, calibração e resultado por cenário. Cada subpasta contém o vídeo WebM, as imagens PNG da tela e do cartão e o arquivo `trace.json` com os estados e a série temporal. As imagens `*-diff.png` destacam em vermelho os pixels que excederam a tolerância por canal. Evidências ficam fora do Git.
+
 ## Integridade e origem
 
-- [sources.lock.json](sources.lock.json) fixa os bytes dos arquivos de entrada e do preparo. O [lock do npm](package-lock.json) registra versões, integridade, origem e licenças declaradas pelos pacotes. A interface usa apenas fontes de sistema e CSS próprio, sem mídia externa.
+- [sources.lock.json](sources.lock.json) fixa os bytes dos arquivos de entrada e do preparo. O [lock do npm](package-lock.json) registra versões, integridade, origem e licenças declaradas pelos pacotes. Os catálogos usam CSS próprio e fontes de sistema. O comparador injeta a mesma fonte Inter nos três controles a partir do pacote local `@fontsource-variable/inter`.
 - Para revisar uma referência, altere deliberadamente a revisão e o inventário manual, confira os arquivos modificados e só então atualize os hashes com o comando abaixo. Revise o diff e repita a suíte.
 - O empacotador e o navegador recebem apenas variáveis selecionadas do ambiente. Os diretórios temporários e a filtragem de variáveis não isolam o sistema operacional. Execute somente referências e dependências confiáveis.
 
