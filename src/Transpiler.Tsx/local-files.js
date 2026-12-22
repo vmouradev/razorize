@@ -99,7 +99,7 @@ export function localFiles(folder) {
     if (!directory) return;
     const path = checkedResolve(directory, request);
     if (!path) return;
-    if (/(?:^|[\\/])\.{0,2}$/.test(request)) {
+    if (path === root || /(?:^|[\\/])\.{0,2}$/.test(request)) {
       return single(extensions.map(ext => join(path, "index" + ext)));
     }
     if (file(path)) return path;

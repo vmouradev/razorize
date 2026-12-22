@@ -101,7 +101,9 @@ test("explicit directory aliases do not fall back to sibling files", t => {
 test("reentering the root through another casing escapes it", t => {
   const root = fixture(t, ["Button.ts"]);
   const locate = resolver(root);
+  assert.equal(locate(`../${basename(root)}`), "index.js");
   assert.equal(locate(`../${basename(root)}/Button`), "Button.ts");
+  assert.throws(() => locate(`../${basename(root).toUpperCase()}`), { code: "outside-root" });
   assert.throws(() => locate(`../${basename(root).toUpperCase()}/Button`), { code: "outside-root" });
 });
 
