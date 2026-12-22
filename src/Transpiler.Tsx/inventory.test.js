@@ -25,6 +25,97 @@ function inspect(root, selection = [], status = 0) {
   return JSON.parse(result.stdout);
 }
 
+test("repeated visits keep each diagnostic once in first occurrence order", t => {
+  const root = fixture(t, {
+    "index.js": 'export {A} from "./m"; export {B} from "./m"; import "./absent";',
+    "m.js": 'import "./absent"; import "./another"; export const A=1, B=2;'
+  });
+  assert.deepEqual(inspect(root, [], 1).diagnostics, [
+    { code: "missing-import", source: "m.js", detail: "./absent" },
+    { code: "missing-import", source: "m.js", detail: "./another" },
+    { code: "missing-import", source: "index.js", detail: "./absent" }
+  ]);
+});
+
+test("asset suffixes are stripped in CSS and markup but retained in script imports", t => {
+  const root = fixture(t, {
+    "index.js": 'import "./base.css"; import "./page.html"; import "./view.vue"; import "./i.svg#x";',
+    "base.css": 'a { src: url("f.eot?#iefix"); background: url(i.svg#x) }',
+    "page.html": '<img src="i.svg#x"><link href="base.css?v=2">',
+    "view.vue": '<template><img src="i.svg?v=1#x"><link href="base.css#y"></template>',
+    "f.eot": "",
+    "i.svg": "<svg/>"
+  });
+  const report = inspect(root, [], 1);
+  assert.deepEqual(report.diagnostics, [
+    { code: "missing-import", source: "index.js", detail: "./i.svg#x" }
+  ]);
+  const dependencies = id => report.modules.find(m => m.id === id).dependencies;
+  assert.deepEqual(dependencies("base.css"), ["f.eot", "i.svg"]);
+  assert.deepEqual(dependencies("page.html"), ["base.css", "i.svg"]);
+  assert.deepEqual(dependencies("view.vue"), ["base.css", "i.svg"]);
+});
+
+test("selection drops only imports used exclusively by unselected local exports", t => {
+  const files = {
+    "index.js": 'import {A} from "./a"; import {B} from "./b"; export {A}; export {B};',
+    "a.js": "export const A = 1;",
+    "b.js": "export const B = 2;"
+  };
+  const root = fixture(t, files);
+  assert.deepEqual(inspect(root, ["A"]).modules.map(m => m.id), ["a.js", "index.js"]);
+  assert.deepEqual(inspect(root).modules.map(m => m.id), ["a.js", "b.js", "index.js"]);
+  const shared = fixture(t, {
+    ...files,
+    "index.js": files["index.js"] + ' const copy = B; import "./effects"; import * as ns from "./ns"; export {ns};',
+    "effects.js": "",
+    "ns.js": ""
+  });
+  assert.deepEqual(inspect(shared, ["A"]).modules.map(m => m.id),
+    ["a.js", "b.js", "effects.js", "index.js", "ns.js"]);
+});
+
+test("a cyclic import through the entry can request a different export", t => {
+  const root = fixture(t, {
+    "index.js": 'import {A} from "./a"; import {B} from "./b"; export {A, B};',
+    "a.js": 'import {B} from "./index"; export const A = () => B;',
+    "b.js": "export const B = 2;"
+  });
+  const report = inspect(root, ["A"], 1);
+  assert.deepEqual(report.modules.map(m => m.id), ["a.js", "b.js", "index.js"]);
+  assert.deepEqual(report.modules.at(-1).dependencies, ["a.js", "b.js"]);
+  assert.deepEqual(report.diagnostics, [{ code: "cycle", source: "a.js", detail: "index.js" }]);
+});
+
+test("cycle detection uses the combined dependencies of distinct exports", t => {
+  const root = fixture(t, {
+    "index.js": 'export {Q} from "./b"; export {A1} from "./a";',
+    "b.js": 'import {A2} from "./a"; export const Q = () => A2;',
+    "a.js": 'import {Q} from "./b"; export {Q as A1}; export const A2 = 1;'
+  });
+  assert.deepEqual(inspect(root, [], 1).diagnostics,
+    [{ code: "cycle", source: "a.js", detail: "b.js" }]);
+  assert.deepEqual(inspect(root, ["Q"]).diagnostics, []);
+});
+
+test("a side effect import back to a named module reports one cycle", t => {
+  const root = fixture(t, {
+    "index.js": 'export {X} from "./a";',
+    "a.js": 'import "./loop"; export const X = 1;',
+    "loop.js": 'import "./a";'
+  });
+  assert.deepEqual(inspect(root, ["X"], 1).diagnostics,
+    [{ code: "cycle", source: "loop.js", detail: "a.js" }]);
+});
+
+test("remote asset diagnostics retain distinct query strings", t => {
+  const root = fixture(t, {
+    "index.css": '@import "https://example.org/css?family=A"; @import "https://example.org/css?family=B";'
+  });
+  assert.deepEqual(inspect(root, [], 1).diagnostics.map(d => d.detail),
+    ["https://example.org/css?family=A", "https://example.org/css?family=B"]);
+});
+
 const library = {
   "package.json": '{"name":"kit","version":"1.2.0","exports":"./src/index.ts"}',
   "tsconfig.json": '{"compilerOptions":{"paths":{"@/*":["src/*"]}}}',
