@@ -49,11 +49,25 @@ No cenário claro de 390 px com movimento normal, o comando também valida o pr�
 | Movimento | 97 amostras nos mesmos instantes de 0 a 1600 ms, cobrindo dois ciclos do indicador. Período igual, erro máximo de 0,001 nos coeficientes de rotação, percentil 95 até 2 px nas bordas e 0,03 na opacidade. |
 | Comportamento | Mesma ordem e argumentos dos eventos de painel, foco e árvore de acessibilidade observada em cada estado. |
 
-Os limites em [metrics.js](comparison/metrics.js) se aplicam a estes controles. As animações CSS são pausadas e posicionadas pela linha do tempo do navegador. As amostras medem a trajetória em tempos definidos. Elas não medem FPS ou fluidez em tempo real.
+Os limites em [metrics.js](../../src/Transpiler.Tsx/metrics.js) se aplicam a estes controles. As animações CSS são pausadas e posicionadas pela linha do tempo do navegador. As amostras medem a trajetória em tempos definidos. Elas não medem FPS ou fluidez em tempo real.
 
 ### Evidências
 
 Abra `artifacts/<execução>/report.json` para ver ambiente, hashes, limites, calibração e resultado por cenário. Cada subpasta contém o vídeo WebM, as imagens PNG da tela e do cartão e o arquivo `trace.json` com os estados e a série temporal. As imagens `*-diff.png` destacam em vermelho os pixels que excederam a tolerância por canal. Evidências ficam fora do Git.
+
+## Provas de conversão
+
+`npm run prove` converte os três catálogos e executa o comando `verify` em 12 cenários por caso. São três larguras, dois temas e duas preferências de movimento. Use `node proofs/run.js --quick` para uma largura e movimento normal.
+
+| Prova | O que é exercitado |
+| --- | --- |
+| Catálogo | Todos os exports, parâmetros e eventos de cada biblioteca, em um consumidor Blazor gerado do zero |
+| Design | Temas, larguras, variantes, foco, hover e estado desabilitado, com verificação dos controles externos |
+| Interação | Abertura, interrupção, fechamento, teclado, toque ou mouse, alteração pelo pai e instâncias simultâneas |
+
+Os planos ficam em [plans.js](proofs/plans.js). A pasta `proofs` acrescenta o item `Option`, com variante, estado desabilitado e valor controlado pelo pai. Os templates HTML não têm parâmetros, por isso a versão HTML usa um template para cada variante. Os relatórios ficam em `artifacts/proofs`.
+
+`npm run test:verify` provoca falhas de cor, animação, evento duplicado, vazamento de CSS, referência instável e arquivo editado, e confere o código de saída de cada uma.
 
 ## Integridade e origem
 
