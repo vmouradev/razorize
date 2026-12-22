@@ -85,6 +85,7 @@ function scan(id, bytes, warn) {
   const edges = [];
   const names = new Set();
   let reader = "asset";
+  let hasStyles = false;
   function asset(reference) {
     if (/^data:/i.test(reference)) return;
     if (/^(?:[a-z][\w+.-]*:|[\\/]{2})/i.test(reference)) {
@@ -109,7 +110,10 @@ function scan(id, bytes, warn) {
     if (ext === ".vue") names.add("default");
     const markup = bytes.toString().replace(/<!--[\s\S]*?-->/g, "")
       .replace(/<(script|style)\b([^>]*)>([\s\S]*?)<\/\1>/gi, (_, tag, attrs, body) => {
-        if (tag.toLowerCase() === "style") styles(body);
+        if (tag.toLowerCase() === "style") {
+          styles(body);
+          hasStyles ||= ext === ".vue" && Boolean(body.trim());
+        }
         else scriptEdges(id + ".tsx", body, edges, names, warn, true);
         return "<" + tag + attrs + ">";
       });
@@ -117,7 +121,7 @@ function scan(id, bytes, warn) {
       asset(match[1]);
     }
   }
-  return { reader, evidence: ext || "binary", edges, names };
+  return { reader, evidence: ext || "binary", edges, names, hasStyles };
 }
 
 export function inventory(folder, selection = []) {
@@ -264,7 +268,7 @@ export function inventory(folder, selection = []) {
     if (ordered.has(item)) return;
     ordered.add(item);
     for (const { target } of item.edges) if (target?.visited) orderStyles(target);
-    if (item.reader === "css") styles.push(item.id);
+    if (item.reader === "css" || item.hasStyles) styles.push(item.id);
   }
   if (entry.visited) orderStyles(entry);
   const packages = sorted(versions.keys()).map(name => {
@@ -284,7 +288,7 @@ export function inventory(folder, selection = []) {
     [name, [...new Set(origins(entry, name))].map(item => JSON.parse(item))]));
   report.bindings = {};
   for (const { id, reader } of modules) {
-    if (reader !== "tsx" && reader !== "jsx") continue;
+    if (!["tsx", "jsx", "vue"].includes(reader)) continue;
     const links = graph.get(id).edges.filter(edge => edge.local && edge.target && !edge.error)
       .map(edge => [edge.local, [...new Set(origins(edge.target, edge.original))]])
       .filter(([, found]) => found.length === 1).map(([local, [found]]) => [local, JSON.parse(found)]);

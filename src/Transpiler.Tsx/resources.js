@@ -7,6 +7,7 @@ import { inventory } from "./inventory.js";
 import { localFiles } from "./local-files.js";
 import { readLinkedComponents } from "./react-reader.js";
 import { checkScope, collectClasses, convertStyles } from "./styles.js";
+import { readVueComponent, readVueStyles } from "./vue-reader.js";
 
 const media = new Set([".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".cur",
   ".woff2", ".woff", ".ttf", ".otf", ".eot"]);
@@ -158,7 +159,7 @@ export async function convertResources(folder, { scope, isLinked = false }) {
     }
   }
   for (const { id, reader } of report.modules) {
-    if (["tsx", "jsx", "html", "css"].includes(reader)) {
+    if (["tsx", "jsx", "html", "vue", "css"].includes(reader)) {
       const { source, noticeDirectory } = provenance(root, id);
       sources.push(source);
       addNotices(source, noticeDirectory);
@@ -205,9 +206,10 @@ export async function convertResources(folder, { scope, isLinked = false }) {
   function read(id) {
     if (linked.has(id)) return linked.get(id);
     linked.set(id, null);
-    if (!["tsx", "jsx"].includes(readers.get(id))) return null;
+    if (!["tsx", "jsx", "vue"].includes(readers.get(id))) return null;
+    const readComponents = readers.get(id) === "vue" ? readVueComponent : readLinkedComponents;
     try {
-      linked.set(id, readLinkedComponents(files.read(join(root, id)).toString("utf8"), id, {
+      linked.set(id, readComponents(files.read(join(root, id)).toString("utf8"), id, {
         resolveComponent(local) {
           const [source, name] = (isLinked && report.bindings[id]?.[local]) || [];
           return source && read(source)?.targets.get(name);
@@ -298,8 +300,18 @@ export async function convertResources(folder, { scope, isLinked = false }) {
   const classes = collectClasses(components.flatMap(item => item.document.components)).classes;
   let style = null;
   if (report.styles.length) {
-    const sheets = report.styles.map(id => ({ source: id, css: files.read(join(root, id)).toString("utf8") }));
-    try {
+    const sheets = report.styles.flatMap(id => {
+      const css = files.read(join(root, id)).toString("utf8");
+      if (readers.get(id) !== "vue") return [{ source: id, css }];
+      try {
+        const result = readVueStyles(css, id);
+        for (const { code, message, line, column } of result.diagnostics) warn(code, id, message, line, column);
+        return result.sheets;
+      } catch {
+        return [];
+      }
+    });
+    if (sheets.length) try {
       const result = await convertStyles(sheets,
         { scope, classes, resolveUrl: (reference, source) => resolve(source, reference) });
       for (const { code, source, line, column, message } of result.diagnostics) warn(code, source ?? sheets[0].source, message, line, column);
