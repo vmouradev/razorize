@@ -46,6 +46,34 @@ public sealed class ComponentReaderTests
     public void RejectsInvalidToggleBinding(string original, string replacement) =>
         Assert.Throws<ComponentReadException>(() => Read(ToggleDocument().Replace(original, replacement)));
 
+    [Theory]
+    [InlineData("event", true)]
+    [InlineData("flag-event", false)]
+    public void ComponentEventTogglesStateOnlyWithoutPayload(string kind, bool isAccepted)
+    {
+        var json = $$$"""
+            {
+              "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],
+              "components":[
+                {"id":"child","exportName":"Child","span":{{{SpanJson()}}},"diagnostics":[],"content":[],
+                  "parameters":[{"name":"onToggle","kind":"{{{kind}}}","isRequired":false,"defaultValue":{"kind":"absent"},"span":{{{SpanJson()}}}}]},
+                {"id":"parent","exportName":"Parent","span":{{{SpanJson()}}},"diagnostics":[],"parameters":[],
+                  "states":[{"name":"open","initial":{"kind":"literal","value":false},"span":{{{SpanJson()}}}}],
+                  "content":[{"kind":"component","id":"ref","targetComponentId":"child","attributes":[],"children":[],"span":{{{SpanJson()}}},
+                    "events":[{"name":"onToggle","handlerParameter":"","toggle":"open","span":{{{SpanJson()}}}}]}]}
+              ]
+            }
+            """;
+        if (isAccepted)
+        {
+            Assert.Equal(2, Read(json).Module.Components.Count);
+        }
+        else
+        {
+            Assert.Throws<ComponentReadException>(() => Read(json));
+        }
+    }
+
     private static string RowsDocument() => $$$"""
         {
           "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],
