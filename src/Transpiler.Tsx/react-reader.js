@@ -454,13 +454,43 @@ function classifyPropType(typeNode, typeDeclarations, visiting = new Set()) {
   return { kind: "unknown" };
 }
 
-function resolvePropTypeShape(typeNode, typeDeclarations, visiting = new Set()) {
+function extractLiteralUnionKeys(typeNode, typeDeclarations, visiting = new Set()) {
+  if (!typeNode) return { isExact: false, keys: new Set() };
+  while (ts.isParenthesizedTypeNode(typeNode)) {
+    typeNode = typeNode.type;
+  }
+  if (ts.isLiteralTypeNode(typeNode) && ts.isStringLiteral(typeNode.literal)) {
+    return { isExact: true, keys: new Set([typeNode.literal.text]) };
+  }
+  if (ts.isUnionTypeNode(typeNode)) {
+    const keys = new Set();
+    let isExact = true;
+    for (const part of typeNode.types) {
+      const sub = extractLiteralUnionKeys(part, typeDeclarations, visiting);
+      if (!sub.isExact) isExact = false;
+      for (const k of sub.keys) keys.add(k);
+    }
+    return { isExact, keys };
+  }
+  if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName)) {
+    const refName = typeNode.typeName.text;
+    if (typeDeclarations.has(refName) && !visiting.has(refName)) {
+      visiting.add(refName);
+      const resolved = extractLiteralUnionKeys(typeDeclarations.get(refName), typeDeclarations, visiting);
+      visiting.delete(refName);
+      return resolved;
+    }
+  }
+  return { isExact: false, keys: new Set() };
+}
+
+function resolvePropTypeShape(typeNode, typeDeclarations, reactNamespaces, visiting = new Set()) {
   if (!typeNode) {
     return { props: new Map(), isOpen: true };
   }
 
   if (ts.isParenthesizedTypeNode(typeNode)) {
-    return resolvePropTypeShape(typeNode.type, typeDeclarations, visiting);
+    return resolvePropTypeShape(typeNode.type, typeDeclarations, reactNamespaces, visiting);
   }
 
   if (ts.isTypeLiteralNode(typeNode)) {
@@ -505,7 +535,7 @@ function resolvePropTypeShape(typeNode, typeDeclarations, visiting = new Set()) 
             continue;
           }
           visiting.add(baseName);
-          const inherited = resolvePropTypeShape(typeDeclarations.get(baseName), typeDeclarations, visiting);
+          const inherited = resolvePropTypeShape(typeDeclarations.get(baseName), typeDeclarations, reactNamespaces, visiting);
           visiting.delete(baseName);
           for (const [key, val] of inherited.props) props.set(key, val);
           if (inherited.isOpen) isOpen = true;
@@ -543,18 +573,92 @@ function resolvePropTypeShape(typeNode, typeDeclarations, visiting = new Set()) 
     const props = new Map();
     let isOpen = false;
     for (const branch of typeNode.types) {
-      const part = resolvePropTypeShape(branch, typeDeclarations, visiting);
+      const part = resolvePropTypeShape(branch, typeDeclarations, reactNamespaces, visiting);
       for (const [key, val] of part.props) props.set(key, val);
       if (part.isOpen) isOpen = true;
     }
     return { props, isOpen };
   }
 
-  if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName)) {
-    const refName = typeNode.typeName.text;
-    if (typeDeclarations.has(refName) && !visiting.has(refName)) {
+  if (ts.isTypeReferenceNode(typeNode)) {
+    let refName = null;
+    let isQualifiedReact = false;
+    if (ts.isIdentifier(typeNode.typeName)) {
+      refName = typeNode.typeName.text;
+    } else if (
+      ts.isQualifiedName(typeNode.typeName) &&
+      ts.isIdentifier(typeNode.typeName.left) &&
+      reactNamespaces.has(typeNode.typeName.left.text)
+    ) {
+      refName = typeNode.typeName.right.text;
+      isQualifiedReact = true;
+    }
+
+    if (refName === "PropsWithChildren") {
+      const inner = typeNode.typeArguments?.length >= 1
+        ? resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting)
+        : { props: new Map(), isOpen: false };
+      const props = new Map(inner.props);
+      if (!props.has("children")) {
+        props.set("children", { name: "children", kind: "children", isOptional: true, node: typeNode });
+      }
+      return { props, isOpen: inner.isOpen };
+    }
+
+    if ((refName === "PropsWithRef" || (!isQualifiedReact && refName === "Readonly")) && typeNode.typeArguments?.length >= 1) {
+      return resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+    }
+
+    if (!isQualifiedReact && refName === "Partial" && typeNode.typeArguments?.length >= 1) {
+      const inner = resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+      const props = new Map();
+      for (const [key, val] of inner.props) {
+        props.set(key, { ...val, isOptional: true });
+      }
+      return { props, isOpen: inner.isOpen };
+    }
+
+    if (!isQualifiedReact && refName === "Required" && typeNode.typeArguments?.length >= 1) {
+      const inner = resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+      const props = new Map();
+      for (const [key, val] of inner.props) {
+        props.set(key, { ...val, isOptional: false });
+      }
+      return { props, isOpen: inner.isOpen };
+    }
+
+    if (!isQualifiedReact && refName === "Pick" && typeNode.typeArguments?.length >= 2) {
+      const inner = resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+      const keyInfo = extractLiteralUnionKeys(typeNode.typeArguments[1], typeDeclarations);
+      if (keyInfo.isExact) {
+        const props = new Map();
+        let isOpen = false;
+        for (const key of keyInfo.keys) {
+          if (inner.props.has(key)) {
+            props.set(key, inner.props.get(key));
+          } else if (inner.isOpen) {
+            isOpen = true;
+          }
+        }
+        return { props, isOpen };
+      }
+    }
+
+    if (!isQualifiedReact && refName === "Omit" && typeNode.typeArguments?.length >= 2) {
+      const inner = resolvePropTypeShape(typeNode.typeArguments[0], typeDeclarations, reactNamespaces, visiting);
+      const keyInfo = extractLiteralUnionKeys(typeNode.typeArguments[1], typeDeclarations);
+      if (keyInfo.isExact) {
+        const props = new Map(inner.props);
+        for (const key of keyInfo.keys) {
+          props.delete(key);
+        }
+        return { props, isOpen: inner.isOpen };
+      }
+    }
+
+    if (!isQualifiedReact && refName && !typeNode.typeArguments?.length && typeDeclarations.has(refName) && !visiting.has(refName)) {
       visiting.add(refName);
-      const resolved = resolvePropTypeShape(typeDeclarations.get(refName), typeDeclarations, visiting);
+      const resolved = resolvePropTypeShape(typeDeclarations.get(refName), typeDeclarations, reactNamespaces, visiting);
       visiting.delete(refName);
       return resolved;
     }
@@ -1061,12 +1165,33 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       return { isOk: false, code: "opaque-expression", message: "Unsupported expression preserved as opaque.", node };
     }
 
+    const seenOpaqueHandlerPositions = new Set();
+    function scanOpaqueSubtreeHandlers(rootNode) {
+      if (!rootNode) return;
+      const visit = node => {
+        if (ts.isJsxAttribute(node)) {
+          const name = ts.isIdentifier(node.name) ? node.name.text : node.name.getText(file);
+          if (isEventAttrName(name) && !seenOpaqueHandlerPositions.has(node.getStart(file))) {
+            seenOpaqueHandlerPositions.add(node.getStart(file));
+            diagnostics.push({
+              code: "opaque-handler",
+              message: `Handler '${name}' inside opaque JSX subtree preserved as diagnostic.`,
+              span: spanOf(file, sourceName, node),
+            });
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(rootNode);
+    }
+
     function lowerDefaultValue(initNode, paramKind, paramName) {
       const node = unwrap(initNode);
       if (node.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isIdentifier(node) && node.text === "undefined")) {
         return { kind: "absent" };
       }
       if (paramKind === "event") {
+        scanOpaqueSubtreeHandlers(node);
         diagnostics.push({
           code: "opaque-handler",
           message: `Default event handler for '${paramName}' preserved as diagnostic.`,
@@ -1082,6 +1207,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         if (lowered.isOk && lowered.type === "string") {
           return { kind: "text-expression", expression: lowered.expression };
         }
+        scanOpaqueSubtreeHandlers(node);
         return {
           kind: "opaque",
           diagnostic: {
@@ -1099,6 +1225,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         if (lowered.isOk && lowered.type === "boolean") {
           return { kind: "flag-expression", expression: lowered.expression };
         }
+        scanOpaqueSubtreeHandlers(node);
         return {
           kind: "opaque",
           diagnostic: {
@@ -1108,6 +1235,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           },
         };
       }
+      scanOpaqueSubtreeHandlers(node);
       return { kind: "absent" };
     }
 
@@ -1117,7 +1245,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       const fallbackInfo = candidate.fallbackPropTypeInfo ?? { hasType: false, typeNode: null };
       const effectivePropType = param.type ?? fallbackInfo.typeNode;
       if (effectivePropType) {
-        shape = resolvePropTypeShape(effectivePropType, typeDeclarations);
+        shape = resolvePropTypeShape(effectivePropType, typeDeclarations, reactNamespaces);
       } else if (fallbackInfo.hasType) {
         shape = { props: new Map(), isOpen: false };
       } else {
@@ -1266,6 +1394,13 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           if (!paramMeta.has(externalName)) {
             const init = destructuredDefaults.get(externalName);
             const inferredKind = inferKindFromInitializer(init, externalName);
+            if (shape.isOpen) {
+              diagnostics.push({
+                code: "inferred-prop-type",
+                message: `Prop '${externalName}' comes from an open or unresolved type; kind '${inferredKind}' was inferred.`,
+                span: spanOf(file, sourceName, param),
+              });
+            }
             paramMeta.set(externalName, {
               name: externalName,
               kind: inferredKind,
@@ -1287,9 +1422,16 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           }
         }
 
+        if (childrenDefaultNode) {
+          scanOpaqueSubtreeHandlers(childrenDefaultNode);
+        }
+
         for (const [externalName, initNode] of destructuredDefaults) {
           const meta = paramMeta.get(externalName);
-          if (!meta) continue;
+          if (!meta) {
+            scanOpaqueSubtreeHandlers(initNode);
+            continue;
+          }
           meta.defaultValue = lowerDefaultValue(initNode, meta.kind, externalName);
         }
       }
@@ -1319,6 +1461,9 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       restInfo,
       lowerExpression: lowerExpressionCore,
       lowerDefaultValue,
+      scanOpaqueSubtreeHandlers,
+      bodyResult: null,
+      isChildrenRef: null,
     };
 
     componentContexts.push(ctx);
@@ -1327,7 +1472,50 @@ export function readReactComponents(source, sourceName = "input.tsx") {
     }
   });
 
-  const components = [];
+  const MUTATING_OBJECT_METHODS = new Set([
+    "assign",
+    "defineProperty",
+    "defineProperties",
+    "setPrototypeOf",
+  ]);
+  const MUTATING_REFLECT_METHODS = new Set(["set", "deleteProperty", "defineProperty", "setPrototypeOf"]);
+
+  function collectAssignedRootIdentifiers(targetNode, mutatedIds) {
+    const node = unwrap(targetNode);
+    if (ts.isIdentifier(node)) {
+      mutatedIds.add(node.text);
+      return;
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      collectAssignedRootIdentifiers(node.expression, mutatedIds);
+      return;
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const prop of node.properties) {
+        if (ts.isShorthandPropertyAssignment(prop)) {
+          mutatedIds.add(prop.name.text);
+        } else if (ts.isPropertyAssignment(prop)) {
+          collectAssignedRootIdentifiers(prop.initializer, mutatedIds);
+        } else if (ts.isSpreadAssignment(prop)) {
+          collectAssignedRootIdentifiers(prop.expression, mutatedIds);
+        }
+      }
+      return;
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      for (const elem of node.elements) {
+        if (ts.isSpreadElement(elem)) {
+          collectAssignedRootIdentifiers(elem.expression, mutatedIds);
+        } else if (!ts.isOmittedExpression(elem)) {
+          collectAssignedRootIdentifiers(elem, mutatedIds);
+        }
+      }
+      return;
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      collectAssignedRootIdentifiers(node.left, mutatedIds);
+    }
+  }
 
   for (const ctx of componentContexts) {
     const {
@@ -1346,10 +1534,8 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       restInfo,
       lowerExpression,
       lowerDefaultValue,
+      scanOpaqueSubtreeHandlers,
     } = ctx;
-
-    let childrenLocalName = ctx.childrenLocalName;
-    let childrenDefaultNode = ctx.childrenDefaultNode;
 
     const seenHookPositions = new Set();
     function scanAllHooks(rootNode) {
@@ -1373,25 +1559,6 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       visit(rootNode);
     }
 
-    const seenOpaqueHandlerPositions = new Set();
-    function scanOpaqueSubtreeHandlers(rootNode) {
-      const visit = node => {
-        if (ts.isJsxAttribute(node)) {
-          const name = ts.isIdentifier(node.name) ? node.name.text : node.name.getText(file);
-          if (isEventAttrName(name) && !seenOpaqueHandlerPositions.has(node.getStart(file))) {
-            seenOpaqueHandlerPositions.add(node.getStart(file));
-            diagnostics.push({
-              code: "opaque-handler",
-              message: `Handler '${name}' inside opaque JSX subtree preserved as diagnostic.`,
-              span: spanOf(file, sourceName, node),
-            });
-          }
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(rootNode);
-    }
-
     function scanMutations(rootNode) {
       const mutatedIds = new Set();
       const visit = node => {
@@ -1399,23 +1566,23 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           return;
         }
         if (ts.isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {
-          let target = unwrap(node.left);
-          while (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
-            target = unwrap(target.expression);
-          }
-          if (ts.isIdentifier(target)) {
-            mutatedIds.add(target.text);
-          }
+          collectAssignedRootIdentifiers(node.left, mutatedIds);
         } else if (
           (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
           (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
         ) {
-          let target = unwrap(node.operand);
-          while (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
-            target = unwrap(target.expression);
-          }
-          if (ts.isIdentifier(target)) {
-            mutatedIds.add(target.text);
+          collectAssignedRootIdentifiers(node.operand, mutatedIds);
+        } else if (ts.isDeleteExpression(node)) {
+          collectAssignedRootIdentifiers(node.expression, mutatedIds);
+        } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+          const callee = unwrap(node.expression);
+          if (
+            ts.isPropertyAccessExpression(callee) &&
+            ts.isIdentifier(callee.expression) &&
+            ((callee.expression.text === "Object" && MUTATING_OBJECT_METHODS.has(callee.name.text)) ||
+              (callee.expression.text === "Reflect" && MUTATING_REFLECT_METHODS.has(callee.name.text)))
+          ) {
+            collectAssignedRootIdentifiers(node.arguments[0], mutatedIds);
           }
         }
         ts.forEachChild(node, visit);
@@ -1449,7 +1616,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
 
     function isChildrenRef(exprNode) {
       const node = unwrap(exprNode);
-      if (childrenLocalName && !opaqueLocals.has(childrenLocalName) && ts.isIdentifier(node) && node.text === childrenLocalName) {
+      if (ctx.childrenLocalName && !opaqueLocals.has(ctx.childrenLocalName) && ts.isIdentifier(node) && node.text === ctx.childrenLocalName) {
         return true;
       }
       if (
@@ -1465,6 +1632,9 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       }
       return false;
     }
+
+    ctx.resolveEventHandlerParam = resolveEventHandlerParam;
+    ctx.isChildrenRef = isChildrenRef;
 
     function hasOtherPropsReference(bodyNode, targetName, ignoredInitNode) {
       let found = false;
@@ -1531,10 +1701,10 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         });
       }
 
-      if (childrenLocalName && mutatedIds.has(childrenLocalName)) {
-        opaqueLocals.set(childrenLocalName, {
+      if (ctx.childrenLocalName && mutatedIds.has(ctx.childrenLocalName)) {
+        opaqueLocals.set(ctx.childrenLocalName, {
           code: "mutated-binding",
-          message: `Mutated children binding '${childrenLocalName}' cannot be statically propagated.`,
+          message: `Mutated children binding '${ctx.childrenLocalName}' cannot be statically propagated.`,
         });
       }
 
@@ -1610,8 +1780,11 @@ export function readReactComponents(source, sourceName = "input.tsx") {
                     });
                     continue;
                   }
-                  childrenLocalName = locName;
-                  if (elem.initializer) childrenDefaultNode = elem.initializer;
+                  ctx.childrenLocalName = locName;
+                  if (elem.initializer) {
+                    ctx.childrenDefaultNode = elem.initializer;
+                    scanOpaqueSubtreeHandlers(elem.initializer);
+                  }
                   continue;
                 }
                 if (!isValidIdentifier(extName)) {
@@ -1622,6 +1795,9 @@ export function readReactComponents(source, sourceName = "input.tsx") {
                       span: spanOf(file, sourceName, elem),
                     });
                   }
+                  if (elem.initializer) {
+                    scanOpaqueSubtreeHandlers(elem.initializer);
+                  }
                   opaqueLocals.set(locName, {
                     code: "unsupported-prop-name",
                     message: `Prop name '${extName}' is not a valid component parameter identifier.`,
@@ -1630,6 +1806,11 @@ export function readReactComponents(source, sourceName = "input.tsx") {
                 }
                 if (!paramMeta.has(extName) && shape.isOpen && !shape.props.has(extName)) {
                   const inferredKind = inferKindFromInitializer(elem.initializer, extName);
+                  diagnostics.push({
+                    code: "inferred-prop-type",
+                    message: `Prop '${extName}' comes from an open or unresolved type; kind '${inferredKind}' was inferred.`,
+                    span: spanOf(file, sourceName, elem),
+                  });
                   const newMeta = {
                     name: extName,
                     kind: inferredKind,
@@ -1656,6 +1837,9 @@ export function readReactComponents(source, sourceName = "input.tsx") {
                     meta.isRequired = false;
                   }
                 } else if (opaqueLocals.has(`props.${extName}`)) {
+                  if (elem.initializer) {
+                    scanOpaqueSubtreeHandlers(elem.initializer);
+                  }
                   opaqueLocals.set(locName, opaqueLocals.get(`props.${extName}`));
                 }
               }
@@ -1696,6 +1880,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
 
             if (isConst && ts.isIdentifier(decl.name)) {
               if (mutatedIds.has(decl.name.text)) {
+                scanOpaqueSubtreeHandlers(init);
                 opaqueLocals.set(decl.name.text, {
                   code: "mutated-binding",
                   message: `Mutated local '${decl.name.text}' cannot be statically propagated.`,
@@ -1708,6 +1893,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
                 continue;
               }
               if (ts.isObjectLiteralExpression(init)) {
+                scanOpaqueSubtreeHandlers(init);
                 localSpreadObjects.set(decl.name.text, init);
                 continue;
               }
@@ -1748,6 +1934,95 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         : [];
       return { returnExpr: mainReturn, hasConditionalReturns, extraReturnNodes };
     }
+
+    ctx.bodyResult = collectBodyContext(candidate.body);
+  }
+
+  function resolveTargetSlotNamespace(targetCtx, visiting = new Set()) {
+    if (!targetCtx?.bodyResult?.returnExpr) return null;
+    if (visiting.has(targetCtx.candidate.id)) return null;
+    visiting.add(targetCtx.candidate.id);
+    const found = new Set();
+
+    const walk = (rawNode, currentNs) => {
+      if (!rawNode) return;
+      const node = unwrap(rawNode);
+
+      if (ts.isJsxFragment(node)) {
+        for (const child of node.children) walk(child, currentNs);
+        return;
+      }
+
+      if (ts.isJsxExpression(node) && node.expression) {
+        const expr = unwrap(node.expression);
+        if (targetCtx.isChildrenRef(expr)) {
+          found.add(currentNs ?? "neutral");
+          return;
+        }
+        if (ts.isConditionalExpression(expr)) {
+          walk(expr.whenTrue, currentNs);
+          walk(expr.whenFalse, currentNs);
+          return;
+        }
+        if (ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || expr.operatorToken.kind === ts.SyntaxKind.BarBarToken || expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
+          walk(expr.left, currentNs);
+          walk(expr.right, currentNs);
+        }
+        return;
+      }
+
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const opening = ts.isJsxElement(node) ? node.openingElement : node;
+        const children = ts.isJsxElement(node) ? node.children : [];
+        const tagText = opening.tagName.getText(file);
+        const isFragmentTag =
+          fragmentAliases.has(tagText) ||
+          (tagText === "Fragment" && !importsByLocal.has("Fragment") && !localComponentMap.has("Fragment")) ||
+          Array.from(reactNamespaces).some(ns => tagText === `${ns}.Fragment`);
+        if (isFragmentTag) {
+          for (const child of children) walk(child, currentNs);
+          return;
+        }
+        if (/^[a-z]/.test(tagText)) {
+          const elNs = tagText === "svg" || SVG_ONLY_TAGS.has(tagText) ? "svg" : (currentNs ?? "html");
+          const childNs = tagText === "foreignObject" ? "html" : elNs;
+          for (const child of children) walk(child, childNs);
+          return;
+        }
+        if (localComponentMap.has(tagText)) {
+          const innerNs = resolveTargetSlotNamespace(localComponentMap.get(tagText), visiting) ?? currentNs;
+          for (const child of children) walk(child, innerNs);
+        }
+      }
+    };
+
+    walk(targetCtx.bodyResult.returnExpr, null);
+    visiting.delete(targetCtx.candidate.id);
+    if (found.size === 1) {
+      const only = found.values().next().value;
+      return only === "neutral" ? null : only;
+    }
+    return null;
+  }
+
+  const components = [];
+
+  for (const ctx of componentContexts) {
+    const {
+      candidate,
+      diagnostics,
+      parameters,
+      localSpreadObjects,
+      opaqueLocals,
+      localRenderFunctions,
+      restInfo,
+      lowerExpression,
+      scanOpaqueSubtreeHandlers,
+      resolveEventHandlerParam,
+      isChildrenRef,
+    } = ctx;
+
+    const childrenDefaultNode = ctx.childrenDefaultNode;
 
     let nodeCounter = 0;
     const nextId = prefix => `${candidate.id}-${prefix}-${++nodeCounter}`;
@@ -2453,6 +2728,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       if (localComponentMap.has(tagText)) {
         const targetCtx = localComponentMap.get(tagText);
         const { attributes, events } = lowerJsxAttributes(opening.attributes, "html", targetCtx);
+        const childNamespace = resolveTargetSlotNamespace(targetCtx) ?? parentNamespace;
         return [
           {
             kind: "component",
@@ -2460,7 +2736,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             targetComponentId: targetCtx.candidate.id,
             attributes,
             events,
-            children: lowerJsxChildren(children, parentNamespace),
+            children: lowerJsxChildren(children, childNamespace),
             span: nodeSpan,
           },
         ];
@@ -2485,7 +2761,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       ];
     }
 
-    const { returnExpr, hasConditionalReturns, extraReturnNodes } = collectBodyContext(candidate.body);
+    const { returnExpr, hasConditionalReturns, extraReturnNodes } = ctx.bodyResult;
     const content = returnExpr ? lowerJsxNode(returnExpr, "html") : [];
     if (hasConditionalReturns) {
       for (const extraNode of extraReturnNodes) {

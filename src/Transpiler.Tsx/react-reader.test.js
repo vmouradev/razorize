@@ -500,3 +500,114 @@ export { Fancy as Button };
   assert.ok(byExport.has("Button"));
   assert.equal(byExport.get("Button").content[0].targetComponentId, byExport.get("__local_Button").id);
 });
+
+test("is declaration-order independent, resolves utility prop types, diagnoses inferred props, preserves default/object handlers, tracks delete/Object.assign mutations, and respects foreignObject slot namespace", () => {
+  const source = `
+import * as R from "react";
+
+export function CallerFirst({ onSave }: { onSave: () => void }) {
+  return <OpenBodyTarget disabled onClick={onSave} />;
+}
+
+function OpenBodyTarget(props: R.ButtonHTMLAttributes<HTMLButtonElement>) {
+  const { disabled, onClick } = props;
+  return <button disabled={disabled} onClick={onClick} />;
+}
+
+type BaseShape = { label: string; loading: boolean; count: number; extra?: string };
+
+export const WithChildrenUtility: R.FC<R.PropsWithChildren<Omit<BaseShape, "extra">>> = ({
+  label,
+  loading,
+  count,
+  children,
+}) => <b data-loading={loading} title={count}>{label}{children}</b>;
+
+export function HandlersInObjectAndDefault({
+  icon = <button onClick={onSave}>Icone</button>,
+  onSave,
+}: {
+  icon?: R.ReactNode;
+  onSave: () => void;
+}) {
+  const cfg = { badge: <button onClick={onSave}>Badge</button> };
+  return <div>{icon}{cfg.badge}</div>;
+}
+
+export function DeleteAndAssignMutations(props: { label: string }) {
+  Object.assign(props, { label: "mutated" });
+  return <span>{props.label}</span>;
+}
+
+export function DeleteRestMutation({ label, ...rest }: { label: string; onClick: () => void }) {
+  delete rest.onClick;
+  return <button {...rest}>{label}</button>;
+}
+
+export function DestructuringAssignmentMutation({ label }: { label: string }) {
+  ({ label } = { label: "other" });
+  return <span>{label}</span>;
+}
+
+function ForeignWrap({ children }: { children?: R.ReactNode }) {
+  return <foreignObject>{children}</foreignObject>;
+}
+
+export function SvgWithForeignObject() {
+  return (
+    <svg>
+      <ForeignWrap>
+        <label htmlFor="field-id">Nome</label>
+      </ForeignWrap>
+    </svg>
+  );
+}
+`;
+
+  const doc = readReactComponents(source, "src/Round4Fixes.tsx");
+  const byExport = new Map(doc.components.map(c => [c.exportName, c]));
+
+  const caller = byExport.get("CallerFirst");
+  const refNode = caller.content[0];
+  assert.equal(refNode.kind, "component");
+  assert.equal(refNode.attributes[0].name, "disabled");
+  assert.equal(refNode.attributes[0].kind, "flag");
+  assert.deepEqual(refNode.attributes[0].value, { kind: "literal-flag", value: true });
+  assert.equal(refNode.events[0].name, "onClick");
+  assert.equal(refNode.events[0].handlerParameter, "onSave");
+
+  const openTarget = byExport.get("OpenBodyTarget");
+  assert.ok(openTarget.diagnostics.some(d => d.code === "inferred-prop-type"));
+
+  const withUtil = byExport.get("WithChildrenUtility");
+  const utilParams = new Map(withUtil.parameters.map(p => [p.name, p]));
+  assert.equal(utilParams.get("label").isRequired, true);
+  assert.equal(utilParams.get("loading").kind, "flag");
+  assert.equal(utilParams.has("count"), false);
+  assert.equal(utilParams.has("extra"), false);
+  assert.ok(withUtil.diagnostics.some(d => d.code === "unsupported-prop-type"));
+  assert.equal(withUtil.diagnostics.some(d => d.code === "inferred-prop-type"), false);
+  assert.equal(withUtil.content[0].children[1].kind, "slot");
+
+  const handlersComp = byExport.get("HandlersInObjectAndDefault");
+  assert.equal(handlersComp.diagnostics.filter(d => d.code === "opaque-handler").length, 2);
+
+  const assignMut = byExport.get("DeleteAndAssignMutations");
+  assert.ok(assignMut.diagnostics.some(d => d.code === "mutated-binding"));
+  assert.equal(assignMut.content[0].children[0].kind, "opaque");
+  assert.equal(assignMut.content[0].children[0].diagnostic.code, "mutated-binding");
+
+  const deleteMut = byExport.get("DeleteRestMutation");
+  assert.equal(deleteMut.content[0].events.length, 0);
+  assert.equal(deleteMut.content[0].attributes[0].value.kind, "opaque");
+  assert.equal(deleteMut.content[0].attributes[0].value.diagnostic.code, "mutated-binding");
+
+  const destructMut = byExport.get("DestructuringAssignmentMutation");
+  assert.equal(destructMut.content[0].children[0].kind, "opaque");
+  assert.equal(destructMut.content[0].children[0].diagnostic.code, "mutated-binding");
+
+  const foreignSvg = byExport.get("SvgWithForeignObject");
+  const labelNode = foreignSvg.content[0].children[0].children[0];
+  assert.equal(labelNode.namespace, "html");
+  assert.equal(labelNode.attributes[0].name, "for");
+});

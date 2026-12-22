@@ -238,3 +238,36 @@ export { Fancy as Button };
   assert.equal(summary.components[1].exportName, "Button");
   assert.deepEqual(summary.components[1].references, ["label"]);
 });
+
+test("sends forward-referenced body-destructured components, PropsWithChildren, and foreignObject SVG slots to C#", () => {
+  const source = `
+import * as R from "react";
+
+export function Caller({ onSave }: { onSave: () => void }) {
+  return <Target disabled onClick={onSave} />;
+}
+
+function Target(props: R.ButtonHTMLAttributes<HTMLButtonElement>) {
+  const { disabled, onClick } = props;
+  return <button disabled={disabled} onClick={onClick} />;
+}
+
+function ForeignBox({ children }: R.PropsWithChildren<{}>) {
+  return <foreignObject>{children}</foreignObject>;
+}
+
+export function Panel() {
+  return <svg><ForeignBox><label htmlFor="id">Texto</label></ForeignBox></svg>;
+}
+`;
+
+  const reader = run(process.execPath, cli, source, "--component", "--source", "src/OrderAndForeign.tsx");
+  assert.equal(reader.status, 0, reader.stderr);
+
+  const analysis = run("dotnet", inspector, reader.stdout, "--component");
+  assert.equal(analysis.status, 0, analysis.stderr);
+
+  const summary = JSON.parse(analysis.stdout);
+  assert.equal(summary.components.length, 4);
+  assert.deepEqual(summary.components[0].references, ["onSave"]);
+});
