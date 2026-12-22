@@ -8,6 +8,7 @@ import test from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { auditAccessibility, compareAccessibility, readSemantics } from "./comparison/accessibility.js";
+import { buildCatalogs } from "./prepare.js";
 import { expandTailwind } from "../../src/Transpiler.Tsx/styles.js";
 
 const catalog = import.meta.dirname;
@@ -552,6 +553,70 @@ test("the generated gallery runs without the source and loads every library reso
       ["icon.svg", "inter-latin-wght-normal.woff2", "minha-ui.css"]);
     assert.deepEqual(responses.filter(([path, status]) => status >= 400 && path !== "/favicon.ico"), []);
     assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await host.stop();
+  }
+});
+
+test("the converted HTML catalog keeps names, themes, styles and one event per activation", async t => {
+  const [source, output] = await Promise.all(["html-source-", "html-output-"].map(name => mkdtemp(join(tmpdir(), name))));
+  t.after(() => Promise.all([source, output].map(path => rm(path, { recursive: true, force: true, maxRetries: 5 }))));
+  const { files } = await buildCatalogs();
+  await Promise.all([
+    cp(join(catalog, "html/catalog.html"), join(source, "catalog.html")),
+    cp(join(catalog, "theme.css"), join(source, "theme.css")),
+    writeFile(join(source, "package.json"), '{"name":"catalog","main":"index.js","license":"MIT"}'),
+    writeFile(join(source, "index.js"), 'import "./theme.css";\n' + await readFile(join(catalog, "html/index.js"), "utf8"))
+  ]);
+  const result = transpile(["convert", source, "--out", output, "--name", "Lib"], "");
+  assert.deepEqual(result.totals, { exports: 4, complete: 4, blocked: 0 });
+  assert.deepEqual(result.diagnostics, []);
+  const gallery = join(output, "samples/Gallery");
+  await writeFile(join(gallery, "Showcase.razor"), `<main style="width: min(26rem, 90vw)"><Lib.Components.Card OnPanelToggle="Record" /></main>
+<output id="log">@string.Join(",", values)</output>
+@code {
+    private readonly List<bool> values = [];
+    private void Record(bool value) => values.Add(value);
+}`);
+  execFileSync("dotnet", ["build", "-c", "Release", "--nologo", "-v", "quiet"], { cwd: gallery, timeout: 90000, stdio: "inherit" });
+  const host = startHost(gallery, "Lib.Gallery");
+  const browser = await chromium.launch();
+  try {
+    const [reference, blazor] = await Promise.all([browser.newPage(), browser.newPage()]);
+    for (const page of [reference, blazor]) page.setDefaultTimeout(10000);
+    await reference.route("**/*", route => {
+      const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
+      const body = files.html[name];
+      const contentType = { html: "text/html", css: "text/css", js: "text/javascript" }[name.split(".").at(-1)];
+      return body ? route.fulfill({ contentType, body: Buffer.from(body) }) : route.abort();
+    });
+    await reference.goto("http://catalog.test/");
+    await reference.evaluate(() => {
+      window.values = [];
+      document.addEventListener("panel-toggle", event => window.values.push(event.detail));
+    });
+    await blazor.goto(await host.url, { waitUntil: "networkidle" });
+    await blazor.evaluate(() => { document.documentElement.lang = "pt-BR"; });
+    const press = async (page, key, expected) => {
+      await page.locator("main button").focus();
+      await page.keyboard.press(key);
+      await page.locator(`main button[aria-expanded="${expected}"]`).waitFor();
+    };
+    for (const [key, expected] of [[null, "false"], ["Enter", "true"], ["Space", "false"], ["Enter", "true"]]) {
+      if (key) await Promise.all([press(reference, key, expected), press(blazor, key, expected)]);
+      assert.equal(await blazor.locator("article").ariaSnapshot(), await reference.locator("article").ariaSnapshot());
+      for (const theme of ["light", "dark"]) {
+        const [original, converted] = await Promise.all([reference, blazor].map(async page => {
+          await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+          return page.evaluate(computedStyles, "main *");
+        }));
+        assert.ok(original.length > 10);
+        assert.deepEqual(converted, original, [key, theme].join(" "));
+      }
+    }
+    assert.deepEqual(await reference.evaluate(() => window.values), [true, false, true]);
+    assert.equal(await blazor.locator("#log").textContent(), "True,False,True");
   } finally {
     await browser.close();
     await host.stop();
