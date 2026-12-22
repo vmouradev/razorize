@@ -2611,7 +2611,16 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         );
       }
 
+      for (const attribute of attributes) {
+        if (attribute.name === "key") {
+          attribute.value = { kind: "opaque", diagnostic: unsupportedKey(attribute.span) };
+        }
+      }
       return { attributes, events };
+    }
+
+    function unsupportedKey(span) {
+      return { code: "react-key", message: "Only explicit item keys on supported lists can be translated.", span };
     }
 
     function lowerChildrenFallback(defaultNode, currentNamespace) {
@@ -2879,6 +2888,9 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         Array.from(reactNamespaces).some(ns => tagText === `${ns}.Fragment`);
       if (isFragmentTag) {
         if (consumedKey) return [];
+        if (opening.attributes.properties.some(p => ts.isJsxSpreadAttribute(p) || p.name.getText(file) === "key")) {
+          return [{ kind: "opaque", id: nextId("opaque"), diagnostic: unsupportedKey(nodeSpan), span: nodeSpan }];
+        }
         return lowerJsxChildren(children, parentNamespace);
       }
 

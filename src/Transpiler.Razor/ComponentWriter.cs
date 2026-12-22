@@ -150,7 +150,7 @@ internal sealed class ComponentWriter(
 
     public string Visit(ElementNode node) => RenderElement(node, string.Empty);
 
-    private string RenderElement(ElementNode node, string key)
+    private string RenderElement(ElementNode node, string key, string? children = null)
     {
         var tag = node.TagName;
         if (!IsName(tag) || !char.IsAsciiLetterLower(tag[0]) || UnsafeElements.Contains(tag))
@@ -190,11 +190,7 @@ internal sealed class ComponentWriter(
             return node.Children.Count == 0 ? result.Append(" />").ToString() : Block("void-content", node.Span);
         }
 
-        result.Append('>');
-        foreach (var child in node.Children)
-        {
-            result.Append(child.Accept(this));
-        }
+        result.Append('>').Append(children ?? Render(node.Children));
         return result.Append("</").Append(tag).Append('>').ToString();
     }
 
@@ -218,10 +214,9 @@ internal sealed class ComponentWriter(
         {
             if (attribute.Value is not AttributeValue.Absent)
             {
-                var value = attribute.Value is AttributeValue.FlagExpression { Expression: Reference<bool> flag }
-                    && optionalFlags.Contains(flag.Name)
+                var value = attribute.Value is AttributeValue.FlagExpression flag
                     && target.Model.Parameters.Any(p => p.Name == attribute.Name && !p.IsRequired)
-                    ? parameters[flag.Name]
+                    ? ForwardFlag(flag.Expression)
                     : Value(attribute.Value);
                 result.Append(' ').Append(target.Report.ParameterMap[attribute.Name])
                     .Append("=\"@(").Append(value).Append(")\"");
@@ -251,6 +246,14 @@ internal sealed class ComponentWriter(
         }
         return result.Append('>').Append(Render(node.Children)).Append("</").Append(name).Append('>').ToString();
     }
+
+    private string ForwardFlag(Expression<bool> expression) => expression switch
+    {
+        Reference<bool> flag => references[flag.Name],
+        ConditionalExpression<bool> test =>
+            $"({test.Condition.Accept(this)} ? {ForwardFlag(test.WhenTrue)} : {ForwardFlag(test.WhenFalse)})",
+        _ => expression.Accept(this)
+    };
 
     private static void ResetOmittedParameters(
         StringBuilder result, CompiledComponent target, ComponentReferenceNode node, ComponentReferenceNode alternate)
@@ -292,20 +295,39 @@ internal sealed class ComponentWriter(
 
     public string Visit(ConditionalNode node)
     {
-        if (node.WhenTrue is [ComponentReferenceNode first] && node.WhenFalse is [ComponentReferenceNode second]
-            && first.TargetComponentId == second.TargetComponentId)
+        var (yes, no) = RenderBranches(node.WhenTrue, node.WhenFalse);
+        var branch = $"@if ({node.Condition.Accept(this)}) {{ {yes} }}";
+        return node.WhenFalse.Count == 0 ? branch : branch + $" else {{ {no} }}";
+    }
+
+    private (string Yes, string No) RenderBranches(IReadOnlyList<UiNode> yes, IReadOnlyList<UiNode> no)
+    {
+        var whenTrue = new StringBuilder();
+        var whenFalse = new StringBuilder();
+        for (var i = 0; i < Math.Max(yes.Count, no.Count); i++)
         {
-            var key = NextBranchKey();
-            return $"@if ({node.Condition.Accept(this)}) {{ {RenderComponent(first, key, second)} }} else {{ {RenderComponent(second, key, first)} }}";
+            var left = i < yes.Count ? yes[i] : null;
+            var right = i < no.Count ? no[i] : null;
+            switch (left, right)
+            {
+                case (ComponentReferenceNode a, ComponentReferenceNode b) when a.TargetComponentId == b.TargetComponentId:
+                    var componentKey = NextBranchKey();
+                    whenTrue.Append(RenderComponent(a, componentKey, b));
+                    whenFalse.Append(RenderComponent(b, componentKey, a));
+                    break;
+                case (ElementNode a, ElementNode b) when a.TagName == b.TagName && a.Namespace == b.Namespace:
+                    var elementKey = NextBranchKey();
+                    var children = RenderBranches(a.Children, b.Children);
+                    whenTrue.Append(RenderElement(a, elementKey, children.Yes));
+                    whenFalse.Append(RenderElement(b, elementKey, children.No));
+                    break;
+                default:
+                    whenTrue.Append(left?.Accept(this));
+                    whenFalse.Append(right?.Accept(this));
+                    break;
+            }
         }
-        if (node.WhenTrue is [ElementNode left] && node.WhenFalse is [ElementNode right]
-            && left.TagName == right.TagName && left.Namespace == right.Namespace)
-        {
-            var key = NextBranchKey();
-            return $"@if ({node.Condition.Accept(this)}) {{ {RenderElement(left, key)} }} else {{ {RenderElement(right, key)} }}";
-        }
-        var branch = $"@if ({node.Condition.Accept(this)}) {{ {Render(node.WhenTrue)} }}";
-        return node.WhenFalse.Count == 0 ? branch : branch + $" else {{ {Render(node.WhenFalse)} }}";
+        return (whenTrue.ToString(), whenFalse.ToString());
     }
 
     private string NextBranchKey() =>

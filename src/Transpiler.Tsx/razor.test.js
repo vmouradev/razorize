@@ -122,14 +122,27 @@ test("forwarding missing values preserves child defaults and distinguishes false
     export function Relay({children, title, active}:
       {children?:React.ReactNode; title?:string; active?:boolean}) {
       return <Target title={title} active={active}>{children}</Target>;
+    }
+    export function Forward({on, active}:{on:boolean; active?:boolean}) {
+      return <Target active={on ? active : false}/>;
     }`));
   assert.deepEqual(render(t, result, `
     Console.WriteLine((await renderer.RenderComponentAsync<Relay>()).ToHtmlString());
     var values = new Dictionary<string, object?> { ["Title"] = "", ["Active"] = false };
     var view = await renderer.RenderComponentAsync<Relay>(ParameterView.FromDictionary(values));
-    Console.WriteLine(view.ToHtmlString());`), [
-    '<div hidden title="default">none</div>', '<div title="">none</div>'
+    Console.WriteLine(view.ToHtmlString());
+    var args = new Dictionary<string, object?> { ["On"] = true };
+    Console.WriteLine((await renderer.RenderComponentAsync<Forward>(ParameterView.FromDictionary(args))).ToHtmlString());`), [
+    '<div hidden title="default">none</div>', '<div title="">none</div>', '<div hidden title="default">none</div>'
   ]);
+});
+
+test("explicit keys outside lists are never silently discarded or rendered as HTML", () => {
+  const result = emit(read(`
+    export function Field(){ return <input key="a"/> }
+    export function Group(){ return <React.Fragment key="b"><span/></React.Fragment> }`), 1);
+  assert.deepEqual(result.files, []);
+  assert.deepEqual(result.diagnostics.map(d => d.code), ["react-key", "react-key"]);
 });
 
 test("unknown slots block dependent parents without suppressing independent exports", () => {

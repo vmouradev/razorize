@@ -11,7 +11,10 @@ import { chromium } from "playwright";
 const catalog = import.meta.dirname;
 const root = resolve(catalog, "../..");
 const source = `export function EditItem({label, title="default"}:{label:string; title?:string}) { return <input data-id={label} title={title}/>; }
-export function Choice({first}:{first:boolean}) { return first ? <EditItem label="left" title="initial"/> : <EditItem label="right"/>; }
+export function Choice({first}:{first:boolean}) {
+  return first ? <><EditItem label="left" title="initial"/><span>left</span></>
+    : <><EditItem label="right"/><span>right</span></>;
+}
 export function Panel({items, mounted, hidden}:{items:string[];mounted:boolean;hidden:boolean}) { return <section hidden={hidden}>{mounted && <div>{items.map(item => <EditItem key={item} label={item}/>)}</div>}</section>; }`;
 
 async function buildHost(dir) {
