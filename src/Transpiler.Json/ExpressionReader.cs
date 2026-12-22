@@ -53,7 +53,7 @@ public static class ExpressionReader
             _ => throw Structure(path)
         } : throw Structure(path);
 
-    private static Expression<T> ReadNode<T>(JsonElement node, Dictionary<string, Type> parameters, string path)
+    internal static Expression<T> ReadNode<T>(JsonElement node, Dictionary<string, Type> parameters, string path)
     {
         var kind = Required(node, "kind", path);
         switch (kind.ValueKind == JsonValueKind.String ? kind.GetString() : null)
