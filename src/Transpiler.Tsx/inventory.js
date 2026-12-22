@@ -1,0 +1,188 @@
+import { createHash } from "node:crypto";
+import { extname } from "node:path";
+import ts from "typescript";
+import { localFiles } from "./local-files.js";
+
+const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+const sorted = values => [...new Set(values)].sort();
+
+function scriptEdges(path, text, edges, names, warn) {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
+  if (source.parseDiagnostics.length) warn("invalid-syntax", path);
+  for (const node of source.statements) {
+    if (ts.isImportDeclaration(node)) {
+      if (!node.importClause?.isTypeOnly) edges.push({ spec: node.moduleSpecifier.text });
+    } else if (ts.isExportDeclaration(node)) {
+      if (node.isTypeOnly) continue;
+      const spec = node.moduleSpecifier?.text;
+      if (!node.exportClause) edges.push({ spec, star: true });
+      else if (ts.isNamespaceExport(node.exportClause)) {
+        edges.push({ spec, name: node.exportClause.name.text });
+      } else {
+        for (const item of node.exportClause.elements) {
+          if (item.isTypeOnly) continue;
+          if (spec) edges.push({ spec, name: item.name.text, original: (item.propertyName ?? item.name).text });
+          else names.add(item.name.text);
+        }
+      }
+    } else if (ts.isExportAssignment(node)) names.add("default");
+    else if (node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) {
+      if (node.modifiers.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) names.add("default");
+      else if (ts.isVariableStatement(node)) {
+        for (const decl of node.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name)) names.add(decl.name.text);
+        }
+      } else if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) || ts.isEnumDeclaration(node)) {
+        names.add(node.name.text);
+      }
+    }
+  }
+}
+
+function scan(id, bytes, warn) {
+  const ext = extname(id).toLowerCase();
+  const edges = [];
+  const names = new Set();
+  let reader = "asset";
+  function asset(spec) {
+    if (!spec || /^(?:#|data:)/i.test(spec)) return;
+    edges.push({ spec: /^[./\\]|^\w+:/.test(spec) ? spec : "./" + spec });
+  }
+  function styles(text) {
+    const css = text.replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const match of css.matchAll(/(?:@import\s+|url\(\s*)["']?([^"')\s;]+)/gi)) asset(match[1]);
+  }
+  if ([".tsx", ".jsx", ".ts", ".js", ".mjs", ".cjs"].includes(ext)) {
+    reader = ext.slice(1);
+    scriptEdges(id, bytes.toString(), edges, names, warn);
+  } else if (ext === ".css") {
+    reader = "css";
+    styles(bytes.toString());
+  } else if (ext === ".html" || ext === ".vue") {
+    reader = ext.slice(1);
+    if (ext === ".vue") names.add("default");
+    const markup = bytes.toString().replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<(script|style)\b([^>]*)>([\s\S]*?)<\/\1>/gi, (_, tag, attrs, body) => {
+        if (tag.toLowerCase() === "style") styles(body);
+        else scriptEdges(id + ".tsx", body, edges, names, warn);
+        return "<" + tag + attrs + ">";
+      });
+    for (const match of markup.matchAll(/<(?:script|style|link|img|source)\b[^>]*?\s(?:src|href)=["']([^"']+)["']/gi)) {
+      asset(match[1]);
+    }
+  }
+  return { reader, evidence: ext || "binary", edges, names };
+}
+
+export function inventory(folder, selection = []) {
+  const files = localFiles(folder);
+  const graph = new Map();
+  const diagnostics = [];
+  function warn(code, source, detail) {
+    diagnostics.push({ code, source, detail });
+  }
+
+  function load(path) {
+    const id = files.id(path);
+    if (graph.has(id)) return graph.get(id);
+    const bytes = files.read(path);
+    const info = scan(id, bytes, (code, detail) => warn(code, id, detail));
+    const item = { id, bytes: bytes.length, revision: hash(bytes), ...info };
+    graph.set(id, item);
+    for (const edge of item.edges) {
+      let result;
+      try {
+        result = files.locate(path, edge.spec);
+      } catch (error) {
+        warn(error.code ?? "invalid-import", id, edge.spec);
+        continue;
+      }
+      if (!result.path) warn("missing-import", id, edge.spec);
+      else {
+        edge.target = load(result.path);
+        if (result.version) edge.package = result;
+      }
+    }
+    return item;
+  }
+
+  if (!files.entry) throw Object.assign(new Error("Missing entry"), { code: "missing-entry" });
+  const entry = load(files.entry);
+
+  // Propagate star exports to a fixed point, including cyclic barrels.
+  for (const item of graph.values()) {
+    for (const edge of item.edges) if (edge.name) item.names.add(edge.name);
+    item.explicit = new Set(item.names);
+  }
+  let changed;
+  do {
+    changed = false;
+    for (const item of graph.values()) {
+      for (const edge of item.edges) {
+        if (!edge.star || !edge.target) continue;
+        for (const name of edge.target.names) {
+          if (name === "default" || item.names.has(name)) continue;
+          item.names.add(name);
+          changed = true;
+        }
+      }
+    }
+  } while (changed);
+
+  const versions = new Map();
+  const active = new Set();
+  function visit(item, selected) {
+    if (active.has(item)) return;
+    if (item.visited?.has(null) || item.visited?.has(selected)) return;
+    item.visited ??= new Set();
+    item.visited.add(selected);
+    item.dependencies ??= new Set();
+    active.add(item);
+    const providers = new Map();
+    for (const edge of item.edges) {
+      const target = edge.target;
+      if (!target) continue;
+      if (selected && edge.name && selected !== edge.name) continue;
+      if (edge.star) {
+        if (selected && (item.explicit.has(selected) || !target.names.has(selected))) continue;
+        for (const name of target.names) {
+          if (name === "default" || item.explicit.has(name) || (selected && selected !== name)) continue;
+          if (providers.has(name) && providers.get(name) !== target) warn("ambiguous-export", item.id, name);
+          providers.set(name, target);
+        }
+      }
+      if (edge.original && !target.names.has(edge.original)) warn("missing-export", item.id, edge.original);
+      if (edge.package) {
+        const { name, version } = edge.package;
+        if (!versions.has(name)) versions.set(name, new Set());
+        versions.get(name).add(version);
+      }
+      item.dependencies.add(target.id);
+      if (active.has(target)) warn("cycle", item.id, target.id);
+      else visit(target, edge.star ? selected : edge.original ?? null);
+    }
+    active.delete(item);
+  }
+
+  if (!selection.length) visit(entry, null);
+  for (const name of sorted(selection)) {
+    if (!entry.names.has(name)) warn("unknown-export", entry.id, name);
+    else visit(entry, name);
+  }
+  const packages = sorted(versions.keys()).map(name => {
+    const list = sorted(versions.get(name));
+    if (list.length > 1) warn("version-conflict", entry.id, name);
+    return { name, versions: list };
+  });
+  const modules = sorted(graph.keys()).map(id => graph.get(id)).filter(item => item.visited)
+    .map(({ id, reader, evidence, bytes, revision, dependencies }) =>
+      ({ id, reader, evidence, bytes, revision, dependencies: sorted(dependencies) }));
+  const report = {
+    schemaVersion: 1, name: files.manifest.name ?? null, version: files.manifest.version ?? null,
+    entry: entry.id, exports: sorted(entry.names), selected: selection.length ? sorted(selection) : sorted(entry.names),
+    packages, modules, bytes: modules.reduce((sum, m) => sum + m.bytes, 0)
+  };
+  report.revision = hash(JSON.stringify(report));
+  report.diagnostics = diagnostics.filter(d => d.source === entry.id || graph.get(d.source)?.visited);
+  return report;
+}
