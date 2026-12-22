@@ -8,7 +8,7 @@ O núcleo trabalha com uma representação intermediária tipada. Os leitores tr
 
 ## Estado do projeto
 
-O núcleo representa expressões tipadas e o modelo intermediário de componentes (componentes, elementos HTML/SVG, atributos, eventos, conteúdo, slots, diagnósticos opacos e intervalos de origem), sem dependência de Razor, JSX ou JSON. Os analisadores coletam referências, preservam diagnósticos opacos e comparam equivalência semântica entre origens distintas. A geração de Razor ainda não está integrada.
+O núcleo representa expressões tipadas e componentes sem depender de Razor, JSX ou JSON. Os analisadores coletam referências, preservam diagnósticos e comparam a semântica de origens distintas. O emissor Razor consome o mesmo modelo e gera componentes Blazor para os elementos e expressões suportados.
 
 ## Modelo intermediário de componentes
 
@@ -27,6 +27,35 @@ $tsx | node src/Transpiler.Tsx/cli.js --component --source src/ActionButton.tsx 
 ```
 
 O leitor preserva ordem de precedência dos atributos (expandindo spreads com conjunto finito de chaves conhecido e mantendo spreads desconhecidos como opacos na posição original), conserva handlers de eventos (referência de parâmetro como `UiEvent` ou handler inline como `opaque-handler`), traduz `children` para `SlotNode("default")` e diagnostica hooks (`unknown-hook`), funções de renderização (`unknown-render-function`) e componentes importados externos (`external-component`) sem executar o módulo React.
+
+## Gerar um componente Razor
+
+Execute na raiz com o SDK .NET 11 e Node.js. O exemplo gera um botão e salva o arquivo em uma nova pasta.
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+npm.cmd --prefix src/Transpiler.Tsx ci --ignore-scripts
+dotnet build tools/Transpiler.Inspect -c Release
+$tsx = @'
+export function ActionButton({label, active}: {label: string; active: boolean}) {
+  return <button disabled={active}>{active ? "Aguarde" : label}</button>;
+}
+'@
+$inspector = "tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll"
+$json = $tsx | node src/Transpiler.Tsx/cli.js --component | dotnet $inspector --razor
+$result = $json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { $result.diagnostics; throw "Falha na conversão" }
+$output = New-Item -ItemType Directory -Path ./Generated -ErrorAction Stop
+foreach ($file in $result.files) {
+    [IO.File]::WriteAllText((Join-Path $output.FullName $file.relativePath), $file.content)
+}
+```
+
+Em um projeto Blazor, importe `@using Generated.Components` e use `<ActionButton Label="Enviar" Active="false" />`. O namespace pode ser configurado pela API C# com `RazorEmitter.Emit(module, new RazorEmitOptions("MinhaApp.Componentes"))`.
+
+O comando retorna JSON com os arquivos em memória, o mapa de parâmetros e os diagnósticos com a posição de origem. Cada export recebe o estado `complete` ou `blocked`. Um export bloqueado não produz arquivo. Os demais permanecem disponíveis no resultado. O processo retorna 1 quando há diagnósticos.
+
+O emissor trata texto, atributos booleanos, referências tipadas, condicionais e alguns eventos com `EventCallback`. Valores de texto passam pela codificação do Blazor. A geração não sanitiza URLs ou CSS. Componentes filhos, slots, scripts e expressões opacas ficam bloqueados. A suíte de integração compila os arquivos em um consumidor independente e verifica o HTML com `HtmlRenderer`.
 
 ## Exemplo
 
