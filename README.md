@@ -140,7 +140,7 @@ O comando `resources` percorre uma biblioteca local, resolve imagens e fontes us
 node src/Transpiler.Tsx/cli.js resources ./minha-biblioteca --scope minha-ui
 ```
 
-Cada item de `resources` informa o nome de saída, o SHA-256, o tamanho e as origens com licença, autoria e pacote. O nome inclui parte do hash. Arquivos idênticos geram uma saída, e ícones com o mesmo nome e bytes distintos permanecem separados. O CSS aponta para `assets/` e o Razor para `_content/<escopo>/assets/`.
+Cada item de `resources` informa o nome de saída, o SHA-256, o tamanho e as origens com licença, autoria e pacote. O nome inclui parte do hash. Arquivos idênticos geram uma saída, e ícones com o mesmo nome e bytes distintos permanecem separados. Os arquivos CSS são convertidos juntos, na ordem de import, e saem em `style`. Assim, um token, uma fonte ou uma animação pode ser declarado em um arquivo e usado em outro. O CSS aponta para `assets/` e o Razor para `_content/<escopo>/assets/`.
 
 A licença vem de um arquivo `.license` ao lado do recurso, no formato REUSE, ou do `package.json` mais próximo. `missing-license` indica ausência de licença, e `license-review` indica uma expressão SPDX fora da lista de licenças reconhecidas. `notices` reúne os textos de licença dos pacotes. O campo `isDistributable` fica falso quando há qualquer diagnóstico. A verificação lê a licença declarada e não substitui uma revisão jurídica.
 

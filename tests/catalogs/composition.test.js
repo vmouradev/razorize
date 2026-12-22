@@ -391,9 +391,8 @@ test("resources load once from the converted library without unexpected requests
   assert.deepEqual(result.resources.map(item => item.sources[0].license).sort(), ["MIT", "MIT", "OFL-1.1"]);
   assert.ok(result.notices.some(item => item.path.endsWith("inter/LICENSE")));
   const html = await renderStatic(dir, "lib", result.components[0].document);
-  const served = new Map([["/", ["text/html", "<!doctype html><base href='/'><link rel=stylesheet href='_content/lib/a.css'>" +
-    "<link rel=stylesheet href='_content/lib/b.css'>" + html]]]);
-  result.styles.forEach((style, index) => served.set("/_content/lib/" + "ab"[index] + ".css", ["text/css", style.css]));
+  const served = new Map([["/", ["text/html", "<!doctype html><base href='/'><link rel=stylesheet href='_content/lib/lib.css'>" + html]]]);
+  served.set("/_content/lib/lib.css", ["text/css", result.style.css]);
   for (const { output, sources } of result.resources) {
     served.set("/_content/lib/" + output,
       [output.endsWith(".svg") ? "image/svg+xml" : "font/woff2", await readFile(join(library, sources[0].path))]);
