@@ -75,6 +75,7 @@ test("links are refused by real name and missing under divergent casing", t => {
   const locate = resolver(root);
   assert.throws(() => locate("./link/secret.js"), { code: "outside-root" });
   assert.throws(() => locate("./link/../index.js"), { code: "outside-root" });
+  assert.throws(() => locate("./missing/../../outside"), { code: "outside-root" });
   assert.equal(locate("./LINK/secret.js"), undefined);
   assert.equal(locate("./LINK/../index.js"), undefined);
 });

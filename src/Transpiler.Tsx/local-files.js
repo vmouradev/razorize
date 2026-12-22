@@ -41,10 +41,15 @@ export function localFiles(folder) {
     return listings.get(directory);
   }
 
-  // Check every component before opening files, including configuration and manifests.
-  function kind(path) {
+  function insideRoot(path) {
     const name = relative(root, path);
     if (isAbsolute(name) || name === ".." || name.startsWith(".." + sep) || join(root, name) !== path) fail("outside-root");
+    return name;
+  }
+
+  // Check every component before opening files, including configuration and manifests.
+  function kind(path) {
+    const name = insideRoot(path);
     if (!name) return "directory";
     let current = root;
     for (const part of name.split(sep)) {
@@ -62,12 +67,14 @@ export function localFiles(folder) {
   const file = path => kind(path) === "file";
 
   function checkedResolve(directory, request) {
+    const destination = resolve(directory, request);
+    insideRoot(destination);
     if (kind(directory) !== "directory") return;
     for (const parent of request.matchAll(/[\\/]\.\.(?=[\\/]|$)/g)) {
       const prefix = resolve(directory, request.slice(0, parent.index));
       if (kind(prefix) !== "directory") return;
     }
-    return resolve(directory, request);
+    return destination;
   }
 
   function config(path) {
