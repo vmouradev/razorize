@@ -207,3 +207,34 @@ export function TextSlot(props: { children: string }) {
   assert.equal(summary.components[1].exportName, "TextSlot");
   assert.deepEqual(summary.components[1].references, []);
 });
+
+test("sends React.FC generics, SVG root subcomponents, and colliding internal/exported alias names to C#", () => {
+  const source = `
+import * as R from "react";
+
+function Button() {
+  return <path strokeWidth="2" className="p" />;
+}
+
+const Fancy: R.FC<{ label: string }> = ({ label }) => (
+  <svg>
+    <Button />
+    <text>{label} m&sup2;</text>
+  </svg>
+);
+
+export { Fancy as Button };
+`;
+
+  const reader = run(process.execPath, cli, source, "--component", "--source", "src/AliasCollision.tsx");
+  assert.equal(reader.status, 0, reader.stderr);
+
+  const analysis = run("dotnet", inspector, reader.stdout, "--component");
+  assert.equal(analysis.status, 0, analysis.stderr);
+
+  const summary = JSON.parse(analysis.stdout);
+  assert.equal(summary.components.length, 2);
+  assert.equal(summary.components[0].exportName, "__local_Button");
+  assert.equal(summary.components[1].exportName, "Button");
+  assert.deepEqual(summary.components[1].references, ["label"]);
+});

@@ -369,3 +369,134 @@ export function BodyOpen(props: OpenProps) {
   assert.ok(bodyOpen.diagnostics.some(d => d.code === "opaque-handler"));
   assert.ok(bodyOpen.diagnostics.some(d => d.code === "unsupported-prop-name"));
 });
+
+test("handles React.FC/forwardRef/memo generics, hook JSX handlers, props/children/rest mutations, SVG roots, export collisions, body defaults, and digit HTML entities", () => {
+  const source = `
+import * as R from "react";
+
+export const FcComp: R.FC<{ label: string; count: number; loading: boolean }> = ({
+  label,
+  count,
+  loading,
+}) => <b title={count} data-loading={loading}>{label} m&sup2; &frac12; &foo2;</b>;
+
+export const FwdComp = R.forwardRef<HTMLButtonElement, { label: string; disabled?: boolean }>(
+  ({ label, disabled }, ref) => <button disabled={disabled}>{label}</button>
+);
+
+export const MemoGeneric = R.memo<{ label: string; count: number }>(({ label, count }) => (
+  <span title={count}>{label}</span>
+));
+
+export function HookJsxHandler({ onSave }: { onSave: () => void }) {
+  const row = R.useMemo(() => <button onClick={onSave}>Salvar</button>, [onSave]);
+  return <div>{row}</div>;
+}
+
+export function MutatedProps(props: { label: string; onClick?: () => void }) {
+  props = { label: "x" };
+  return <button onClick={props.onClick}>{props.label}</button>;
+}
+
+export function MutatedChildrenAndRest({
+  children,
+  ...rest
+}: {
+  title?: string;
+  children?: R.ReactNode;
+}) {
+  children = null;
+  rest.title = "z";
+  return <div {...rest}>{children}</div>;
+}
+
+function Shape() {
+  return <path strokeWidth="2" className="p" />;
+}
+
+function SvgGroup({ children }: { children?: R.ReactNode }) {
+  return <g>{children}</g>;
+}
+
+export function Icon() {
+  return (
+    <svg>
+      <Shape />
+      <SvgGroup>
+        <a xlinkHref="#id">Link</a>
+      </SvgGroup>
+    </svg>
+  );
+}
+
+export function BodyDefaultConflict(props: { title?: string }) {
+  const { title = "x" } = props;
+  return <b title={title}>{props.title}</b>;
+}
+
+function Button() {
+  return <b />;
+}
+
+const Fancy = () => <Button />;
+export { Fancy as Button };
+`;
+
+  const doc = readReactComponents(source, "src/Round3Fixes.tsx");
+  const byExport = new Map(doc.components.map(c => [c.exportName, c]));
+
+  const fc = byExport.get("FcComp");
+  const fcParams = new Map(fc.parameters.map(p => [p.name, p]));
+  assert.equal(fcParams.get("label").isRequired, true);
+  assert.equal(fcParams.get("loading").kind, "flag");
+  assert.equal(fcParams.has("count"), false);
+  assert.ok(fc.diagnostics.some(d => d.code === "unsupported-prop-type"));
+  assert.ok(fc.diagnostics.some(d => d.code === "unknown-html-entity"));
+  assert.equal(fc.content[0].attributes[0].value.kind, "opaque");
+  assert.equal(fc.content[0].children[1].text, " m\u00B2 \u00BD &foo2;");
+
+  const fwd = byExport.get("FwdComp");
+  assert.equal(fwd.parameters.find(p => p.name === "label").isRequired, true);
+  assert.equal(fwd.parameters.find(p => p.name === "disabled").kind, "flag");
+  assert.equal(fwd.parameters.find(p => p.name === "disabled").isRequired, false);
+
+  const memoGen = byExport.get("MemoGeneric");
+  assert.ok(memoGen.diagnostics.some(d => d.code === "unsupported-prop-type"));
+  assert.equal(memoGen.content[0].attributes[0].value.kind, "opaque");
+
+  const hookJsx = byExport.get("HookJsxHandler");
+  assert.ok(hookJsx.diagnostics.some(d => d.code === "unknown-hook"));
+  assert.ok(hookJsx.diagnostics.some(d => d.code === "opaque-handler"));
+
+  const mutProps = byExport.get("MutatedProps");
+  assert.ok(mutProps.diagnostics.some(d => d.code === "mutated-binding"));
+  assert.equal(mutProps.content[0].events.length, 0);
+  assert.equal(mutProps.content[0].children[0].kind, "opaque");
+  assert.equal(mutProps.content[0].children[0].diagnostic.code, "mutated-binding");
+
+  const mutRest = byExport.get("MutatedChildrenAndRest");
+  assert.equal(mutRest.content[0].attributes[0].value.kind, "opaque");
+  assert.equal(mutRest.content[0].attributes[0].value.diagnostic.code, "mutated-binding");
+  assert.equal(mutRest.content[0].children[0].kind, "opaque");
+  assert.equal(mutRest.content[0].children[0].diagnostic.code, "mutated-binding");
+
+  const shape = byExport.get("Shape");
+  assert.equal(shape.content[0].namespace, "svg");
+  assert.equal(shape.content[0].attributes[0].name, "stroke-width");
+  assert.equal(shape.content[0].attributes[1].name, "class");
+
+  const icon = byExport.get("Icon");
+  const svgGroupRef = icon.content[0].children[1];
+  assert.equal(svgGroupRef.children[0].namespace, "svg");
+  assert.equal(svgGroupRef.children[0].attributes[0].name, "xlink:href");
+
+  const bodyDef = byExport.get("BodyDefaultConflict");
+  assert.deepEqual(bodyDef.parameters[0].defaultValue, { kind: "absent" });
+  assert.equal(bodyDef.content[0].attributes[0].value.kind, "opaque");
+  assert.equal(bodyDef.content[0].attributes[0].value.diagnostic.code, "opaque-default");
+  assert.equal(bodyDef.content[0].children[0].kind, "expression");
+
+  assert.ok(byExport.has("__local_Button"));
+  assert.ok(byExport.has("Button"));
+  assert.equal(byExport.get("Button").content[0].targetComponentId, byExport.get("__local_Button").id);
+});
