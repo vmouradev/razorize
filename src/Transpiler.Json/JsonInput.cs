@@ -7,23 +7,26 @@ internal static class JsonInput
     private const int MaxExpressionDepth = 32;
     private const int MaxDocumentDepth = MaxExpressionDepth + 1;
 
-    public static JsonDocument Parse(ReadOnlyMemory<byte> input)
+    public static JsonDocument Parse(ReadOnlyMemory<byte> input) =>
+        Parse(input, MaxDocumentDepth);
+
+    internal static JsonDocument Parse(ReadOnlyMemory<byte> input, int maxDepth)
     {
         try
         {
-            var reader = new Utf8JsonReader(input.Span, new JsonReaderOptions { MaxDepth = MaxDocumentDepth + 1 });
+            var reader = new Utf8JsonReader(input.Span, new JsonReaderOptions { MaxDepth = maxDepth + 1 });
             if (!reader.Read())
             {
                 throw new ExpressionReadException("invalid-json", "$");
             }
 
-            CheckValue(ref reader, "$");
+            CheckValue(ref reader, "$", maxDepth);
             if (reader.Read())
             {
                 throw new ExpressionReadException("invalid-json", "$");
             }
 
-            return JsonDocument.Parse(input, new JsonDocumentOptions { MaxDepth = MaxDocumentDepth });
+            return JsonDocument.Parse(input, new JsonDocumentOptions { MaxDepth = maxDepth });
         }
         catch (JsonException)
         {
@@ -31,14 +34,13 @@ internal static class JsonInput
         }
         catch (InvalidOperationException)
         {
-            // GetString rejects malformed UTF-8 and unpaired escaped surrogates.
             throw new ExpressionReadException("invalid-json", "$");
         }
     }
 
-    private static void CheckValue(ref Utf8JsonReader reader, string path)
+    private static void CheckValue(ref Utf8JsonReader reader, string path, int maxDepth)
     {
-        if (reader.CurrentDepth >= MaxDocumentDepth &&
+        if (reader.CurrentDepth >= maxDepth &&
             reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
         {
             throw new ExpressionReadException("depth", path);
@@ -58,14 +60,14 @@ internal static class JsonInput
                     }
 
                     reader.Read();
-                    CheckValue(ref reader, child);
+                    CheckValue(ref reader, child, maxDepth);
                 }
                 break;
             case JsonTokenType.StartArray:
                 var index = 0;
                 while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
                 {
-                    CheckValue(ref reader, $"{path}[{index++}]");
+                    CheckValue(ref reader, $"{path}[{index++}]", maxDepth);
                 }
                 break;
             case JsonTokenType.String:
