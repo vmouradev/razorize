@@ -308,7 +308,7 @@ Em caso de falha, `ExpressionReadException` fornece `Code` e `Path`. Os códigos
 
 ## Converter uma biblioteca
 
-O comando `convert` gera uma Razor Class Library a partir de uma biblioteca React local. Compile o emissor uma vez antes de usar.
+O comando `convert` gera uma Razor Class Library a partir de uma biblioteca local em React ou em HTML, CSS e JavaScript. Compile o emissor uma vez antes de usar.
 
 ```powershell
 dotnet build tools/Transpiler.Inspect -c Release
@@ -324,6 +324,29 @@ O código de saída é 0 para conversão completa, 1 para falha de entrada, ferr
 Componentes podem usar outros definidos em arquivos diferentes da mesma biblioteca, inclusive por reexports, aliases de `tsconfig.json` e `export default`. Se um deles for bloqueado, os que dependem dele recebem `blocked-component`. Continuam bloqueados por `external-component` os componentes de pacotes ausentes, os usados por namespace, como `<UI.Button>`, e os que fazem parte de um ciclo de imports entre arquivos. Um componente interno, que não é exportado pela entrada, também é gerado quando outro precisa dele.
 
 O projeto gerado referencia `Microsoft.AspNetCore.App` e não funciona em Blazor WebAssembly.
+
+## Bibliotecas HTML, CSS e JavaScript
+
+O comando `convert` também lê arquivos `.html`. Cada `<template>` com `id` vira um componente. Um arquivo sem templates e sem `<html>` vira um componente com o nome do arquivo. Um `<slot>` sem nome recebe o conteúdo do consumidor.
+
+```js
+import markup from "./catalog.html";
+
+const page = new DOMParser().parseFromString(markup, "text/html");
+const create = id => page.getElementById(id).content.firstElementChild.cloneNode(true);
+const button = create("action");
+const panel = create("panel");
+
+button.addEventListener("click", () => {
+  panel.hidden = !panel.hidden;
+  button.setAttribute("aria-expanded", String(!panel.hidden));
+  document.dispatchEvent(new CustomEvent("panel-toggle", { detail: !panel.hidden }));
+});
+```
+
+O leitor reconhece um conjunto fechado de instruções, sem executar a biblioteca. São aceitos `cloneNode`, `append`, `addEventListener`, `if`, funções locais, `classList`, `textContent`, `hidden`, `disabled` e leitura ou troca de atributos. Ele simula o primeiro e o segundo clique. Se o segundo voltar ao estado inicial, as diferenças viram estado booleano do componente. Um `CustomEvent` vira um `EventCallback`, como `OnPanelToggle`, e informa o novo valor quando `detail` acompanha o estado.
+
+Qualquer outra instrução, como `innerHTML`, laços, temporizadores, `fetch` ou inclusão de elementos durante um clique, bloqueia os componentes alcançados pelo script e indica a linha em `unsupported-script`, `dom-mutation` ou `unsupported-state-change`. Atributos como `onclick` geram `inline-handler`, e blocos `<style>` geram `unsupported-style`.
 
 ## Compilação e testes
 
