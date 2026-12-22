@@ -1,0 +1,26 @@
+@using Microsoft.AspNetCore.Components.Web
+@using Generated.Components
+
+<button id="advance" data-step="@step" @onclick="Advance">Next</button>
+<button id="measure" @onclick="Measure">Measure</button>
+<output data-step="@measuredStep">@disposals</output>
+<Panel Items="items" Mounted="@(step != 4)" Hidden="@(step == 2)" />
+
+@code {
+    private string[] items = ["a", "b", "c"];
+    private int step;
+    private int measuredStep = -1;
+    private int disposals;
+
+    private void Advance()
+    {
+        if (++step == 1)
+            items = ["b", "a", "c"];
+    }
+
+    private void Measure()
+    {
+        measuredStep = step;
+        disposals = EditItem.Disposals;
+    }
+}
