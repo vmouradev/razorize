@@ -214,8 +214,8 @@ export async function convertLibrary(folder, { output, name, compile = build }) 
   const converted = await convertResources(folder, { scope, isLinked: true });
   const report = withMarkup(inspected, converted);
   const diagnostics = converted.diagnostics.filter(item =>
-    !(item.code === "missing-import" && /^react(?:-dom)?(?:\/|$)/.test(item.message)));
-  if (report.styles.length && !converted.style) {
+    !(item.code === "missing-import" && /^(?:react(?:-dom)?|vue)(?:\/|$)/.test(item.message)));
+  if (report.styles.length && !converted.style && diagnostics.some(item => item.code === "invalid-css")) {
     return { exitCode: 1, isPromoted: false, diagnostics };
   }
 
@@ -233,7 +233,7 @@ export async function convertLibrary(folder, { output, name, compile = build }) 
     if (!item) {
       issues = (moduleDiagnostics.get(source) ?? []).filter(({ message }) => message.includes(`'${exportName}'`)).map(describe);
       const isAmbiguous = report.origins[exportName].length !== 1;
-      const isSupported = ["tsx", "jsx"].includes(readers.get(source));
+      const isSupported = ["tsx", "jsx", "html", "vue"].includes(readers.get(source));
       if (!issues.length) issues.push({
         code: isAmbiguous ? "unresolved-export" : isSupported ? "not-a-component" : "unsupported-reader",
         origin: source, line: 1, column: 1,

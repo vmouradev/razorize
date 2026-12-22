@@ -326,7 +326,7 @@ internal sealed class ComponentWriter(
         foreach (var binding in node.Events)
         {
             result.Append(' ').Append(target.Report.ParameterMap[binding.Name])
-                .Append("=\"@(").Append(parameters[binding.HandlerParameter]).Append(")\"");
+                .Append("=\"@(").Append(EventHandler(binding)).Append(")\"");
         }
         if (alternate is not null)
         {

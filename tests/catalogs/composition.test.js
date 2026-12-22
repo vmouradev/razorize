@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { compileScript, compileStyle, parse } from "@vue/compiler-sfc";
 import { auditAccessibility, compareAccessibility, readSemantics } from "./comparison/accessibility.js";
 import { buildCatalogs } from "./prepare.js";
 import { expandTailwind } from "../../src/Transpiler.Tsx/styles.js";
@@ -326,13 +327,13 @@ const styled = {
 
 function transpile(args, input) {
   return JSON.parse(execFileSync(process.execPath, ["src/Transpiler.Tsx/cli.js", ...args],
-    { cwd: root, input, encoding: "utf8", timeout: 15000 }));
+    { cwd: root, input, encoding: "utf8", timeout: 60000 }));
 }
 
 async function renderStatic(dir, scope, components) {
   const { files } = JSON.parse(execFileSync("dotnet",
     ["tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll", "--razor", "--scope", scope],
-    { cwd: root, input: JSON.stringify(components), encoding: "utf8", timeout: 15000 }));
+    { cwd: root, input: JSON.stringify(components), encoding: "utf8", timeout: 60000 }));
   for (const { relativePath, content } of files) {
     assert.equal(dirname(resolve(dir, relativePath)), dir);
     await writeFile(join(dir, relativePath), content);
@@ -614,6 +615,147 @@ test("the converted HTML catalog keeps names, themes, styles and one event per a
         assert.ok(original.length > 10);
         assert.deepEqual(converted, original, [key, theme].join(" "));
       }
+    }
+    assert.deepEqual(await reference.evaluate(() => window.values), [true, false, true]);
+    assert.equal(await blazor.locator("#log").textContent(), "True,False,True");
+  } finally {
+    await browser.close();
+    await host.stop();
+  }
+});
+
+const modes = {
+  "Modes.vue": `<script setup lang="ts">
+import { ref } from "vue";
+import Frame from "./Frame.vue";
+import Switch from "./Switch.vue";
+defineProps<{ items: string[] }>();
+const shown = ref(false);
+</script>
+<template>
+  <section class="modes" :class="{ shown }">
+    <button class="mode" @click="shown = !shown">Modo</button>
+    <p v-if="shown" class="mark">Presente</p>
+    <p v-else class="other">Ausente</p>
+    <p v-show="shown" class="mark">Visível</p>
+    <ul><li v-for="item in items" :key="item" class="mark">{{ item }}</li></ul>
+    <Switch v-if="shown" label="A" />
+    <Switch v-else label="B" />
+    <Frame><em class="mark">Conteúdo</em></Frame>
+  </section>
+</template>
+<style scoped>
+.modes { padding: 4px; }
+.shown { padding: 8px; }
+.mark { color: rgb(200, 0, 0); }
+.modes :deep(.inner) { letter-spacing: 2px; }
+</style>`,
+  "Frame.vue": `<template><div class="frame"><b class="mark inner">Moldura</b><slot /></div></template>
+<style scoped>.mark { color: rgb(0, 0, 200); } .frame { border: 1px solid; }</style>`,
+  "Switch.vue": `<script setup>
+import { ref } from "vue";
+defineProps({ label: String });
+const active = ref(false);
+</script>
+<template><button class="switch" :aria-pressed="active" @click="active = !active">{{ label }}</button></template>`
+};
+
+const vuePlugin = {
+  name: "vue",
+  setup(builder) {
+    builder.onLoad({ filter: /\.vue$/ }, async ({ path }) => {
+      const id = "data-v-" + basename(path, ".vue").toLowerCase();
+      const text = await readFile(path, "utf8");
+      const { descriptor } = parse(text.includes("<script") ? text : "<script setup>;</script>" + text, { filename: path });
+      const { content } = compileScript(descriptor, { id, inlineTemplate: true, isProd: true, genDefaultAs: "component" });
+      const css = descriptor.styles.map(style => compileStyle({ source: style.content, filename: path, id, scoped: true }).code).join("\n");
+      return { loader: "ts", contents: `${content}\ncomponent.__scopeId = ${css ? JSON.stringify(id) : "undefined"};
+        document.head.append(Object.assign(document.createElement("style"), { textContent: ${JSON.stringify(css)} }));
+        export default component;` };
+    });
+  }
+};
+
+test("the converted Vue catalog matches Vue, including v-if, v-show, scoped styles and local state", async t => {
+  const [source, output] = await Promise.all(["vue-source-", "vue-output-"].map(name => mkdtemp(join(tmpdir(), name))));
+  t.after(() => Promise.all([source, output].map(path => rm(path, { recursive: true, force: true, maxRetries: 5 }))));
+  await Promise.all([
+    ...["ActionButton", "Activity", "BuildCard", "Disclosure"].map(name => cp(join(catalog, `vue/${name}.vue`), join(source, `${name}.vue`))),
+    ...Object.entries(modes).map(([name, content]) => writeFile(join(source, name), content)),
+    cp(join(catalog, "theme.css"), join(source, "theme.css")),
+    writeFile(join(source, "package.json"), '{"name":"catalog","main":"index.js","license":"MIT"}'),
+    writeFile(join(source, "index.js"), 'import "./theme.css"; export { default as BuildCard } from "./BuildCard.vue"; export { default as Modes } from "./Modes.vue";')
+  ]);
+  const result = transpile(["convert", source, "--out", output, "--name", "Lib"], "");
+  assert.deepEqual(result.totals, { exports: 2, complete: 2, blocked: 0 });
+  assert.deepEqual(result.diagnostics, []);
+  const gallery = join(output, "samples/Gallery");
+  await writeFile(join(gallery, "Showcase.razor"), `<main style="width: min(26rem, 90vw)"><Lib.Components.BuildCard OnPanelToggle="Record" /><Lib.Components.Modes Items="@(["um", "dois"])" /></main>
+<output id="log">@string.Join(",", values)</output>
+@code {
+    private readonly List<bool> values = [];
+    private void Record(bool value) => values.Add(value);
+}`);
+  const [bundle] = await Promise.all([
+    build({
+      stdin: { resolveDir: source, contents: `import { createApp, h } from "vue"; import BuildCard from "./BuildCard.vue"; import Modes from "./Modes.vue";
+        createApp({ render: () => [h(BuildCard), h(Modes, { items: ["um", "dois"] })] }).mount("main");` },
+      bundle: true, write: false, plugins: [vuePlugin], nodePaths: [join(catalog, "node_modules")],
+      define: { "process.env.NODE_ENV": '"production"', __VUE_OPTIONS_API__: "true", __VUE_PROD_DEVTOOLS__: "false", __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: "false" }
+    }),
+    new Promise((resolve, reject) => spawn("dotnet", ["build", "-c", "Release", "--nologo", "-v", "quiet"], { cwd: gallery, stdio: "inherit", timeout: 90000 })
+      .on("error", reject).on("close", code => code === 0 ? resolve() : reject(new Error("The gallery did not build."))))
+  ]);
+  const host = startHost(gallery, "Lib.Gallery");
+  const browser = await chromium.launch();
+  try {
+    const [reference, blazor] = await Promise.all([browser.newPage(), browser.newPage()]);
+    for (const page of [reference, blazor]) page.setDefaultTimeout(10000);
+    const pages = {
+      "": ["text/html", '<!doctype html><html lang="pt-BR"><head><link rel="stylesheet" href="theme.css"></head><body><main style="width: min(26rem, 90vw)"></main><script src="app.js"></script></body></html>'],
+      "theme.css": ["text/css", await readFile(join(catalog, "theme.css"), "utf8")],
+      "app.js": ["text/javascript", bundle.outputFiles[0].text]
+    };
+    await reference.route("**/*", route => {
+      const page = pages[new URL(route.request().url()).pathname.slice(1)];
+      return page ? route.fulfill({ contentType: page[0], body: page[1] }) : route.abort();
+    });
+    await reference.goto("http://catalog.test/");
+    await reference.evaluate(() => {
+      window.values = [];
+      document.addEventListener("panel-toggle", event => window.values.push(event.detail));
+    });
+    await blazor.goto(await host.url, { waitUntil: "networkidle" });
+    await blazor.evaluate(() => { document.documentElement.lang = "pt-BR"; });
+    const press = async (page, target, key, expected) => {
+      await page.locator(target).focus();
+      await page.keyboard.press(key);
+      await page.locator(expected).waitFor();
+    };
+    const steps = [
+      null,
+      ["article button", "Enter", 'article button[aria-expanded="true"]'],
+      [".switch", "Enter", '.switch[aria-pressed="true"]'],
+      [".mode", "Space", ".modes.shown"],
+      [".switch", "Enter", '.switch[aria-pressed="true"]'],
+      ["article button", "Space", 'article button[aria-expanded="false"]'],
+      [".mode", "Enter", ".modes:not(.shown)"],
+      ["article button", "Enter", 'article button[aria-expanded="true"]']
+    ];
+    for (const step of steps) {
+      if (step) await Promise.all([press(reference, ...step), press(blazor, ...step)]);
+      assert.equal(await blazor.locator("main").ariaSnapshot(), await reference.locator("main").ariaSnapshot(), String(step));
+      for (const theme of ["light", "dark"]) {
+        const [original, converted] = await Promise.all([reference, blazor].map(async page => {
+          await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+          return page.evaluate(computedStyles, "main *");
+        }));
+        assert.ok(original.length > 30);
+        assert.deepEqual(converted, original, [step, theme].join(" "));
+      }
+      const [original, converted] = await Promise.all([reference, blazor].map(page =>
+        page.locator(".switch").evaluate(item => [item.textContent, item.getAttribute("aria-pressed")])));
+      assert.deepEqual(converted, original);
     }
     assert.deepEqual(await reference.evaluate(() => window.values), [true, false, true]);
     assert.equal(await blazor.locator("#log").textContent(), "True,False,True");

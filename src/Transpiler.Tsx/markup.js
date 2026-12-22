@@ -1,3 +1,10 @@
+export const booleanAttributes = new Set(["allowfullscreen", "alpha", "async", "autofocus", "autoplay", "checked", "controls", "default", "defer",
+  "disabled", "formnovalidate", "inert", "ismap", "itemscope", "loop", "multiple", "muted", "nomodule", "novalidate", "open",
+  "playsinline", "readonly", "required", "reversed", "selected"]);
+
+export const pascal = text => text.split(/[^A-Za-z0-9]+/).filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1)).join("")
+  .replace(/^(?=\d)/, "Ui");
+
 let counter = 0;
 const identities = new WeakMap();
 

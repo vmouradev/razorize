@@ -383,7 +383,7 @@ function collectImports(file, sourceName) {
   return { imports, importsByLocal, reactNamespaces, fragmentAliases };
 }
 
-function collectTypeDeclarations(file) {
+export function collectTypeDeclarations(file) {
   const declarations = new Map();
   for (const statement of file.statements) {
     if (ts.isInterfaceDeclaration(statement)) {
@@ -451,7 +451,7 @@ function joinFiniteText(prefix, parts) {
   return expression && depth(expression) <= 24 ? expression : null;
 }
 
-function classifyPropType(typeNode, typeDeclarations, visiting = new Set()) {
+export function classifyPropType(typeNode, typeDeclarations, visiting = new Set()) {
   if (!typeNode) return { kind: "unknown" };
   if (ts.isParenthesizedTypeNode(typeNode)) {
     return classifyPropType(typeNode.type, typeDeclarations, visiting);

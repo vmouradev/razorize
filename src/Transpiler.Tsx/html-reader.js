@@ -1,15 +1,9 @@
 import { basename, extname } from "node:path";
 import { parse, parseFragment } from "parse5";
 import { runScript } from "./html-script.js";
-import { cellKey, elements, isBlank, serialize, textOf } from "./markup.js";
+import { booleanAttributes, cellKey, elements, isBlank, pascal, serialize, textOf } from "./markup.js";
 
-const booleans = new Set(["allowfullscreen", "alpha", "async", "autofocus", "autoplay", "checked", "controls", "default", "defer",
-  "disabled", "formnovalidate", "inert", "ismap", "itemscope", "loop", "multiple", "muted", "nomodule", "novalidate", "open",
-  "playsinline", "readonly", "required", "reversed", "selected"]);
 const namespaces = new Map([["http://www.w3.org/1999/xhtml", "html"], ["http://www.w3.org/2000/svg", "svg"]]);
-const pascal = text => text.split(/[^A-Za-z0-9]+/).filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1)).join("")
-  .replace(/^(?=\d)/, "Ui");
-
 function createSpan(source, location) {
   return { source, startLine: location?.startLine ?? 1, startColumn: location?.startCol ?? 1,
     endLine: location?.endLine ?? 1, endColumn: location?.endCol ?? 1 };
@@ -155,7 +149,7 @@ export function readHtmlComponents(files, scripts, { resolveAsset } = {}) {
     function attribute(node, attributeName) {
       const span = node.spans.get(attributeName) ?? node.span;
       const cell = cells.get(cellKey(node, attributeName));
-      const isFlag = node.namespace === "html" && (booleans.has(attributeName) || attributeName === "hidden");
+      const isFlag = node.namespace === "html" && (booleanAttributes.has(attributeName) || attributeName === "hidden");
       const text = node.attributes.get(attributeName);
       const result = { name: attributeName, kind: isFlag ? "flag" : "text", span };
       if (/^on/i.test(attributeName)) {

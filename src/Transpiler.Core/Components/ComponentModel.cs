@@ -449,7 +449,10 @@ internal static class ComponentValidator
                 {
                     throw new UiModelException("unknown-reference", $"{eventPath}.toggle");
                 }
-                if (targetParameters is not null || item.Name != "click" || source.Kind != ComponentParameterKind.Flag
+                var isTargetValid = targetParameters is null
+                    ? item.Name == "click"
+                    : targetParameters.TryGetValue(item.Name, out var received) && received.Kind == ComponentParameterKind.Event;
+                if (!isTargetValid || source.Kind != ComponentParameterKind.Flag
                     || item.HandlerParameter == "" && !states.Contains(toggle))
                 {
                     throw new UiModelException("incompatible-attribute", $"{eventPath}.toggle");
@@ -471,7 +474,7 @@ internal static class ComponentValidator
                 throw new UiModelException("incompatible-attribute", $"{eventPath}.handlerParameter");
             }
 
-            if (targetParameters is not null)
+            if (targetParameters is not null && item.Toggle is null)
             {
                 if (!targetParameters.TryGetValue(item.Name, out var targetEvent))
                 {

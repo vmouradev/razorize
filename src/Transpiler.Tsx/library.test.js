@@ -225,3 +225,33 @@ test("splitting a library into files does not change the generated markup", asyn
   assert.deepEqual(Object.keys(first), ["Badge.razor", "List.razor", "Mark.razor"]);
   assert.deepEqual(second, first);
 });
+
+test("Vue components keep scoped styles and refuse only what cannot be converted", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"sample","main":"index.js","license":"MIT"}',
+    "index.js": 'export { default as Card } from "./Card.vue"; export { default as Broken } from "./Broken.vue";',
+    "Card.vue": `<script setup lang="ts">
+import { ref } from "vue";
+import Tag from "./Tag.vue";
+import icon from "./icon.svg";
+const open = ref(false);
+</script>
+<template><div class="card"><img :src="icon" alt=""><Tag @toggle="open = !open">x</Tag><p v-if="open">y</p></div></template>
+<style scoped>.card { background: url(./icon.svg) }</style>`,
+    "Tag.vue": '<script setup>defineEmits(["toggle"])</script><template><button class="tag" @click="$emit(\'toggle\')"><slot /></button></template><style scoped>.tag { color: red }</style>',
+    "Broken.vue": "<template><p v-focus>z</p></template>",
+    "icon.svg": svg("red")
+  });
+  const output = folder(t);
+  const result = await convert(source, output, "Lib");
+  assert.equal(result.status, 2);
+  assert.deepEqual(result.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code }) => code)]),
+    [["Broken", "blocked", ["custom-directive"]], ["Card", "complete", []]]);
+  const card = readFileSync(join(output, "src/Lib/Components/Card.razor"), "utf8");
+  assert.match(card, /<Tag OnToggle="@\(\(\) => __state0 = !__state0\)">/);
+  const [marker] = card.match(/data-v-[0-9a-f]{8}/);
+  const css = Object.entries(tree(join(output, "src/Lib/wwwroot"))).filter(([path]) => path.endsWith(".css"))
+    .map(([, content]) => Buffer.from(content, "base64").toString()).join("");
+  assert.ok(css.includes(`.card[${marker}]`));
+  assert.ok(css.indexOf(".tag[") < css.indexOf(".card["));
+});
