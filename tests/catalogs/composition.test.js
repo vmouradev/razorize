@@ -510,10 +510,14 @@ test("the generated gallery runs without the source and loads every library reso
     "icon.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path fill="red" d="M0 0h9v9H0z"/></svg>',
     "switch.css": `@font-face { font-family: Inter; src: url(node_modules/inter/files/inter-latin-wght-normal.woff2) format("woff2") }
       :root { --accent: rgb(1, 2, 3) } .switch { font-family: Inter; color: var(--accent); background: url(icon.svg) }`,
-    "switch.tsx": `import { useState } from "react"; import "./switch.css";
-      export default function Toggle({label}: {label: string}) {
+    "frame.tsx": `import type { ReactNode } from "react"; export function Frame({pressed, onToggle, children}:
+      {pressed: boolean; onToggle: () => void; children: ReactNode}) {
+        return <button className="switch" aria-pressed={pressed} onClick={onToggle}>{children}</button>; }`,
+    "switch.tsx": `import { useState } from "react"; import { Frame } from "./frame"; import "./switch.css";
+      export default function Toggle({label, onReset}: {label: string; onReset: () => void}) {
         const [on, setOn] = useState(false);
-        return <button className="switch" aria-pressed={on} onClick={() => setOn(!on)}>{label}</button>;
+        return <div><Frame pressed={on} onToggle={onReset}><b>{label}</b></Frame>
+          <button id="toggle" onClick={() => setOn(!on)}>Toggle</button></div>;
       }`,
     "badge.tsx": 'import icon from "./icon.svg"; export function Badge() { return <img src={icon} alt="Badge"/>; }'
   }).map(([name, content]) => writeFile(join(source, name), content)));
@@ -532,13 +536,14 @@ test("the generated gallery runs without the source and loads every library reso
     page.on("requestfailed", request => errors.push(request.url()));
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(await host.url);
-    const button = page.locator("#Switch button");
+    const button = page.locator("#Switch .switch");
     await button.waitFor();
     for (let i = 0; i < 20 && await button.getAttribute("aria-pressed") !== "true"; i++) {
-      await button.click();
+      await page.locator("#toggle").click();
       await page.waitForTimeout(100);
     }
     assert.equal(await button.getAttribute("aria-pressed"), "true");
+    assert.equal(await button.innerHTML(), '<b data-ui="minha-ui">Label</b>');
     assert.equal(await button.evaluate(element => getComputedStyle(element).color), "rgb(1, 2, 3)");
     assert.equal(await page.locator("#Badge img").evaluate(async image => { await image.decode(); return image.naturalWidth; }), 9);
     await page.evaluate(() => document.fonts.ready);
