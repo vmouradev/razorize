@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 
@@ -32,23 +32,42 @@ function entryPoint(manifest, subpath = ".") {
 
 export function localFiles(folder) {
   if (/^[\\/]{2}/.test(folder)) fail("outside-root");
-  const root = realpathSync(folder);
+  const root = realpathSync.native(folder);
   const id = path => relative(root, path).split(sep).join("/");
 
+  const listings = new Map();
+  function names(directory) {
+    if (!listings.has(directory)) listings.set(directory, new Set(readdirSync(directory)));
+    return listings.get(directory);
+  }
+
   // Check every component before opening files, including configuration and manifests.
-  function file(path) {
+  function kind(path) {
     const name = relative(root, path);
-    if (isAbsolute(name) || name === ".." || name.startsWith(".." + sep)) fail("outside-root");
+    if (isAbsolute(name) || name === ".." || name.startsWith(".." + sep) || join(root, name) !== path) fail("outside-root");
+    if (!name) return "directory";
     let current = root;
     for (const part of name.split(sep)) {
+      if (!names(current).has(part)) return;
       current = join(current, part);
       const stat = lstatSync(current, { throwIfNoEntry: false });
-      if (!stat) return false;
+      if (!stat) return;
       if (stat.isSymbolicLink()) fail("outside-root");
-      if (stat.isFile()) return current === path;
+      if (stat.isFile()) return current === path ? "file" : undefined;
       if (!stat.isDirectory()) fail("unsupported-file");
     }
-    return false;
+    return "directory";
+  }
+
+  const file = path => kind(path) === "file";
+
+  function checkedResolve(directory, request) {
+    if (kind(directory) !== "directory") return;
+    for (const parent of request.matchAll(/[\\/]\.\.(?=[\\/]|$)/g)) {
+      const prefix = resolve(directory, request.slice(0, parent.index));
+      if (kind(prefix) !== "directory") return;
+    }
+    return resolve(directory, request);
   }
 
   function config(path) {
@@ -60,22 +79,35 @@ export function localFiles(folder) {
 
   const manifest = config(join(root, "package.json"));
   const options = config(join(root, "tsconfig.json")).compilerOptions ?? {};
-  const base = resolve(root, options.baseUrl ?? ".");
+  const base = checkedResolve(root, options.baseUrl ?? ".");
   const aliases = Object.entries(options.paths ?? {}).sort(([a], [b]) => b.length - a.length);
 
-  function find(path) {
-    if (file(path)) return path;
-    const candidates = [path, join(path, "index")]
-      .flatMap(stem => extensions.map(ext => stem + ext)).filter(file);
+  function single(paths) {
+    const candidates = paths.filter(file);
     if (candidates.length > 1) fail("ambiguous-module");
     return candidates[0];
+  }
+
+  function find(directory, request) {
+    if (!directory) return;
+    const path = checkedResolve(directory, request);
+    if (!path) return;
+    if (/(?:^|[\\/])\.{0,2}$/.test(request)) {
+      return single(extensions.map(ext => join(path, "index" + ext)));
+    }
+    if (file(path)) return path;
+    const stem = path.replace(/\.jsx?$/, "");
+    const sources = request.endsWith(".js") ? [stem + ".ts", stem + ".tsx"] :
+      request.endsWith(".jsx") ? [stem + ".tsx"] : [];
+    const conventional = [path, join(path, "index")].flatMap(name => extensions.map(ext => name + ext));
+    return single([...sources, ...conventional]);
   }
 
   function locate(from, specifier) {
     if (/^(?:[a-z][\w+.-]*:|[\\/]{2})/i.test(specifier)) fail("remote-import");
     if (isAbsolute(specifier) || specifier.includes("\\")) fail("outside-root");
     const dir = dirname(from);
-    if (specifier.startsWith(".")) return { path: find(resolve(dir, specifier)) };
+    if (specifier.startsWith(".")) return { path: find(dir, specifier) };
 
     for (const [pattern, targets] of aliases) {
       const [prefix, suffix] = pattern.split("*");
@@ -83,12 +115,12 @@ export function localFiles(folder) {
         !specifier.startsWith(prefix) || !specifier.endsWith(suffix)) continue;
       const value = specifier.slice(prefix.length, specifier.length - (suffix?.length ?? 0));
       for (const target of targets) {
-        const path = find(resolve(base, target.replace("*", () => value)));
+        const path = find(base, target.replace("*", () => value));
         if (path) return { path };
       }
     }
     if (options.baseUrl) {
-      const path = find(resolve(base, specifier));
+      const path = find(base, specifier);
       if (path) return { path };
     }
 
@@ -100,7 +132,7 @@ export function localFiles(folder) {
       const metadata = join(dirName, "package.json");
       if (file(metadata)) {
         const pkg = config(metadata);
-        return { path: find(resolve(dirName, entryPoint(pkg, subpath))), name, version: pkg.version };
+        return { path: find(dirName, entryPoint(pkg, subpath)), name, version: pkg.version };
       }
       if (!relative(root, parent) || dirname(parent) === parent) break;
     }
@@ -109,7 +141,7 @@ export function localFiles(folder) {
 
   return {
     id, locate, manifest,
-    entry: find(resolve(root, entryPoint(manifest))),
+    entry: find(root, entryPoint(manifest)),
     read: path => readFileSync(path)
   };
 }
