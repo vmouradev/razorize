@@ -941,3 +941,28 @@ test("instance identifiers require React and combine with finite and open text",
   assert.equal(fake.identifiers, undefined);
   assert.equal(fake.content[0].attributes[0].value.kind, "opaque");
 });
+
+test("a local function toggles the state and notifies the page or the parent", () => {
+  const read = (body, use = "<Child toggle={go}/>") => readReactComponents(`import { useState } from "react";
+    function Child({toggle}:{toggle:()=>void}) { return <button onClick={toggle}/>; }
+    export function Card({value, onValueChange}:{value:boolean;onValueChange:(next:boolean)=>void}) {
+      const [open,setOpen] = useState(false);
+      ${body}
+      return <div title={open ? "a" : "b"} hidden={value}>${use}</div>;
+    }`).components.find(item => item.exportName === "Card");
+  const dispatch = 'document.dispatchEvent(new CustomEvent("panel-toggle", { detail: !open }));';
+  const card = read(`function go() { setOpen(!open); ${dispatch} }`);
+  assert.deepEqual(card.diagnostics, []);
+  assert.deepEqual(card.parameters.map(item => [item.name, item.kind, item.isRequired]).at(-1), ["onPanelToggle", "flag-event", false]);
+  const { name, toggle, handlerParameter } = card.content[0].children[0].events[0];
+  assert.deepEqual([name, toggle, handlerParameter], ["toggle", "open", "onPanelToggle"]);
+  const [event] = read("const go = () => { onValueChange(!open); setOpen(!open); };", "<button onClick={go}/>").content[0].children[0].events;
+  assert.deepEqual([event.name, event.toggle, event.handlerParameter], ["click", "open", "onValueChange"]);
+  const refused = [
+    "function go() { setOpen(true); }", `function go() { setOpen(!open); setOpen(!open); ${dispatch} }`,
+    `function go() { setOpen(!open); document.dispatchEvent(new CustomEvent("x", { detail: open })); }`,
+    "async function go() { setOpen(!open); }", "function go() { if (open) setOpen(!open); }", "function go() { setOpen(!open); fetch('x'); }"
+  ];
+  for (const body of refused) assert.equal(read(body).content[0].children[0].attributes[0]?.value.diagnostic.code, "opaque-handler", body);
+  assert.ok(read("function go() { setOpen(!open); } go();").diagnostics.some(item => item.code === "render-action"));
+});
