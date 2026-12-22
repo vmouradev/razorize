@@ -1,12 +1,14 @@
 using System.Text.Json;
 using Transpiler.Core.Analysis;
 using Transpiler.Json;
+using Transpiler.Razor;
 
 using var input = Console.OpenStandardInput();
 using var buffer = new MemoryStream();
 input.CopyTo(buffer);
 
-var isComponentMode = args.Length == 1 && args[0] == "--component";
+var isRazor = args is ["--razor"];
+var isComponentMode = isRazor || args is ["--component"];
 if (args.Length > 1 || (args.Length == 1 && !isComponentMode))
 {
     Console.Error.WriteLine(JsonSerializer.Serialize(new { code = "option", path = "$" }));
@@ -18,6 +20,15 @@ if (isComponentMode)
     try
     {
         var document = ComponentReader.Read(buffer.ToArray());
+        if (isRazor)
+        {
+            var result = RazorEmitter.Emit(document.Module);
+            var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter<RazorConversionStatus>(
+                JsonNamingPolicy.CamelCase));
+            Console.WriteLine(JsonSerializer.Serialize(result, options));
+            return result.HasBlockedExports || result.Diagnostics.Count > 0 ? 1 : 0;
+        }
         var referenceCollector = new ComponentReferenceCollector();
         var diagnosticCollector = new ComponentDiagnosticCollector();
         var summary = new
