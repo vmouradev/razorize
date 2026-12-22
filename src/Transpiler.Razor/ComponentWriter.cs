@@ -7,7 +7,8 @@ namespace Transpiler.Razor;
 
 internal sealed class ComponentWriter(
     IReadOnlyDictionary<string, string> parameters,
-    List<UiDiagnostic> issues) : IUiNodeVisitor<string>, IExpressionVisitor<string>
+    List<UiDiagnostic> issues,
+    Func<string, CompiledComponent?> compile) : IUiNodeVisitor<string>, IExpressionVisitor<string>
 {
     private static readonly HashSet<string> VoidElements = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -21,6 +22,10 @@ internal sealed class ComponentWriter(
     };
 
     private readonly Dictionary<string, string> references = new(StringComparer.Ordinal);
+    private readonly HashSet<string> optionalFlags = new(StringComparer.Ordinal);
+    private int listCount;
+    private int branchCount;
+    public bool HasSlot { get; private set; }
 
     public string Write(ComponentModel component, string ns)
     {
@@ -29,27 +34,54 @@ internal sealed class ComponentWriter(
         foreach (var parameter in component.Parameters)
         {
             var name = parameters[parameter.Name];
-            references.Add(parameter.Name, HasComputedDefault(parameter) ? "__value" + name : name);
+            if (parameter is { Kind: ComponentParameterKind.Flag, IsRequired: false, DefaultValue: AttributeValue.Absent })
+            {
+                optionalFlags.Add(parameter.Name);
+            }
+            references.Add(parameter.Name, HasDefault(parameter) ? "__value" + name : name);
         }
 
         foreach (var node in component.Content)
         {
             output.Append(node.Accept(this));
         }
-        if (component.Parameters.Count > 0)
+        if (component.Parameters.Count > 0 || HasSlot)
         {
             output.Append("\n@code {\n");
+            if (HasSlot)
+            {
+                output.Append("    [global::Microsoft.AspNetCore.Components.Parameter]\n")
+                    .Append("    public global::Microsoft.AspNetCore.Components.RenderFragment? ChildContent { get; set; }\n");
+            }
             foreach (var parameter in component.Parameters)
             {
                 WriteParameter(output, parameter);
+            }
+            if (listCount > 0)
+            {
+                output.Append("""
+
+                        private static global::System.Collections.Generic.IEnumerable<string> __Keys(
+                            global::System.Collections.Generic.IReadOnlyList<string> items)
+                        {
+                            var seen = new global::System.Collections.Generic.HashSet<string>(global::System.StringComparer.Ordinal);
+                            foreach (var item in items)
+                            {
+                                if (item is null || !seen.Add(item))
+                                    throw new global::System.InvalidOperationException("duplicate-key");
+                                yield return item;
+                            }
+                        }
+
+                    """);
             }
             output.Append("}\n");
         }
         return output.ToString();
     }
 
-    private static bool HasComputedDefault(ComponentParameter parameter) =>
-        parameter.DefaultValue is AttributeValue.TextExpression or AttributeValue.FlagExpression;
+    private static bool HasDefault(ComponentParameter parameter) =>
+        parameter.DefaultValue is not AttributeValue.Absent;
 
     private void WriteParameter(StringBuilder output, ComponentParameter parameter)
     {
@@ -59,34 +91,33 @@ internal sealed class ComponentWriter(
             ComponentParameterKind.Text => "string",
             ComponentParameterKind.Flag => "bool",
             ComponentParameterKind.Event => "global::Microsoft.AspNetCore.Components.EventCallback",
+            ComponentParameterKind.TextList => "global::System.Collections.Generic.IReadOnlyList<string>",
             _ => throw new InvalidOperationException()
         };
-        var computed = HasComputedDefault(parameter);
-        var optionalText = parameter is { Kind: ComponentParameterKind.Text, IsRequired: false, DefaultValue: AttributeValue.Absent };
         output.Append("    [global::Microsoft.AspNetCore.Components.Parameter]\n");
         if (parameter.IsRequired)
         {
             output.Append("    [global::Microsoft.AspNetCore.Components.EditorRequired]\n");
         }
         output.Append("    public ").Append(type);
-        if (computed || optionalText)
+        if (!parameter.IsRequired && parameter.Kind is ComponentParameterKind.Text or ComponentParameterKind.Flag)
         {
             output.Append('?');
         }
         output.Append(' ').Append(name).Append(" { get; set; }");
-        if (computed)
+        if (HasDefault(parameter))
         {
             output.Append("\n    private ").Append(type == "string" ? "string?" : type)
                 .Append(' ').Append(references[parameter.Name]).Append(" => ").Append(name)
                 .Append(" ?? ").Append(Value(parameter.DefaultValue)).Append(';');
         }
-        else if (parameter.DefaultValue is not AttributeValue.Absent)
-        {
-            output.Append(" = ").Append(Value(parameter.DefaultValue)).Append(';');
-        }
         else if (parameter.IsRequired && parameter.Kind == ComponentParameterKind.Text)
         {
             output.Append(" = string.Empty;");
+        }
+        else if (parameter.Kind == ComponentParameterKind.TextList)
+        {
+            output.Append(" = global::System.Array.Empty<string>();");
         }
         output.Append('\n');
     }
@@ -103,7 +134,9 @@ internal sealed class ComponentWriter(
 
     public string Visit<T>(Literal<T> literal) => JsonSerializer.Serialize(literal.Value);
 
-    public string Visit<T>(Reference<T> reference) => references[reference.Name];
+    public string Visit<T>(Reference<T> reference) => optionalFlags.Contains(reference.Name)
+        ? $"({references[reference.Name]} ?? false)"
+        : references[reference.Name];
 
     public string Visit<T>(ConditionalExpression<T> conditional) =>
         $"({conditional.Condition.Accept(this)} ? {conditional.WhenTrue.Accept(this)} : {conditional.WhenFalse.Accept(this)})";
@@ -115,7 +148,9 @@ internal sealed class ComponentWriter(
     private static bool IsName(string name) => char.IsAsciiLetter(name[0]) &&
         name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
-    public string Visit(ElementNode node)
+    public string Visit(ElementNode node) => RenderElement(node, string.Empty);
+
+    private string RenderElement(ElementNode node, string key, string? children = null)
     {
         var tag = node.TagName;
         if (!IsName(tag) || !char.IsAsciiLetterLower(tag[0]) || UnsafeElements.Contains(tag))
@@ -123,7 +158,7 @@ internal sealed class ComponentWriter(
             return Block("unsupported-element", node.Span);
         }
 
-        var result = new StringBuilder("<").Append(tag);
+        var result = new StringBuilder("<").Append(tag).Append(key);
         var attributes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var attribute in node.Attributes)
         {
@@ -155,16 +190,190 @@ internal sealed class ComponentWriter(
             return node.Children.Count == 0 ? result.Append(" />").ToString() : Block("void-content", node.Span);
         }
 
-        result.Append('>');
-        foreach (var child in node.Children)
-        {
-            result.Append(child.Accept(this));
-        }
+        result.Append('>').Append(children ?? Render(node.Children));
         return result.Append("</").Append(tag).Append('>').ToString();
     }
 
-    public string Visit(ComponentReferenceNode node) => Block("unsupported-component-reference", node.Span);
-    public string Visit(SlotNode node) => Block("unsupported-slot", node.Span);
+    public string Visit(ComponentReferenceNode node) => RenderComponent(node, string.Empty);
+
+    private static bool IsForwardedSlot(ComponentReferenceNode node) =>
+        node.Children is [SlotNode { Name: "default", FallbackContent.Count: 0 }];
+
+    private string RenderComponent(ComponentReferenceNode node, string key,
+        ComponentReferenceNode? alternate = null, string? children = null)
+    {
+        var target = compile(node.TargetComponentId);
+        if (target is null)
+        {
+            return Block("component-cycle", node.Span);
+        }
+        if (target.File is null)
+        {
+            return Block("blocked-component", node.Span);
+        }
+
+        var name = target.Report.RazorTypeName;
+        var result = new StringBuilder("<").Append(name).Append(key);
+        foreach (var attribute in node.Attributes)
+        {
+            if (attribute.Value is not AttributeValue.Absent)
+            {
+                var value = attribute.Value is AttributeValue.FlagExpression flag
+                    && target.Model.Parameters.Any(p => p.Name == attribute.Name && !p.IsRequired)
+                    ? ForwardFlag(flag.Expression)
+                    : Value(attribute.Value);
+                result.Append(' ').Append(target.Report.ParameterMap[attribute.Name])
+                    .Append("=\"@(").Append(value).Append(")\"");
+            }
+        }
+        foreach (var binding in node.Events)
+        {
+            result.Append(' ').Append(target.Report.ParameterMap[binding.Name])
+                .Append("=\"@(").Append(parameters[binding.HandlerParameter]).Append(")\"");
+        }
+        if (alternate is not null)
+        {
+            ResetOmittedParameters(result, target, node, alternate);
+        }
+        if (node.Children.Count == 0)
+        {
+            return result.Append(" />").ToString();
+        }
+        if (!target.HasSlot)
+        {
+            return Block("missing-slot", node.Span);
+        }
+        if (IsForwardedSlot(node))
+        {
+            HasSlot = true;
+            return result.Append(" ChildContent=\"@(ChildContent)\" />").ToString();
+        }
+        return result.Append('>').Append(children ?? Render(node.Children)).Append("</").Append(name).Append('>').ToString();
+    }
+
+    private string ForwardFlag(Expression<bool> expression) => expression switch
+    {
+        Reference<bool> flag => references[flag.Name],
+        ConditionalExpression<bool> test =>
+            $"({test.Condition.Accept(this)} ? {ForwardFlag(test.WhenTrue)} : {ForwardFlag(test.WhenFalse)})",
+        _ => expression.Accept(this)
+    };
+
+    private static void ResetOmittedParameters(
+        StringBuilder result, CompiledComponent target, ComponentReferenceNode node, ComponentReferenceNode alternate)
+    {
+        static IEnumerable<string> Supplied(ComponentReferenceNode component) =>
+            component.Attributes.Where(a => a.Value is not AttributeValue.Absent).Select(a => a.Name)
+                .Concat(component.Events.Select(e => e.Name));
+
+        foreach (var omitted in Supplied(alternate).Except(Supplied(node), StringComparer.Ordinal))
+        {
+            var type = target.Model.Parameters.Single(p => p.Name == omitted).Kind switch
+            {
+                ComponentParameterKind.Event => "global::Microsoft.AspNetCore.Components.EventCallback",
+                ComponentParameterKind.Flag => "bool?",
+                _ => "string?"
+            };
+            result.Append(' ').Append(target.Report.ParameterMap[omitted])
+                .Append("=\"@(default(").Append(type).Append("))\"");
+        }
+        if (node.Children.Count == 0 && alternate.Children.Count > 0 && target.HasSlot)
+        {
+            result.Append(" ChildContent=\"@(default(global::Microsoft.AspNetCore.Components.RenderFragment))\"");
+        }
+    }
+
+    private string Render(IEnumerable<UiNode> nodes) => string.Concat(nodes.Select(node => node.Accept(this)));
+
+    public string Visit(SlotNode node)
+    {
+        if (node.Name != "default")
+        {
+            return Block("unknown-slot-context", node.Span);
+        }
+        HasSlot = true;
+        return node.FallbackContent.Count == 0
+            ? "@(ChildContent)"
+            : $"@if (ChildContent is null) {{ <text>{Render(node.FallbackContent)}</text> }} else {{ @(ChildContent) }}";
+    }
+
+    public string Visit(ConditionalNode node)
+    {
+        if (node.WhenTrue is [SlotNode { Name: "default", FallbackContent.Count: 0 } slot]
+            && node.WhenFalse is [SlotNode { Name: "default", FallbackContent.Count: 0 }])
+        {
+            return Visit(slot);
+        }
+        var (yes, no) = RenderBranches(node.WhenTrue, node.WhenFalse);
+        var branch = $"@if ({node.Condition.Accept(this)}) {{ <text>{yes}</text> }}";
+        return node.WhenFalse.Count == 0 ? branch : branch + $" else {{ <text>{no}</text> }}";
+    }
+
+    private (string Yes, string No) RenderBranches(IReadOnlyList<UiNode> yes, IReadOnlyList<UiNode> no)
+    {
+        var whenTrue = new StringBuilder();
+        var whenFalse = new StringBuilder();
+        for (var i = 0; i < Math.Max(yes.Count, no.Count); i++)
+        {
+            var left = i < yes.Count ? yes[i] : null;
+            var right = i < no.Count ? no[i] : null;
+            switch (left, right)
+            {
+                case (ComponentReferenceNode a, ComponentReferenceNode b) when a.TargetComponentId == b.TargetComponentId:
+                    var componentKey = NextBranchKey();
+                    var projected = IsForwardedSlot(a) && IsForwardedSlot(b)
+                        ? (Yes: string.Empty, No: string.Empty)
+                        : RenderBranches(a.Children, b.Children);
+                    whenTrue.Append(RenderComponent(a, componentKey, b, projected.Yes));
+                    whenFalse.Append(RenderComponent(b, componentKey, a, projected.No));
+                    break;
+                case (KeyedListNode a, KeyedListNode b):
+                    var listIndex = NextListIndex();
+                    whenTrue.Append(RenderList(a, listIndex, b.Content[0] as ComponentReferenceNode));
+                    whenFalse.Append(RenderList(b, listIndex, a.Content[0] as ComponentReferenceNode));
+                    break;
+                case (SlotNode slot, SlotNode):
+                    Block("unsupported-slot-identity", slot.Span);
+                    break;
+                case (ElementNode a, ElementNode b) when a.TagName == b.TagName && a.Namespace == b.Namespace:
+                    var elementKey = NextBranchKey();
+                    var children = RenderBranches(a.Children, b.Children);
+                    whenTrue.Append(RenderElement(a, elementKey, children.Yes));
+                    whenFalse.Append(RenderElement(b, elementKey, children.No));
+                    break;
+                default:
+                    whenTrue.Append(left?.Accept(this));
+                    whenFalse.Append(right?.Accept(this));
+                    break;
+            }
+        }
+        return (whenTrue.ToString(), whenFalse.ToString());
+    }
+
+    private string NextBranchKey() =>
+        $" @key=\"@({branchCount++.ToString(System.Globalization.CultureInfo.InvariantCulture)})\"";
+
+    private string NextListIndex() =>
+        listCount++.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    public string Visit(KeyedListNode node) => RenderList(node, NextListIndex(), null);
+
+    private string RenderList(KeyedListNode node, string index, ComponentReferenceNode? alternate)
+    {
+        var item = "__item" + index;
+        var key = $" @key=\"@(({index}, {item}))\"";
+        references.Add(node.Item, item);
+        var content = node.Content[0] switch
+        {
+            ElementNode element => RenderElement(element, key),
+            ComponentReferenceNode child => RenderComponent(child, key,
+                alternate?.TargetComponentId == child.TargetComponentId ? alternate : null),
+            _ => Block("unsupported-list-content", node.Span)
+        };
+        references.Remove(node.Item);
+        return $"@foreach (var {item} in __Keys({references[node.Items]})) {{ <text>{content}</text> }}";
+    }
+
     public string Visit(OpaqueNode node) => Block(node.Diagnostic.Code, node.Span);
 
     private string Block(string code, SourceSpan span)

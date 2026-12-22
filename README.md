@@ -55,7 +55,28 @@ Em um projeto Blazor, importe `@using Generated.Components` e use `<ActionButton
 
 O comando retorna JSON com os arquivos em memória, o mapa de parâmetros e os diagnósticos com a posição de origem. Cada export recebe o estado `complete` ou `blocked`. Um export bloqueado não produz arquivo. Os demais permanecem disponíveis no resultado. O processo retorna 1 quando há diagnósticos.
 
-O emissor trata texto, atributos booleanos, referências tipadas, condicionais e alguns eventos com `EventCallback`. Valores de texto passam pela codificação do Blazor. A geração não sanitiza URLs ou CSS. Componentes filhos, slots, scripts e expressões opacas ficam bloqueados. A suíte de integração compila os arquivos em um consumidor independente e verifica o HTML com `HtmlRenderer`.
+O emissor trata texto, atributos booleanos, referências tipadas, condicionais e alguns eventos com `EventCallback`. Valores de texto passam pela codificação do Blazor. A geração não sanitiza URLs ou CSS. Scripts e expressões opacas ficam bloqueados. A suíte de integração compila os arquivos em um consumidor independente e verifica o HTML com `HtmlRenderer`.
+
+## Composição e identidade
+
+Componentes locais podem receber parâmetros e conteúdo pelo slot padrão. O emissor converte `children` em `RenderFragment` e usa o conteúdo de reserva quando o fragmento está ausente. Um componente bloqueado impede a geração dos pais que dependem dele.
+
+```tsx
+export function Row({label}: {label: string}) {
+  return <input data-id={label}/>;
+}
+export function Panel({items, mounted, hidden}: {
+  items: string[]; mounted: boolean; hidden: boolean
+}) {
+  return <section hidden={hidden}>
+    {mounted && <div>{items.map(item => <Row key={item} label={item}/>)}</div>}
+  </section>;
+}
+```
+
+O modelo v1 representa a montagem com `conditional` e a repetição com `keyed-list`. O parâmetro `text-list` gera `IReadOnlyList<string>`. Cada item precisa ter valor único e servir como chave explícita do elemento ou componente raiz. O Blazor usa `@key` para preservar a instância quando a posição muda. A renderização sinaliza `duplicate-key` para chaves repetidas.
+
+O atributo `hidden` mantém os filhos montados. Quando `mounted` fica falso, o bloco `@if` remove as instâncias. A lista deve ser consumida no componente que a recebe. Repasse de listas para outro componente local, listas de objetos, chaves por índice e templates com contexto desconhecido continuam fora do subconjunto suportado.
 
 ## Exemplo
 

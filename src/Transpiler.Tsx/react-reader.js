@@ -402,6 +402,14 @@ function classifyPropType(typeNode, typeDeclarations, visiting = new Set()) {
   }
   if (typeNode.kind === ts.SyntaxKind.StringKeyword) return { kind: "text" };
   if (typeNode.kind === ts.SyntaxKind.BooleanKeyword) return { kind: "flag" };
+  if (ts.isArrayTypeNode(typeNode) && typeNode.elementType.kind === ts.SyntaxKind.StringKeyword) {
+    return { kind: "text-list" };
+  }
+  if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName) &&
+      typeNode.typeName.text === "Array" && !typeDeclarations.has("Array") &&
+      typeNode.typeArguments?.length === 1 && typeNode.typeArguments[0].kind === ts.SyntaxKind.StringKeyword) {
+    return { kind: "text-list" };
+  }
   if (ts.isFunctionTypeNode(typeNode)) return { kind: "event" };
 
   if (ts.isLiteralTypeNode(typeNode)) {
@@ -1108,6 +1116,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
     }
     const parameters = [];
     const paramMeta = new Map();
+    const unsupportedListDefaults = new Set();
     const localBindings = new Map();
     const localSpreadObjects = new Map();
     const opaqueLocals = new Map();
@@ -1232,6 +1241,16 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       if (node.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isIdentifier(node) && node.text === "undefined")) {
         return { kind: "absent" };
       }
+      if (paramKind === "text-list") {
+        scanOpaqueSubtreeHandlers(node);
+        unsupportedListDefaults.add(paramName);
+        diagnostics.push({
+          code: "opaque-default",
+          message: `List default for '${paramName}' cannot be statically propagated.`,
+          span: spanOf(file, sourceName, node),
+        });
+        return { kind: "absent" };
+      }
       if (paramKind === "event") {
         scanOpaqueSubtreeHandlers(node);
         diagnostics.push({
@@ -1314,7 +1333,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             });
             continue;
           }
-          if (info.kind === "text" || info.kind === "flag" || info.kind === "event") {
+          if (["text", "flag", "event", "text-list"].includes(info.kind)) {
             paramMeta.set(propName, {
               name: propName,
               kind: info.kind,
@@ -1388,7 +1407,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
             }
             continue;
           }
-          if (info.kind !== "text" && info.kind !== "flag" && info.kind !== "event") {
+          if (!["text", "flag", "event", "text-list"].includes(info.kind)) {
             diagnostics.push({
               code: "unsupported-prop-type",
               message: `Prop '${propName}' has an unsupported TypeScript type.`,
@@ -1485,6 +1504,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
 
     const ctx = {
       candidate,
+      unsupportedListDefaults,
       shape,
       diagnostics,
       parameters,
@@ -1514,6 +1534,9 @@ export function readReactComponents(source, sourceName = "input.tsx") {
     }
   });
 
+  const MUTATING_ARRAY_METHODS = new Set([
+    "copyWithin", "fill", "pop", "push", "reverse", "shift", "sort", "splice", "unshift"
+  ]);
   const MUTATING_OBJECT_METHODS = new Set([
     "assign",
     "defineProperty",
@@ -1626,9 +1649,13 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           collectTargetRootIdentifier(node.operand, mutatedIds);
         } else if (ts.isDeleteExpression(node)) {
           collectTargetRootIdentifier(node.expression, mutatedIds);
-        } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+        } else if (ts.isCallExpression(node)) {
           const callee = unwrap(node.expression);
+          if (ts.isPropertyAccessExpression(callee) && MUTATING_ARRAY_METHODS.has(callee.name.text)) {
+            collectTargetRootIdentifier(callee.expression, mutatedIds);
+          }
           if (
+            node.arguments.length >= 1 &&
             ts.isPropertyAccessExpression(callee) &&
             ts.isIdentifier(callee.expression) &&
             ((callee.expression.text === "Object" && MUTATING_OBJECT_METHODS.has(callee.name.text)) ||
@@ -2406,13 +2433,14 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       }
     }
 
-    function lowerJsxAttributes(jsxAttrs, namespace, targetCtx) {
+    function lowerJsxAttributes(jsxAttrs, namespace, targetCtx, consumedKey) {
       const isHtml = !targetCtx && namespace === "html";
       const isComponentRef = Boolean(targetCtx);
       const attributes = [];
       const events = [];
 
       for (const prop of jsxAttrs.properties) {
+        if (prop === consumedKey) continue;
         if (ts.isJsxSpreadAttribute(prop)) {
           const spreadSpan = spanOf(file, sourceName, prop);
           const expr = unwrap(prop.expression);
@@ -2448,6 +2476,10 @@ export function readReactComponents(source, sourceName = "input.tsx") {
 
           if (restInfo && !restInfo.isOpen && ts.isIdentifier(expr) && expr.text === restInfo.localName) {
             for (const meta of restInfo.remainingProps) {
+              if (meta.kind === "text-list") {
+                pushUnknownSpread(attributes, events, isHtml, spreadSpan, "List property in rest spread preserved as opaque.");
+                continue;
+              }
               if (meta.kind === "event") {
                 const eventName = isComponentRef ? meta.name : normalizeElementEventName(meta.name);
                 if (!meta.isRequired && (hasEvent(events, eventName) || hasAttribute(attributes, meta.name, isHtml))) {
@@ -2586,7 +2618,16 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         );
       }
 
+      for (const attribute of attributes) {
+        if (attribute.name === "key") {
+          attribute.value = { kind: "opaque", diagnostic: unsupportedKey(attribute.span) };
+        }
+      }
       return { attributes, events };
+    }
+
+    function unsupportedKey(span) {
+      return { code: "react-key", message: "Only explicit item keys on supported lists can be translated.", span };
     }
 
     function lowerChildrenFallback(defaultNode, currentNamespace) {
@@ -2621,6 +2662,80 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       ];
     }
 
+    function resolveListName(source) {
+      if (ts.isIdentifier(source) && !opaqueLocals.has(source.text)) {
+        const binding = ctx.localBindings.get(source.text);
+        if (binding?.kind === "prop") return binding.propName;
+      }
+      if (ts.isPropertyAccessExpression(source) && !source.questionDotToken && !ctx.isPropsObjectMutated()) {
+        const target = unwrap(source.expression);
+        if (ts.isIdentifier(target) && target.text === ctx.propsObjectName) return source.name.text;
+      }
+      return null;
+    }
+
+    function lowerKeyedList(call, namespace) {
+      const access = call.expression;
+      if (!ts.isPropertyAccessExpression(access) || access.name.text !== "map" ||
+          access.questionDotToken || call.questionDotToken || call.arguments.length !== 1) return null;
+      const items = resolveListName(unwrap(access.expression));
+      if (ctx.paramMeta.get(items)?.kind !== "text-list" || ctx.unsupportedListDefaults.has(items)) return null;
+      const callback = unwrap(call.arguments[0]);
+      if (!ts.isArrowFunction(callback) || callback.modifiers?.length || callback.parameters.length !== 1) return null;
+      const param = callback.parameters[0];
+      if (!ts.isIdentifier(param.name) || param.dotDotDotToken || param.initializer) return null;
+      const item = param.name.text;
+      if (!isValidIdentifier(item) || item === "undefined" || ctx.paramMeta.has(item) ||
+          ctx.localBindings.has(item) || opaqueLocals.has(item) || item === ctx.propsObjectName ||
+          item === ctx.childrenLocalName || item === restInfo?.localName) return null;
+
+      const body = unwrap(callback.body);
+      if (!ts.isJsxElement(body) && !ts.isJsxSelfClosingElement(body)) return null;
+      const opening = ts.isJsxElement(body) ? body.openingElement : body;
+      const props = opening.attributes.properties;
+      if (props.some(ts.isJsxSpreadAttribute)) return null;
+      const keys = props.filter(prop => prop.name.getText(file) === "key");
+      if (keys.length !== 1) return null;
+      const init = keys[0].initializer;
+      if (!init || !ts.isJsxExpression(init) || !init.expression) return null;
+      const key = unwrap(init.expression);
+      if (!ts.isIdentifier(key) || key.text !== item) return null;
+
+      ctx.localBindings.set(item, {
+        kind: "expr",
+        result: { isOk: true, type: "string", expression: { kind: "reference", name: item } },
+      });
+      try {
+        const content = lowerJsxNode(body, namespace, keys[0]);
+        if (content.length !== 1 || !["element", "component"].includes(content[0].kind)) return null;
+        return { kind: "keyed-list", id: nextId("list"), items, item, content, span: spanOf(file, sourceName, call) };
+      } finally {
+        ctx.localBindings.delete(item);
+      }
+    }
+
+    function lowerComposition(node, namespace) {
+      if (ts.isCallExpression(node)) return lowerKeyedList(node, namespace);
+      const isGuard = ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+      if (!isGuard && !ts.isConditionalExpression(node)) return null;
+      const yes = unwrap(isGuard ? node.right : node.whenTrue);
+      const no = isGuard ? null : unwrap(node.whenFalse);
+      const isJsx = branch => ts.isJsxElement(branch) || ts.isJsxSelfClosingElement(branch) || ts.isJsxFragment(branch);
+      const isEmpty = branch => !branch || branch.kind === ts.SyntaxKind.NullKeyword;
+      if (isEmpty(yes) && isEmpty(no)) return null;
+      if ((!isEmpty(yes) && !isJsx(yes)) || (!isEmpty(no) && !isJsx(no))) return null;
+      const condition = lowerExpression(isGuard ? node.left : node.condition);
+      if (!condition.isOk || condition.type !== "boolean") return null;
+      return {
+        kind: "conditional",
+        id: nextId("conditional"),
+        condition: condition.expression,
+        whenTrue: isEmpty(yes) ? [] : lowerJsxNode(yes, namespace),
+        whenFalse: isEmpty(no) ? [] : lowerJsxNode(no, namespace),
+        span: spanOf(file, sourceName, node),
+      };
+    }
+
     function lowerJsxChildren(childrenNodes, currentNamespace) {
       const result = [];
       for (const child of childrenNodes) {
@@ -2647,6 +2762,11 @@ export function readReactComponents(source, sourceName = "input.tsx") {
           if (!child.expression) continue;
           const expr = unwrap(child.expression);
           const childSpan = spanOf(file, sourceName, child);
+          const composition = lowerComposition(expr, currentNamespace);
+          if (composition) {
+            result.push(composition);
+            continue;
+          }
 
           if (
             expr.kind === ts.SyntaxKind.NullKeyword ||
@@ -2739,7 +2859,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       return result;
     }
 
-    function lowerJsxNode(rawNode, parentNamespace) {
+    function lowerJsxNode(rawNode, parentNamespace, consumedKey) {
       const node = unwrap(rawNode);
 
       if (ts.isJsxFragment(node)) {
@@ -2747,6 +2867,8 @@ export function readReactComponents(source, sourceName = "input.tsx") {
       }
 
       if (!ts.isJsxElement(node) && !ts.isJsxSelfClosingElement(node)) {
+        const composition = lowerComposition(node, parentNamespace);
+        if (composition) return [composition];
         scanOpaqueSubtreeHandlers(node);
         return [
           {
@@ -2772,13 +2894,17 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         (tagText === "Fragment" && !importsByLocal.has("Fragment") && !localComponentMap.has("Fragment")) ||
         Array.from(reactNamespaces).some(ns => tagText === `${ns}.Fragment`);
       if (isFragmentTag) {
+        if (consumedKey) return [];
+        if (opening.attributes.properties.some(p => ts.isJsxSpreadAttribute(p) || p.name.getText(file) === "key")) {
+          return [{ kind: "opaque", id: nextId("opaque"), diagnostic: unsupportedKey(nodeSpan), span: nodeSpan }];
+        }
         return lowerJsxChildren(children, parentNamespace);
       }
 
       if (/^[a-z]/.test(tagText)) {
         const elementNamespace = tagText === "svg" || SVG_ONLY_TAGS.has(tagText) ? "svg" : parentNamespace;
         const childNamespace = tagText === "foreignObject" ? "html" : elementNamespace;
-        const { attributes, events } = lowerJsxAttributes(opening.attributes, elementNamespace, null);
+        const { attributes, events } = lowerJsxAttributes(opening.attributes, elementNamespace, null, consumedKey);
         return [
           {
             kind: "element",
@@ -2795,7 +2921,7 @@ export function readReactComponents(source, sourceName = "input.tsx") {
 
       if (localComponentMap.has(tagText)) {
         const targetCtx = localComponentMap.get(tagText);
-        const { attributes, events } = lowerJsxAttributes(opening.attributes, "html", targetCtx);
+        const { attributes, events } = lowerJsxAttributes(opening.attributes, "html", targetCtx, consumedKey);
         const childNamespace = resolveTargetSlotNamespace(targetCtx) ?? parentNamespace;
         return [
           {

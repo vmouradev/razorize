@@ -6,6 +6,58 @@ namespace Transpiler.Core.Tests;
 
 public sealed class ComponentModelTests
 {
+    [Fact]
+    public void CompositionCollectsFreeReferencesAndDiagnosticsAndComparesBothBranches()
+    {
+        var span = Span("Rows.tsx");
+        ComponentModule Build(string id, string fallback)
+        {
+            var row = new ElementNode("row", "li", ElementNamespace.Html, [], [],
+                [
+                    new ExpressionNode("value", new Reference<string>("item"), span),
+                    new OpaqueNode("opaque", new UiDiagnostic("row", "Row", span), span)
+                ], span);
+            var list = new KeyedListNode(id, "rows", "item", [row], span);
+            var condition = new ConditionalNode("if", new Reference<bool>("show"), [list],
+                [new TextNode("empty", fallback, span)], span);
+            return new ComponentModule([new ComponentModel("rows", "Rows",
+                [
+                    new ComponentParameter("show", ComponentParameterKind.Flag, true, AttributeValue.Absent.Instance, span),
+                    new ComponentParameter("rows", ComponentParameterKind.TextList, true, AttributeValue.Absent.Instance, span)
+                ], [condition], [], span)], []);
+        }
+
+        var module = Build("a", "Empty");
+        Assert.Equal(["show", "rows"], new ComponentReferenceCollector().Collect(module.Components[0]));
+        Assert.Equal("row", Assert.Single(new ComponentDiagnosticCollector().Collect(module)).Code);
+        Assert.True(ComponentEquivalence.AreEquivalent(module, Build("b", "Empty")));
+        Assert.False(ComponentEquivalence.AreEquivalent(module, Build("b", "None")));
+    }
+
+    [Fact]
+    public void TextListCannotHaveScalarDefaultOrBeUsedAsText()
+    {
+        var span = Span("Rows.tsx");
+        Assert.Throws<UiModelException>(() => new ComponentParameter("rows", ComponentParameterKind.TextList,
+            false, AttributeValue.Empty.Instance, span));
+        var rows = new ComponentParameter("rows", ComponentParameterKind.TextList, true, AttributeValue.Absent.Instance, span);
+        var component = new ComponentModel("rows", "Rows", [rows],
+            [new ExpressionNode("value", new Reference<string>("rows"), span)], [], span);
+        Assert.Throws<UiModelException>(() => new ComponentModule([component], []));
+    }
+
+    [Fact]
+    public void KeyedListRequiresOneElementOrComponent()
+    {
+        var span = Span("Rows.tsx");
+        var root = new ComponentReferenceNode("row", "target", [], [], [], span);
+        Assert.Single(new KeyedListNode("list", "rows", "row", [root], span).Content);
+        Assert.Throws<UiModelException>(() => new KeyedListNode("list", "rows", "row", [], span));
+        Assert.Throws<UiModelException>(() => new KeyedListNode("list", "rows", "row", [root, root], span));
+        Assert.Throws<UiModelException>(() => new KeyedListNode("list", "rows", "row",
+            [new TextNode("text", "value", span)], span));
+    }
+
     private static SourceSpan Span(string source, int line = 1) => new(source, line, 1, line, 20);
 
     private static ComponentModel BuildActionButton(string source, string idPrefix = "btn")

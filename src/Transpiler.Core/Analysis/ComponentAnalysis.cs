@@ -21,6 +21,15 @@ public sealed class ComponentReferenceCollector :
     public IEnumerable<string> Visit(ExpressionNode node) =>
         node.Expression.Accept(_expressionCollector);
 
+    public IEnumerable<string> Visit(ConditionalNode node) =>
+        node.Condition.Accept(_expressionCollector)
+            .Concat(node.WhenTrue.Concat(node.WhenFalse).SelectMany(child => child.Accept(this)));
+
+    public IEnumerable<string> Visit(KeyedListNode node) =>
+        node.Content.SelectMany(child => child.Accept(this))
+            .Where(name => name != node.Item)
+            .Prepend(node.Items);
+
     public IEnumerable<string> Visit(ElementNode node) =>
         node.Attributes.SelectMany(attribute => attribute.Value.Accept(this))
             .Concat(node.Events.Select(item => item.HandlerParameter))
@@ -74,6 +83,12 @@ public sealed class ComponentDiagnosticCollector :
     public IEnumerable<UiDiagnostic> Visit(TextNode node) => [];
 
     public IEnumerable<UiDiagnostic> Visit(ExpressionNode node) => [];
+
+    public IEnumerable<UiDiagnostic> Visit(ConditionalNode node) =>
+        node.WhenTrue.Concat(node.WhenFalse).SelectMany(child => child.Accept(this));
+
+    public IEnumerable<UiDiagnostic> Visit(KeyedListNode node) =>
+        node.Content.SelectMany(child => child.Accept(this));
 
     public IEnumerable<UiDiagnostic> Visit(ElementNode node) =>
         node.Attributes.SelectMany(attribute => attribute.Value.Accept(this))
@@ -197,6 +212,13 @@ public static class ComponentEquivalence
         {
             (TextNode a, TextNode b) => string.Equals(a.Text, b.Text, StringComparison.Ordinal),
             (ExpressionNode a, ExpressionNode b) => a.Expression.Equals(b.Expression),
+            (ConditionalNode a, ConditionalNode b) =>
+                a.Condition.Equals(b.Condition)
+                && AreNodeListsEqual(a.WhenTrue, b.WhenTrue, leftTargets, rightTargets)
+                && AreNodeListsEqual(a.WhenFalse, b.WhenFalse, leftTargets, rightTargets),
+            (KeyedListNode a, KeyedListNode b) =>
+                a.Items == b.Items && a.Item == b.Item
+                && AreNodeListsEqual(a.Content, b.Content, leftTargets, rightTargets),
             (ElementNode a, ElementNode b) =>
                 string.Equals(a.TagName, b.TagName, StringComparison.Ordinal)
                 && a.Namespace == b.Namespace

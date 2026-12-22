@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import test from "node:test";
+import { build } from "esbuild";
+import { chromium } from "playwright";
+
+const catalog = import.meta.dirname;
+const root = resolve(catalog, "../..");
+const source = `export function EditItem({label, title="default"}:{label:string; title?:string}) { return <input data-id={label} title={title}/>; }
+export function Frame({children}:{children:React.ReactNode}) { return <aside>{children}</aside> }
+export function Choice({first, names}:{first:boolean; names:string[]}) {
+  return first ? <><Frame><EditItem label="left" title="initial"/></Frame><main>{names.map(n => <input key={n} data-id={n}/>)}</main></>
+    : <><Frame><EditItem label="right"/></Frame><main>{names.map(n => <input key={n} data-id={n}/>)}</main></>;
+}
+export function Panel({items, mounted, hidden}:{items:string[];mounted:boolean;hidden:boolean}) { return <section hidden={hidden}>{mounted && <div>{items.map(item => <EditItem key={item} label={item}/>)}</div>}</section>; }`;
+
+async function buildHost(dir) {
+  const document = execFileSync(process.execPath, ["src/Transpiler.Tsx/cli.js", "--component"],
+    { cwd: root, input: source, timeout: 15000 });
+  const result = JSON.parse(execFileSync("dotnet",
+    ["tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll", "--razor"],
+    { cwd: root, input: document, encoding: "utf8", timeout: 15000 }));
+  await cp(join(catalog, "composition"), dir, { recursive: true });
+  for (const { relativePath, content } of result.files) {
+    const path = resolve(dir, relativePath);
+    assert.equal(dirname(path), dir);
+    await writeFile(path, content);
+  }
+  await writeFile(join(dir, "NuGet.Config"), "<configuration><packageSources><clear/></packageSources></configuration>");
+  execFileSync("dotnet", ["build", "-c", "Release", "--nologo"], { cwd: dir, timeout: 90000, stdio: "inherit" });
+}
+
+function startHost(dir) {
+  const child = spawn("dotnet", ["bin/Release/net11.0/Host.dll", "--urls", "http://127.0.0.1:0"],
+    { cwd: dir, stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
+  const closed = new Promise(resolve => child.once("close", resolve));
+  const url = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Blazor startup timed out")), 20000);
+    child.once("error", reject);
+    closed.then(code => {
+      clearTimeout(timer);
+      reject(new Error(`Blazor exited before startup (${code})`));
+    });
+    createInterface({ input: child.stdout }).on("line", line => {
+      if (line.startsWith("READY ")) {
+        clearTimeout(timer);
+        resolve(line.slice(6));
+      }
+    });
+  });
+  async function stop() {
+    if (child.exitCode === null) child.kill();
+    await closed;
+  }
+  return { url, stop };
+}
+
+async function renderReact(page) {
+  const instrumented = source.replace("return <input",
+    "useLayoutEffect(() => () => { disposals++; }, []); return <input");
+  const bundle = await build({
+    bundle: true, write: false, jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"production"' },
+    stdin: { loader: "tsx", resolveDir: catalog, contents: `
+      import { useLayoutEffect, useState } from "react";
+      import { createRoot } from "react-dom/client";
+      let disposals = 0;
+      ${instrumented}
+      function Probe() {
+        const [step, advance] = useState(0);
+        const [measurement, measure] = useState({ step: -1, count: 0 });
+        return <>
+          <button id="advance" data-step={step} onClick={() => advance(step + 1)}>Next</button>
+          <button id="measure" onClick={() => measure({ step, count: disposals })}>Measure</button>
+          <output data-step={measurement.step}>{measurement.count}</output>
+          <Choice first={step === 0} names={["other"]}/>
+          <Panel items={step ? ["b", "a", "c"] : ["a", "b", "c"]}
+                 mounted={step !== 4} hidden={step === 2}/>
+        </>;
+      }
+      createRoot(document.getElementById("root")).render(<Probe/>);
+    ` }
+  });
+  await page.setContent('<div id="root"></div>');
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+}
+
+async function exercise(page) {
+  page.setDefaultTimeout(5000);
+  await page.locator('input[data-id="left"]').fill("retained");
+  await page.locator('input[data-id="other"]').fill("other-value");
+  for (const id of ["a", "b", "c"]) {
+    await page.locator(`input[data-id="${id}"]`).fill("edited-" + id);
+  }
+  await page.locator('[data-id="b"]').focus();
+  const states = [];
+  for (let step = 0; step <= 5; step++) {
+    if (step) await page.locator("#advance").evaluate(button => button.click());
+    await page.locator(`#advance[data-step="${step}"]`).waitFor();
+    await page.locator("#measure").evaluate(button => button.click());
+    await page.locator(`output[data-step="${step}"]`).waitFor();
+    states.push(await page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return {
+        rows: Array.from(document.querySelectorAll("section input"), input => [input.dataset.id, input.value]),
+        choice: document.querySelector("input").value,
+        extra: document.querySelector("main input").value,
+        title: document.querySelector("input").title,
+        focus: document.activeElement.dataset.id ?? null,
+        hidden: document.querySelector("section").hidden,
+        disposals: Number(document.querySelector("output").textContent)
+      };
+    }));
+  }
+  return states;
+}
+
+test("keyed Blazor composition matches React across reorder, hide, show, unmount and remount", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "composition-"));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+  await buildHost(dir);
+  const host = startHost(dir);
+  try {
+    const url = await host.url;
+    const browser = await chromium.launch();
+    try {
+      const reference = await browser.newPage();
+      await renderReact(reference);
+      const expected = await exercise(reference);
+      const edited = [["a", "edited-a"], ["b", "edited-b"], ["c", "edited-c"]];
+      const reordered = [edited[1], edited[0], edited[2]];
+      assert.deepEqual(expected.map(state => state.rows),
+        [edited, reordered, reordered, reordered, [], [["b", ""], ["a", ""], ["c", ""]]]);
+      assert.deepEqual(expected.map(state => state.focus), ["b", "b", null, null, null, null]);
+      assert.deepEqual(expected.map(state => state.hidden), [false, false, true, false, false, false]);
+      assert.deepEqual(expected.map(state => state.disposals), [0, 0, 0, 0, 3, 3]);
+      assert.ok(expected.every(state => state.choice === "retained"));
+      assert.ok(expected.every(state => state.extra === "other-value"));
+      assert.deepEqual(expected.map(state => state.title),
+        ["initial", "default", "default", "default", "default", "default"]);
+      const page = await browser.newPage();
+      await page.goto(url);
+      assert.deepEqual(await exercise(page), expected);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    await host.stop();
+  }
+});

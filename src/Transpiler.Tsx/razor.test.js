@@ -45,6 +45,29 @@ test("a standalone Blazor consumer renders both branches and encodes literal and
   assert.deepEqual(result.files.map(f => f.relativePath), ["ActionButton.razor", "Status.razor", "Badge.razor"]);
   assert.deepEqual(result.components[0].parameterMap, { label: "Label", active: "Active", onClick: "OnClick" });
   assert.match(result.files[0].content, /@onclick=/);
+  const lines = render(t, result, `
+    foreach (var active in new[] { false, true })
+    {
+        var values = new Dictionary<string, object?>
+        {
+            [nameof(ActionButton.Active)] = active,
+            [nameof(ActionButton.Label)] = active ? "@{<b>} & \\"ok\\"" : "Start"
+        };
+        var view = await renderer.RenderComponentAsync<ActionButton>(ParameterView.FromDictionary(values));
+        Console.WriteLine(view.ToHtmlString());
+    }
+    var status = await renderer.RenderComponentAsync<Status>();
+    Console.WriteLine(status.ToHtmlString());`);
+  const literal = ' @code { &quot;x&quot; } &lt;em&gt;&amp;&lt;/em&gt;';
+  const label = '@{&lt;b&gt;} &amp; &quot;ok&quot;';
+  assert.deepEqual(lines, [
+    '<button title="Start">Off' + literal + '</button>',
+    '<button disabled title="' + label + '">' + label + literal + '</button>',
+    '<div hidden title="Ready"><svg viewBox="0 0 2 2"><path d="M0 1"></path></svg>Ready</div>'
+  ]);
+});
+
+function render(t, result, program) {
   const root = mkdtempSync(join(tmpdir(), "razor-consumer-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const file of result.files) writeFileSync(join(root, file.relativePath), file.content);
@@ -65,28 +88,139 @@ using var services = new ServiceCollection().AddLogging().BuildServiceProvider()
 await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
 await renderer.Dispatcher.InvokeAsync(async () =>
 {
-    foreach (var active in new[] { false, true })
-    {
-        var values = new Dictionary<string, object?>
-        {
-            [nameof(ActionButton.Active)] = active,
-            [nameof(ActionButton.Label)] = active ? "@{<b>} & \\"ok\\"" : "Start"
-        };
-        var view = await renderer.RenderComponentAsync<ActionButton>(ParameterView.FromDictionary(values));
-        Console.WriteLine(view.ToHtmlString());
-    }
-    var status = await renderer.RenderComponentAsync<Status>();
-    Console.WriteLine(status.ToHtmlString());
+${program}
 });`);
   const run = spawnSync("dotnet", ["run", "-c", "Release"], { cwd: root, encoding: "utf8", timeout: 120000 });
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  const literal = ' @code { &quot;x&quot; } &lt;em&gt;&amp;&lt;/em&gt;';
-  const label = '@{&lt;b&gt;} &amp; &quot;ok&quot;';
-  assert.deepEqual(run.stdout.trim().split(/\r?\n/), [
-    '<button title="Start">Off' + literal + '</button>',
-    '<button disabled title="' + label + '">' + label + literal + '</button>',
-    '<div hidden title="Ready"><svg viewBox="0 0 2 2"><path d="M0 1"></path></svg>Ready</div>'
+  return run.stdout.trim().split(/\r?\n/);
+}
+
+const frame = `export function Frame({children="empty", onClick}:{children?:React.ReactNode; onClick?:()=>void}) {
+  return <button onClick={onClick}>{children}</button>;
+}
+export function Wrapper({onClick}:{onClick?:()=>void}) {
+  return <Frame onClick={onClick}><span>OK</span></Frame>;
+}`;
+
+test("local references project content and preserve slot fallback and callbacks", t => {
+  const doc = read(frame);
+  doc.components.reverse();
+  const result = emit(doc);
+  assert.deepEqual(render(t, result, `
+    Console.WriteLine((await renderer.RenderComponentAsync<Wrapper>()).ToHtmlString());
+    Console.WriteLine((await renderer.RenderComponentAsync<Frame>()).ToHtmlString());`), [
+    "<button><span>OK</span></button>", "<button>empty</button>"
   ]);
+});
+
+test("forwarding missing values preserves child defaults and distinguishes false and empty", t => {
+  const result = emit(read(`
+    export function Target({children="none", title="default", active=true}:
+      {children?:React.ReactNode; title?:string; active?:boolean}) {
+      return <div hidden={active} title={title}>{children}</div>;
+    }
+    export function Relay({children, title, active}:
+      {children?:React.ReactNode; title?:string; active?:boolean}) {
+      return <Target title={title} active={active}>{children}</Target>;
+    }
+    export function Forward({on, active}:{on:boolean; active?:boolean}) {
+      return <Target active={on ? active : false}/>;
+    }`));
+  assert.deepEqual(render(t, result, `
+    Console.WriteLine((await renderer.RenderComponentAsync<Relay>()).ToHtmlString());
+    var values = new Dictionary<string, object?> { ["Title"] = "", ["Active"] = false };
+    var view = await renderer.RenderComponentAsync<Relay>(ParameterView.FromDictionary(values));
+    Console.WriteLine(view.ToHtmlString());
+    var args = new Dictionary<string, object?> { ["On"] = true };
+    Console.WriteLine((await renderer.RenderComponentAsync<Forward>(ParameterView.FromDictionary(args))).ToHtmlString());`), [
+    '<div hidden title="default">none</div>', '<div title="">none</div>', '<div hidden title="default">none</div>'
+  ]);
+});
+
+test("explicit keys outside lists are never silently discarded or rendered as HTML", () => {
+  const result = emit(read(`
+    export function Field(){ return <input key="a"/> }
+    export function Group(){ return <React.Fragment key="b"><span/></React.Fragment> }`), 1);
+  assert.deepEqual(result.files, []);
+  assert.deepEqual(result.diagnostics.map(d => d.code), ["react-key", "react-key"]);
+});
+
+test("unknown slots block dependent parents without suppressing independent exports", () => {
+  const doc = read(frame + button);
+  doc.components[0].content[0].children[0].name = "context";
+  const result = emit(doc, 1);
+  assert.deepEqual(result.files.map(file => file.relativePath), ["ActionButton.razor"]);
+  assert.deepEqual(result.diagnostics.map(d => d.code), ["unknown-slot-context", "blocked-component"]);
+});
+
+test("keyed components support both mount branches and reject duplicate keys", t => {
+  const result = emit(read(`
+    export function Item({label}:{label:string}) {return <li>{label}</li>}
+    export function Rows({items, mounted}:{items:string[]; mounted:boolean}) {
+      return <div>{mounted ? <ul>{items.map(item => <Item key={item} label={item}/>)}</ul> : <span>off</span>}</div>
+    }`));
+  const rows = result.files.find(f => f.relativePath === "Rows.razor");
+  assert.match(rows.content, /@key=/);
+  assert.deepEqual(render(t, result, `
+    async System.Threading.Tasks.Task Show(bool mounted, string[] items)
+    {
+        var args = new Dictionary<string, object?> { ["Items"] = items, ["Mounted"] = mounted };
+        var view = await renderer.RenderComponentAsync<Rows>(ParameterView.FromDictionary(args));
+        Console.WriteLine(view.ToHtmlString());
+    }
+    await Show(true, ["b", "a"]);
+    await Show(false, ["a", "a"]);
+    try { await Show(true, ["a", "a"]); }
+    catch (InvalidOperationException e) { Console.WriteLine(e.Message); }`), [
+    "<div><ul><li>b</li><li>a</li></ul></div>", "<div><span>off</span></div>", "duplicate-key"
+  ]);
+});
+
+test("guarded fragments keep sibling key scopes separate and preserve text", t => {
+  const result = emit(read(`export function Nested({on, items}:{on:boolean; items:string[]}) {
+    return <>{on && <>{items.map(x => <b key={x}>{x}</b>)}{items.map(y => <i key={y}>{y}</i>)}</>}</>
+  }`));
+  assert.deepEqual(render(t, result, `
+    var values = new Dictionary<string, object?> { ["Items"] = new[] { "x&y" }, ["On"] = true };
+    var view = await renderer.RenderComponentAsync<Nested>(ParameterView.FromDictionary(values));
+    Console.WriteLine(view.ToHtmlString());`), ["<b>x&amp;y</b><i>x&amp;y</i>"]);
+});
+
+test("SVG text is preserved inside conditional and keyed code blocks", t => {
+  const result = emit(read(`export function Chart({on, items}:{on:boolean; items:string[]}) {
+    return <svg>{on && <text>Title</text>}{items.map(x => <text key={x}>{x}</text>)}</svg>
+  }`));
+  assert.deepEqual(render(t, result, `
+    var values = new Dictionary<string, object?> { ["Items"] = new[] { "x" }, ["On"] = true };
+    var view = await renderer.RenderComponentAsync<Chart>(ParameterView.FromDictionary(values));
+    Console.WriteLine(view.ToHtmlString());`), ["<svg><text>Title</text><text>x</text></svg>"]);
+});
+
+test("list mutations cannot silently change the order used for rendering", () => {
+  const result = emit(read(`export function Sorted({items}:{items:string[]}) {
+    items.sort();
+    return <div>{items.map(item => <i key={item}>{item}</i>)}</div>;
+  }`), 1);
+  assert.deepEqual(result.files, []);
+});
+
+test("component cycles are diagnosed before emitting recursive markup", () => {
+  const result = emit(read("export function Recursive(){return <Recursive/>}"), 1);
+  assert.deepEqual(result.files, []);
+  assert.equal(result.diagnostics[0].code, "component-cycle");
+});
+
+test("shared slots are forwarded once or diagnosed when their identity cannot be guaranteed", () => {
+  const result = emit(read(`
+    export function Direct({children, on}:{children:React.ReactNode; on:boolean}) {
+      return on ? <>{children}</> : <>{children}</>;
+    }
+    export function NestedSlot({children, on}:{children:React.ReactNode; on:boolean}) {
+      return on ? <div>{children}</div> : <div>{children}</div>;
+    }`), 1);
+  assert.deepEqual(result.files.map(file => file.relativePath), ["Direct.razor"]);
+  assert.equal(result.files[0].content.match(/@\(ChildContent\)/g).length, 1);
+  assert.equal(result.diagnostics[0].code, "unsupported-slot-identity");
 });
 
 test("case insensitive collisions are resolved consistently for parameters and file names", () => {

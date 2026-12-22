@@ -206,6 +206,39 @@ internal static class ComponentValidator
                     ValidateExpression(expressionNode.Expression, parameters, $"{nodePath}.expression");
                     break;
 
+                case ConditionalNode conditional:
+                    ValidateExpression(conditional.Condition, parameters, $"{nodePath}.condition");
+                    ValidateNodes(conditional.WhenTrue, $"{nodePath}.whenTrue", nodeIds, parameters,
+                        componentsById, parametersByComponent);
+                    ValidateNodes(conditional.WhenFalse, $"{nodePath}.whenFalse", nodeIds, parameters,
+                        componentsById, parametersByComponent);
+                    break;
+
+                case KeyedListNode list:
+                    if (!parameters.TryGetValue(list.Items, out var items))
+                    {
+                        throw new UiModelException("unknown-reference", $"{nodePath}.items");
+                    }
+
+                    if (items.Kind != ComponentParameterKind.TextList)
+                    {
+                        throw new UiModelException("incompatible-attribute", $"{nodePath}.items");
+                    }
+
+                    if (parameters.ContainsKey(list.Item))
+                    {
+                        throw new UiModelException("duplicate-id", $"{nodePath}.item");
+                    }
+
+                    var scope = new Dictionary<string, ComponentParameter>(parameters, StringComparer.Ordinal)
+                    {
+                        [list.Item] = new ComponentParameter(list.Item, ComponentParameterKind.Text, true,
+                            AttributeValue.Absent.Instance, list.Span)
+                    };
+                    ValidateNodes(list.Content, $"{nodePath}.content", nodeIds, scope,
+                        componentsById, parametersByComponent);
+                    break;
+
                 case ElementNode elementNode:
                     ValidateElementAttributes(elementNode, parameters, $"{nodePath}.attributes");
                     ValidateEvents(elementNode.Events, parameters, null, $"{nodePath}.events");
