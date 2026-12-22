@@ -86,14 +86,45 @@ public static class ComponentReader
 
     private static ComponentModel ReadComponent(JsonElement element, string path)
     {
-        CheckFields(element, path, "id", "exportName", "parameters", "content", "diagnostics", "span");
+        CheckFields(element, path, "id", "exportName", "parameters", "states", "content", "diagnostics", "span");
         var id = ReadNonBlankString(Required(element, "id", path), $"{path}.id");
         var exportName = ReadIdentifierString(Required(element, "exportName", path), $"{path}.exportName");
         var parameters = ReadParameters(Required(element, "parameters", path), $"{path}.parameters", out var expressionParameters);
+        var states = element.TryGetProperty("states", out var stateArray)
+            ? ReadStates(stateArray, $"{path}.states", expressionParameters)
+            : [];
         var content = ReadNodes(Required(element, "content", path), expressionParameters, $"{path}.content");
         var diagnostics = ReadDiagnostics(Required(element, "diagnostics", path), $"{path}.diagnostics");
         var span = ReadSpan(Required(element, "span", path), $"{path}.span");
-        return new ComponentModel(id, exportName, parameters, content, diagnostics, span);
+        return new ComponentModel(id, exportName, parameters, content, diagnostics, span, states);
+    }
+
+    private static List<FlagState> ReadStates(JsonElement element, string path, Dictionary<string, Type> parameters)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            throw Structure(path);
+        }
+
+        var states = new List<FlagState>();
+        foreach (var item in element.EnumerateArray())
+        {
+            var itemPath = $"{path}[{states.Count}]";
+            CheckFields(item, itemPath, "name", "initial", "span");
+            states.Add(new FlagState(
+                ReadIdentifierString(Required(item, "name", itemPath), $"{itemPath}.name"),
+                ExpressionReader.ReadNode<bool>(Required(item, "initial", itemPath), parameters, $"{itemPath}.initial"),
+                ReadSpan(Required(item, "span", itemPath), $"{itemPath}.span")));
+        }
+
+        for (var i = 0; i < states.Count; i++)
+        {
+            if (!parameters.TryAdd(states[i].Name, typeof(bool)))
+            {
+                throw new ComponentReadException("duplicate-id", $"{path}[{i}].name");
+            }
+        }
+        return states;
     }
 
     private static List<ComponentParameter> ReadParameters(
@@ -171,6 +202,7 @@ public static class ComponentReader
             "flag" => ComponentParameterKind.Flag,
             "text-list" => ComponentParameterKind.TextList,
             "event" => ComponentParameterKind.Event,
+            "flag-event" => ComponentParameterKind.FlagEvent,
             _ => throw Structure(path)
         } : throw Structure(path);
 
@@ -413,11 +445,16 @@ public static class ComponentReader
         foreach (var item in element.EnumerateArray())
         {
             var itemPath = $"{path}[{index++}]";
-            CheckFields(item, itemPath, "name", "handlerParameter", "span");
+            CheckFields(item, itemPath, "name", "handlerParameter", "toggle", "span");
+            var toggle = item.TryGetProperty("toggle", out var value)
+                ? ReadIdentifierString(value, $"{itemPath}.toggle") : null;
+            var handler = Required(item, "handlerParameter", itemPath);
             events.Add(new UiEvent(
                 ReadNonBlankString(Required(item, "name", itemPath), $"{itemPath}.name"),
-                ReadIdentifierString(Required(item, "handlerParameter", itemPath), $"{itemPath}.handlerParameter"),
-                ReadSpan(Required(item, "span", itemPath), $"{itemPath}.span")));
+                toggle is not null && handler.ValueKind == JsonValueKind.String && handler.ValueEquals("")
+                    ? "" : ReadIdentifierString(handler, $"{itemPath}.handlerParameter"),
+                ReadSpan(Required(item, "span", itemPath), $"{itemPath}.span"),
+                toggle));
         }
 
         return events;

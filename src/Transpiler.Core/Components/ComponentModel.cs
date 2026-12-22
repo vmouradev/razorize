@@ -2,11 +2,14 @@ using Transpiler.Core.Expressions;
 
 namespace Transpiler.Core.Components;
 
+public sealed record FlagState(string Name, Expression<bool> Initial, SourceSpan Span);
+
 public sealed record ComponentModel
 {
     public string Id { get; }
     public string ExportName { get; }
     public IReadOnlyList<ComponentParameter> Parameters { get; }
+    public IReadOnlyList<FlagState> States { get; }
     public IReadOnlyList<UiNode> Content { get; }
     public IReadOnlyList<UiDiagnostic> Diagnostics { get; }
     public SourceSpan Span { get; }
@@ -17,7 +20,8 @@ public sealed record ComponentModel
         IEnumerable<ComponentParameter> parameters,
         IEnumerable<UiNode> content,
         IEnumerable<UiDiagnostic> diagnostics,
-        SourceSpan span)
+        SourceSpan span,
+        IEnumerable<FlagState>? states = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(exportName);
@@ -29,6 +33,7 @@ public sealed record ComponentModel
         Id = id;
         ExportName = exportName;
         Parameters = CopyNonNull(parameters, nameof(parameters));
+        States = CopyNonNull(states ?? [], nameof(states));
         Content = CopyNonNull(content, nameof(content));
         Diagnostics = CopyNonNull(diagnostics, nameof(diagnostics));
         Span = span;
@@ -171,14 +176,34 @@ internal static class ComponentValidator
 
             ValidateDefaultCycles(component.Parameters, defaultDependencies);
 
+            var scope = new Dictionary<string, ComponentParameter>(parameters, StringComparer.Ordinal);
+            var states = new HashSet<string>(StringComparer.Ordinal);
+            for (var j = 0; j < component.States.Count; j++)
+            {
+                var state = component.States[j];
+                var statePath = $"{basePath}.states[{j}]";
+                if (state.Initial is not (Literal<bool> or Reference<bool>))
+                {
+                    throw new UiModelException("incompatible-attribute", $"{statePath}.initial");
+                }
+
+                ValidateExpression(state.Initial, parameters, $"{statePath}.initial");
+                if (!scope.TryAdd(state.Name, new ComponentParameter(state.Name, ComponentParameterKind.Flag,
+                    true, AttributeValue.Absent.Instance, state.Span)))
+                {
+                    throw new UiModelException("duplicate-id", $"{statePath}.name");
+                }
+                states.Add(state.Name);
+            }
+
             var nodeIds = new HashSet<string>(StringComparer.Ordinal);
             ValidateNodes(
                 component.Content,
                 $"{basePath}.content",
                 nodeIds,
-                parameters,
+                scope,
                 componentsById,
-                parametersByComponent);
+                parametersByComponent, states);
         }
     }
 
@@ -188,7 +213,8 @@ internal static class ComponentValidator
         HashSet<string> nodeIds,
         Dictionary<string, ComponentParameter> parameters,
         Dictionary<string, ComponentModel> componentsById,
-        Dictionary<string, Dictionary<string, ComponentParameter>> parametersByComponent)
+        Dictionary<string, Dictionary<string, ComponentParameter>> parametersByComponent,
+        HashSet<string> states)
     {
         for (var i = 0; i < nodes.Count; i++)
         {
@@ -209,9 +235,9 @@ internal static class ComponentValidator
                 case ConditionalNode conditional:
                     ValidateExpression(conditional.Condition, parameters, $"{nodePath}.condition");
                     ValidateNodes(conditional.WhenTrue, $"{nodePath}.whenTrue", nodeIds, parameters,
-                        componentsById, parametersByComponent);
+                        componentsById, parametersByComponent, states);
                     ValidateNodes(conditional.WhenFalse, $"{nodePath}.whenFalse", nodeIds, parameters,
-                        componentsById, parametersByComponent);
+                        componentsById, parametersByComponent, states);
                     break;
 
                 case KeyedListNode list:
@@ -236,19 +262,19 @@ internal static class ComponentValidator
                             AttributeValue.Absent.Instance, list.Span)
                     };
                     ValidateNodes(list.Content, $"{nodePath}.content", nodeIds, scope,
-                        componentsById, parametersByComponent);
+                        componentsById, parametersByComponent, states);
                     break;
 
                 case ElementNode elementNode:
                     ValidateElementAttributes(elementNode, parameters, $"{nodePath}.attributes");
-                    ValidateEvents(elementNode.Events, parameters, null, $"{nodePath}.events");
+                    ValidateEvents(elementNode.Events, parameters, null, states, $"{nodePath}.events");
                     ValidateNodes(
                         elementNode.Children,
                         $"{nodePath}.children",
                         nodeIds,
                         parameters,
                         componentsById,
-                        parametersByComponent);
+                        parametersByComponent, states);
                     break;
 
                 case ComponentReferenceNode componentNode:
@@ -259,14 +285,14 @@ internal static class ComponentValidator
 
                     var targetParameters = parametersByComponent[componentNode.TargetComponentId];
                     ValidateComponentAttributes(componentNode.Attributes, parameters, targetParameters, $"{nodePath}.attributes");
-                    ValidateEvents(componentNode.Events, parameters, targetParameters, $"{nodePath}.events");
+                    ValidateEvents(componentNode.Events, parameters, targetParameters, states, $"{nodePath}.events");
                     ValidateNodes(
                         componentNode.Children,
                         $"{nodePath}.children",
                         nodeIds,
                         parameters,
                         componentsById,
-                        parametersByComponent);
+                        parametersByComponent, states);
                     break;
 
                 case SlotNode slotNode:
@@ -276,7 +302,7 @@ internal static class ComponentValidator
                         nodeIds,
                         parameters,
                         componentsById,
-                        parametersByComponent);
+                        parametersByComponent, states);
                     break;
             }
         }
@@ -376,7 +402,7 @@ internal static class ComponentValidator
             foreach (var parameter in targetParameters.Values)
             {
                 if (parameter.IsRequired &&
-                    parameter.Kind != ComponentParameterKind.Event &&
+                    parameter.Kind is not (ComponentParameterKind.Event or ComponentParameterKind.FlagEvent) &&
                     !providedPresent.Contains(parameter.Name))
                 {
                     throw new UiModelException("incompatible-attribute", path);
@@ -389,6 +415,7 @@ internal static class ComponentValidator
         IReadOnlyList<UiEvent> events,
         Dictionary<string, ComponentParameter> callerParameters,
         Dictionary<string, ComponentParameter>? targetParameters,
+        HashSet<string> states,
         string path)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -401,12 +428,30 @@ internal static class ComponentValidator
                 throw new UiModelException("duplicate-id", $"{eventPath}.name");
             }
 
+            if (item.Toggle is { } toggle)
+            {
+                if (!callerParameters.TryGetValue(toggle, out var source))
+                {
+                    throw new UiModelException("unknown-reference", $"{eventPath}.toggle");
+                }
+                if (targetParameters is not null || item.Name != "click" || source.Kind != ComponentParameterKind.Flag
+                    || states.Contains(toggle) != (item.HandlerParameter == ""))
+                {
+                    throw new UiModelException("incompatible-attribute", $"{eventPath}.toggle");
+                }
+                if (item.HandlerParameter == "")
+                {
+                    continue;
+                }
+            }
+
             if (!callerParameters.TryGetValue(item.HandlerParameter, out var handler))
             {
                 throw new UiModelException("unknown-reference", $"{eventPath}.handlerParameter");
             }
 
-            if (handler.Kind != ComponentParameterKind.Event)
+            var expected = item.Toggle is null ? ComponentParameterKind.Event : ComponentParameterKind.FlagEvent;
+            if (handler.Kind != expected && !(targetParameters is not null && handler.Kind == ComponentParameterKind.FlagEvent))
             {
                 throw new UiModelException("incompatible-attribute", $"{eventPath}.handlerParameter");
             }
@@ -418,7 +463,7 @@ internal static class ComponentValidator
                     throw new UiModelException("unknown-reference", $"{eventPath}.name");
                 }
 
-                if (targetEvent.Kind != ComponentParameterKind.Event)
+                if (targetEvent.Kind != handler.Kind)
                 {
                     throw new UiModelException("incompatible-attribute", $"{eventPath}.name");
                 }

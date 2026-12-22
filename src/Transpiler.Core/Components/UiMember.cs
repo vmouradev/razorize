@@ -5,7 +5,8 @@ public enum ComponentParameterKind
     Text,
     Flag,
     Event,
-    TextList
+    TextList,
+    FlagEvent
 }
 
 public sealed record ComponentParameter
@@ -47,7 +48,7 @@ public sealed record ComponentParameter
     private static bool IsCompatibleDefault(ComponentParameterKind kind, AttributeValue value) =>
         kind switch
         {
-            ComponentParameterKind.Event or ComponentParameterKind.TextList => value is AttributeValue.Absent,
+            ComponentParameterKind.Event or ComponentParameterKind.FlagEvent or ComponentParameterKind.TextList => value is AttributeValue.Absent,
             ComponentParameterKind.Text => value is AttributeValue.Absent
                 or AttributeValue.Empty
                 or AttributeValue.LiteralText
@@ -107,10 +108,20 @@ public sealed record UiEvent
     public string HandlerParameter { get; }
     public SourceSpan Span { get; }
 
-    public UiEvent(string name, string handlerParameter, SourceSpan span)
+    public string? Toggle { get; }
+
+    public UiEvent(string name, string handlerParameter, SourceSpan span, string? toggle = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        ArgumentException.ThrowIfNullOrWhiteSpace(handlerParameter);
+        if (toggle is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(toggle);
+        }
+        if (toggle is null || handlerParameter != "")
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(handlerParameter);
+        }
+        Toggle = toggle;
         ArgumentNullException.ThrowIfNull(span);
         Name = name;
         HandlerParameter = handlerParameter;
