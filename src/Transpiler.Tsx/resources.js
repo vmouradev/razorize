@@ -13,7 +13,7 @@ const redistributable = new Set(["MIT", "MIT-0", "ISC", "0BSD", "BSD-2-Clause", 
 const remote = /^\s*(?:https?:)?[\\/]{2}/i;
 const references = new Set(["href", "xlink:href"]);
 
-function allows(expression) {
+export function allows(expression) {
   const tokens = expression.match(/[()]|[^\s()]+/g) ?? [];
   let index = 0;
   function term() {
@@ -98,10 +98,11 @@ function visitElements(node, action) {
 
 function scopeIdentifiers(component, scope) {
   const names = new Map();
+  const prefix = `${scope}-${component.span.source.replace(/\.\w+$/, "").replace(/[^\w]+/g, "-")}`;
   visitElements(component.content, node => {
     const id = node.namespace === "svg" && node.attributes.find(item => item.name === "id");
     if (id) mapText(id.value, text => {
-      names.set(text, `${scope}-${component.exportName}-${text}`);
+      names.set(text, `${prefix}-${component.exportName}-${text}`);
       return text;
     });
   });
@@ -144,7 +145,22 @@ export async function convertResources(folder, { scope }) {
   const outputs = new Map();
   const byHash = new Map();
   const notices = new Map();
+  const sources = [];
+  function addNotices(source, noticeDirectory) {
+    if (!noticeDirectory) return;
+    for (const name of readdirSync(noticeDirectory).filter(item => /^(?:licen[cs]e|notice|copying)(?:\.\w+)?$/i.test(item)).sort()) {
+      const path = join(noticeDirectory, name);
+      const text = readText(path);
+      const id = relative(root, path).replaceAll("\\", "/");
+      if (text !== null) notices.set(id, { package: source.package, path: id, text });
+    }
+  }
   for (const { id, reader } of report.modules) {
+    if (["tsx", "jsx", "css"].includes(reader)) {
+      const { source, noticeDirectory } = provenance(root, id);
+      sources.push(source);
+      addNotices(source, noticeDirectory);
+    }
     if (reader !== "asset") continue;
     if (!media.has(extname(id).toLowerCase())) {
       warn("unsupported-resource", id, "This file type cannot be converted.");
@@ -165,14 +181,7 @@ export async function convertResources(folder, { scope }) {
     outputs.set(id, resource.output);
     if (!source.license) warn("missing-license", id, "No license was found for this resource.");
     else if (!allows(source.license)) warn("license-review", id, `License '${source.license}' needs a manual review.`);
-    if (noticeDirectory) {
-      for (const name of readdirSync(noticeDirectory).filter(item => /^(?:licen[cs]e|notice|copying)(?:\.\w+)?$/i.test(item)).sort()) {
-        const path = join(noticeDirectory, name);
-        const text = readText(path);
-        const id = relative(root, path).replaceAll("\\", "/");
-        if (text !== null) notices.set(id, { package: source.package, path: id, text });
-      }
-    }
+    addNotices(source, noticeDirectory);
   }
 
   function resolve(from, reference) {
@@ -244,6 +253,6 @@ export async function convertResources(folder, { scope }) {
   }
   return {
     isDistributable: diagnostics.length === 0,
-    resources: [...byHash.values()], notices: [...notices.values()], components, style, diagnostics
+    sources, resources: [...byHash.values()], notices: [...notices.values()], components, style, diagnostics
   };
 }

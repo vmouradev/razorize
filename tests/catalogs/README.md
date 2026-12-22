@@ -26,6 +26,8 @@ O primeiro teste também percorre painéis expansíveis por Tab, Shift+Tab, Ente
 
 Para o roteiro manual, abra um painel convertido e repita os passos com um leitor de tela. Confira se o nome, o estado expandido e a ordem de Tab são anunciados como na origem e se o foco continua visível.
 
+Outro teste executa `convert`, remove a pasta de origem, inicia a galeria gerada e confere no navegador o tema, os recursos e a troca de estado.
+
 Os testes fazem duas preparações em diretórios temporários distintos, com a mesma instalação de dependências. Comparam os nove hashes SHA-256 e exercitam as três implementações nos temas claro e escuro. Cada página recebe os arquivos em memória via Playwright, com rede offline e service workers bloqueados. O roteiro confere texto, cor de fundo, expansão, foco, teclado, clique e desativação da animação com movimento reduzido.
 
 O build grava `dist/{html,react,vue}/index.html`, os scripts, o CSS e `dist/sha256.json`. Abra cada página com `?theme=dark` para testar o tema escuro. O conteúdo de `dist` é local e inclui código das dependências durante a execução.

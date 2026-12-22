@@ -52,8 +52,8 @@ async function buildHost(dir) {
   execFileSync("dotnet", ["build", "-c", "Release", "--nologo"], { cwd: dir, timeout: 90000, stdio: "inherit" });
 }
 
-function startHost(dir) {
-  const child = spawn("dotnet", ["bin/Release/net11.0/Host.dll", "--urls", "http://127.0.0.1:0"],
+function startHost(dir, name = "Host") {
+  const child = spawn("dotnet", [`bin/Release/net11.0/${name}.dll`, "--urls", "http://127.0.0.1:0"],
     { cwd: dir, stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
   const closed = new Promise(resolve => child.once("close", resolve));
   const url = new Promise((resolve, reject) => {
@@ -64,9 +64,10 @@ function startHost(dir) {
       reject(new Error(`Blazor exited before startup (${code})`));
     });
     createInterface({ input: child.stdout }).on("line", line => {
-      if (line.startsWith("READY ")) {
+      const address = line.match(/(?:^READY |Now listening on: )(\S+)/)?.[1];
+      if (address) {
         clearTimeout(timer);
-        resolve(line.slice(6));
+        resolve(address);
       }
     });
   });
@@ -485,7 +486,7 @@ test("resources load once from the converted library without unexpected requests
     });
     assert.ok(loaded.fonts.length && loaded.fonts.every(name => name === "lib-Inter"));
     assert.deepEqual(loaded.images, [9, 9, 9, 9]);
-    assert.deepEqual(new Set(loaded.identifiers), new Set(["lib-Sample-g"]));
+    assert.deepEqual(new Set(loaded.identifiers), new Set(["lib-index-Sample-g"]));
     assert.deepEqual(requests.sort(), [...served.keys()].sort());
   } finally {
     await browser.close();
@@ -498,3 +499,56 @@ function withoutSize(entries) {
   return entries.map(([name, style]) => [name, ["html", "body", "main"].includes(name)
     ? Object.fromEntries(Object.entries(style).filter(([property]) => !layoutSizes.has(property))) : style]);
 }
+
+test("the generated gallery runs without the source and loads every library resource", async t => {
+  const [source, output] = await Promise.all(["convert-source-", "convert-output-"].map(name => mkdtemp(join(tmpdir(), name))));
+  t.after(() => Promise.all([source, output].map(path => rm(path, { recursive: true, force: true, maxRetries: 5 }))));
+  await cp(join(catalog, "node_modules/@fontsource-variable/inter"), join(source, "node_modules/inter"), { recursive: true });
+  await Promise.all(Object.entries({
+    "package.json": '{"name":"sample","main":"index.ts","license":"MIT"}',
+    "index.ts": 'export { default as Switch } from "./switch"; export { Badge } from "./badge";',
+    "icon.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path fill="red" d="M0 0h9v9H0z"/></svg>',
+    "switch.css": `@font-face { font-family: Inter; src: url(node_modules/inter/files/inter-latin-wght-normal.woff2) format("woff2") }
+      :root { --accent: rgb(1, 2, 3) } .switch { font-family: Inter; color: var(--accent); background: url(icon.svg) }`,
+    "switch.tsx": `import { useState } from "react"; import "./switch.css";
+      export default function Toggle({label}: {label: string}) {
+        const [on, setOn] = useState(false);
+        return <button className="switch" aria-pressed={on} onClick={() => setOn(!on)}>{label}</button>;
+      }`,
+    "badge.tsx": 'import icon from "./icon.svg"; export function Badge() { return <img src={icon} alt="Badge"/>; }'
+  }).map(([name, content]) => writeFile(join(source, name), content)));
+  const result = transpile(["convert", source, "--out", output, "--name", "MinhaUI"], "");
+  assert.deepEqual([result.isPromoted, result.isDistributable, result.diagnostics], [true, true, []]);
+  await rm(source, { recursive: true, force: true, maxRetries: 5 });
+  const gallery = join(output, "samples/Gallery");
+  execFileSync("dotnet", ["build", "-c", "Release", "--nologo", "-v", "quiet"], { cwd: gallery, timeout: 90000, stdio: "inherit" });
+  const host = startHost(gallery, "MinhaUI.Gallery");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const responses = [], errors = [];
+    page.on("response", response => responses.push([new URL(response.url()).pathname, response.status()]));
+    page.on("requestfailed", request => errors.push(request.url()));
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(await host.url);
+    const button = page.locator("#Switch button");
+    await button.waitFor();
+    for (let i = 0; i < 20 && await button.getAttribute("aria-pressed") !== "true"; i++) {
+      await button.click();
+      await page.waitForTimeout(100);
+    }
+    assert.equal(await button.getAttribute("aria-pressed"), "true");
+    assert.equal(await button.evaluate(element => getComputedStyle(element).color), "rgb(1, 2, 3)");
+    assert.equal(await page.locator("#Badge img").evaluate(async image => { await image.decode(); return image.naturalWidth; }), 9);
+    await page.evaluate(() => document.fonts.ready);
+    const loaded = responses.filter(([path]) => path.startsWith("/_content/minha-ui/"));
+    assert.deepEqual([...new Set(loaded.map(([path]) => path.replace(/-[0-9a-f]{16}(?=\.)/, "").split("/").at(-1)))].sort(),
+      ["icon.svg", "inter-latin-wght-normal.woff2", "minha-ui.css"]);
+    assert.deepEqual(responses.filter(([path, status]) => status >= 400 && path !== "/favicon.ico"), []);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await host.stop();
+  }
+});

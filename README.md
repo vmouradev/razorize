@@ -306,6 +306,23 @@ A condição exige um booleano. Os dois ramos devem coincidir com o tipo de resu
 
 Em caso de falha, `ExpressionReadException` fornece `Code` e `Path`. Os códigos são `invalid-json`, `duplicate`, `structure`, `unknown-reference`, `type` e `depth`. Uma condição textual, por exemplo, produz `type` em `$.expression.condition`.
 
+## Converter uma biblioteca
+
+O comando `convert` gera uma Razor Class Library a partir de uma biblioteca React local. Compile o emissor uma vez antes de usar.
+
+```powershell
+dotnet build tools/Transpiler.Inspect -c Release
+node src/Transpiler.Tsx/cli.js convert ./minha-biblioteca --out ./saida --name MinhaUI
+```
+
+A saída contém o projeto em `src/MinhaUI`, um consumidor de exemplo em `samples/Gallery`, `THIRD-PARTY-NOTICES.txt`, relatórios e `source.lock.json`, com os hashes da entrada, das regras e dos arquivos gerados. O nome define o namespace `MinhaUI.Components` e o escopo `minha-ui`. A biblioteca gerada não depende de Node nem de React.
+
+O comando compila tudo em uma pasta temporária, sem acessar a rede, e só então copia os arquivos para o destino. Se a compilação ou a cópia falhar, a versão anterior permanece. Arquivos que não vieram do conversor são preservados. Se um arquivo gerado foi editado, ou se um arquivo manual ocupa o mesmo caminho, a conversão para e informa `edited-file` ou `manual-file`. Arquivos gerados que deixaram de existir na origem são removidos quando não foram editados.
+
+O código de saída é 0 para conversão completa, 1 para falha de entrada, ferramenta ou conflito e 2 para cobertura incompleta. Com cobertura incompleta, somente os componentes convertidos entram na biblioteca, e `reports/conversion.json` lista os demais exports com o motivo. Pendências de licença não mudam o código de saída, mas deixam `isDistributable` falso.
+
+Um componente que usa outro definido em arquivo diferente ainda é bloqueado por `external-component`. O projeto gerado referencia `Microsoft.AspNetCore.App` e não funciona em Blazor WebAssembly.
+
 ## Compilação e testes
 
 Com o SDK .NET 11, execute na raiz do repositório.

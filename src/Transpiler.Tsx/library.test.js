@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { convertLibrary } from "./library.js";
+
+const cli = fileURLToPath(new URL("cli.js", import.meta.url));
+const approve = () => [];
+
+function folder(t, files = {}) {
+  const root = mkdtempSync(join(tmpdir(), "ui-library-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  return root;
+}
+
+function tree(root) {
+  return Object.fromEntries(readdirSync(root, { recursive: true }).filter(path => statSync(join(root, path)).isFile())
+    .map(path => [path.replaceAll("\\", "/"), readFileSync(join(root, path), "base64")]).sort(([a], [b]) => a < b ? -1 : 1));
+}
+
+function convert(source, output, name = "MinhaUI") {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, "convert", source, "--out", output, "--name", name]);
+    let text = "";
+    child.stdout.on("data", data => { text += data; });
+    child.stderr.on("data", data => { text += data; });
+    child.on("error", reject);
+    child.on("close", status => resolve({ status, ...JSON.parse(text) }));
+  });
+}
+
+const svg = color => `<svg xmlns="http://www.w3.org/2000/svg"><path fill="${color}" d="M0 0h9v9z"/></svg>`;
+const library = {
+  "package.json": '{"name":"sample","version":"1.0.0","main":"index.ts","license":"MIT","author":"Ana"}',
+  LICENSE: "MIT License text",
+  "index.ts": 'export { default as Card, Pill as Tag } from "./card"; export { default as Panel } from "./panel"; export { Pill } from "./card";',
+  "card.tsx": `import type { ReactNode } from "react"; import { useState } from "react"; import "./card.css"; import icon from "./icon.svg";
+    export default function Anything({title, open, items, onClose, onOpenChange, size = "sm", children}: {title: string; open: boolean;
+      items: string[]; onClose: () => void; onOpenChange: (value: boolean) => void; size?: "sm" | "lg"; children: ReactNode}) {
+      const [on, setOn] = useState(false);
+      return <div className="card" title={size} hidden={open} onClick={onClose}><Icon/><img src={icon} alt={title}/>
+        <button aria-pressed={on} onClick={() => setOn(!on)}>{title}</button>
+        <button onClick={() => onOpenChange(!open)}>x</button>{items.map(item => <b key={item}>{item}</b>)}{children}</div>;
+    }
+    export function Pill({text}: {text: string}) { return <span className="pill">{text}<Icon/></span>; }
+    function Icon() { return <svg><linearGradient id="g"/><path fill="url(#g)"/></svg>; }`,
+  "panel.tsx": `export default function Panel() { return <section><Icon/></section>; }
+    function Icon() { return <svg><linearGradient id="g"/><circle fill="url(#g)"/></svg>; }`,
+  "card.css": ":root { --accent: red } .card { color: var(--accent); background: url(icon.svg) } .pill { color: blue }",
+  "icon.svg": svg("red")
+};
+
+test("two clean destinations receive the same library, which builds without the source", { concurrency: true }, async t => {
+  const source = folder(t, library);
+  const outputs = [folder(t), join(folder(t), "new", "library")];
+  const results = await Promise.all(outputs.map(output => convert(source, output)));
+  for (const result of results) {
+    assert.equal(result.status, 0, JSON.stringify(result.diagnostics));
+    assert.equal(result.isPromoted, true);
+    assert.equal(result.isDistributable, true);
+    assert.deepEqual(result.totals, { exports: 4, complete: 4, blocked: 0 });
+  }
+  const files = tree(outputs[0]);
+  assert.deepEqual(tree(outputs[1]), files);
+  const text = path => Buffer.from(files[path], "base64").toString();
+  assert.ok(!Object.keys(files).some(path => /(?:^|\/)(?:bin|obj)\//.test(path)));
+  const content = Object.keys(files).map(text).join("\n");
+  for (const path of [source, ...outputs, tmpdir()]) {
+    assert.ok(!content.includes(path) && !content.includes(path.replaceAll("\\", "/")), path);
+  }
+  const names = Object.keys(files).filter(path => path.endsWith(".razor") && path.startsWith("src/")).map(path => path.split("/").at(-1));
+  assert.deepEqual(names, ["Card.razor", "CardIcon.razor", "PanelIcon.razor", "Panel.razor", "Pill.razor", "Tag.razor"].sort());
+  assert.ok(text("src/MinhaUI/Components/Panel.razor").includes("<PanelIcon"));
+  assert.ok(text("src/MinhaUI/Components/PanelIcon.razor").includes("circle"));
+  assert.ok(text("src/MinhaUI/Components/PanelIcon.razor").includes("minha-ui-panel-Icon-g"));
+  assert.ok(text("src/MinhaUI/Components/CardIcon.razor").includes("minha-ui-card-Icon-g"));
+  assert.match(text("THIRD-PARTY-NOTICES.txt"), /License: MIT[\s\S]*card\.tsx[\s\S]*MIT License text/);
+  const lock = JSON.parse(text("source.lock.json"));
+  assert.deepEqual(lock.files.map(item => item.path), Object.keys(files).filter(path => path !== "source.lock.json"));
+  assert.ok(lock.source.modules.some(item => item.path === "card.tsx"));
+
+  writeFileSync(join(outputs[0], "mine.txt"), "mine");
+  writeFileSync(join(outputs[0], "README.md"), "edited");
+  const edited = await convertLibrary(source, { output: outputs[0], name: "MinhaUI", compile: approve });
+  assert.equal(edited.exitCode, 1);
+  assert.deepEqual(edited.diagnostics.map(item => [item.code, item.source]), [["edited-file", "README.md"]]);
+  assert.equal(readFileSync(join(outputs[0], "README.md"), "utf8"), "edited");
+  assert.equal(readFileSync(join(outputs[0], "mine.txt"), "utf8"), "mine");
+});
+
+test("unsupported exports are counted and reported without entering the library", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"sample","main":"index.tsx"}',
+    "index.tsx": `import { useRef } from "react"; import { Other } from "./other";
+      export function Good() { return <p>ok</p>; }
+      export function Focus() { const ref = useRef(null); return <input ref={ref}/>; }
+      export function Remote() { return <img src="https://example.com/a.png"/>; }
+      export function Outer() { return <Other/>; }
+      export const size = 3;`,
+    "other.tsx": "export function Other() { return <i/>; }"
+  });
+  const output = folder(t);
+  const result = await convert(source, output);
+  assert.equal(result.status, 2, JSON.stringify(result.diagnostics));
+  assert.equal(result.isPromoted, true);
+  assert.equal(result.isDistributable, false);
+  assert.deepEqual(result.totals, { exports: 5, complete: 1, blocked: 4 });
+  const codes = Object.fromEntries(result.exports.map(item => [item.export, item.diagnostics.map(({ code }) => code)]));
+  assert.deepEqual(codes.Good, []);
+  assert.ok(codes.Focus.includes("unknown-hook"), codes.Focus);
+  assert.deepEqual(codes.Remote, ["external-url"]);
+  assert.deepEqual(codes.Outer, ["external-component"]);
+  assert.deepEqual(codes.size, ["not-a-component"]);
+  assert.deepEqual(readdirSync(join(output, "src/MinhaUI/Components")), ["Good.razor"]);
+});
+
+test("a failed build keeps the previous version", async t => {
+  const source = folder(t, library);
+  const output = folder(t);
+  assert.equal((await convertLibrary(source, { output, name: "MinhaUI", compile: approve })).exitCode, 0);
+  const before = tree(output);
+  writeFileSync(join(source, "panel.tsx"), "export default function Panel() { return <em/>; }");
+  const failed = await convertLibrary(source, { output, name: "MinhaUI", compile: () => [{ code: "build-failed", message: "x" }] });
+  assert.deepEqual([failed.exitCode, failed.isPromoted, failed.diagnostics[0].code], [1, false, "build-failed"]);
+  assert.deepEqual(tree(output), before);
+  const updated = await convertLibrary(source, { output, name: "MinhaUI", compile: approve });
+  assert.deepEqual(updated.removed, ["src/MinhaUI/Components/PanelIcon.razor"]);
+});
+
+test("invalid outputs and names are rejected before writing", async t => {
+  const parent = folder(t, { "file.txt": "x", ...Object.fromEntries(Object.entries(library).map(([path, text]) => ["lib/" + path, text])) });
+  const source = join(parent, "lib");
+  const before = tree(parent);
+  for (const output of [source, join(source, "out"), parent, "//server/share", join(parent, "file.txt")]) {
+    await assert.rejects(convertLibrary(source, { output, name: "MinhaUI", compile: approve }), { code: "invalid-output" }, output);
+  }
+  for (const name of ["minha", "../x", "A..B", "System.UI", "A B", ""]) {
+    await assert.rejects(convertLibrary(source, { output: join(parent, "out"), name, compile: approve }), { code: "invalid-name" }, name);
+  }
+  assert.deepEqual(tree(parent), before);
+  assert.equal(existsSync(join(parent, "out")), false);
+});

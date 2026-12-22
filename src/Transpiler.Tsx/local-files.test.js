@@ -117,3 +117,15 @@ test("the casing used to inform the root does not matter", t => {
     assert.equal(locate(`../${basename(root)}/Button`), "Button.ts");
   }
 });
+
+test("a stylesheet next to a component does not make its import ambiguous", t => {
+  const root = mkdtempSync(join(tmpdir(), "ui-siblings-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of ["index.tsx", "card.tsx", "card.css", "card.html", "theme.css"]) writeFileSync(join(root, name), "");
+  const files = localFiles(root);
+  assert.equal(files.id(files.locate(files.entry, "./card").path), "card.tsx");
+  assert.equal(files.id(files.locate(files.entry, "./card.css").path), "card.css");
+  assert.equal(files.id(files.locate(files.entry, "./theme").path), "theme.css");
+  writeFileSync(join(root, "card.ts"), "");
+  assert.throws(() => localFiles(root).locate(files.entry, "./card"), { code: "ambiguous-module" });
+});
