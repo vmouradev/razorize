@@ -25,6 +25,12 @@ public sealed record RazorEmitOptions
         StyleScope = styleScope;
     }
 
+    public static bool IsValidNamespace(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return RazorNameMapper.IsValidNamespace(value);
+    }
+
     public static bool IsValidStyleScope(string scope)
     {
         ArgumentNullException.ThrowIfNull(scope);

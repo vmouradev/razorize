@@ -7,8 +7,9 @@ using var input = Console.OpenStandardInput();
 using var buffer = new MemoryStream();
 input.CopyTo(buffer);
 
-var styleScope = args is ["--razor", "--scope", var scope] && RazorEmitOptions.IsValidStyleScope(scope) ? scope : null;
-var isRazor = args is ["--razor"] || styleScope is not null;
+var styleScope = args is ["--razor", "--scope", var scope, ..] && RazorEmitOptions.IsValidStyleScope(scope) ? scope : null;
+var razorNamespace = args is [_, _, _, "--namespace", var name] && RazorEmitOptions.IsValidNamespace(name) ? name : null;
+var isRazor = args is ["--razor"] || styleScope is not null && (args.Length == 3 || razorNamespace is not null);
 var isComponentMode = isRazor || args is ["--component"];
 if (args.Length > 0 && !isComponentMode)
 {
@@ -23,7 +24,7 @@ if (isComponentMode)
         var document = ComponentReader.Read(buffer.ToArray());
         if (isRazor)
         {
-            var result = RazorEmitter.Emit(document.Module, new RazorEmitOptions(styleScope: styleScope));
+            var result = RazorEmitter.Emit(document.Module, new RazorEmitOptions(razorNamespace ?? RazorEmitOptions.DefaultNamespace, styleScope));
             var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter<RazorConversionStatus>(
                 JsonNamingPolicy.CamelCase));
