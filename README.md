@@ -18,6 +18,16 @@ O núcleo representa expressões tipadas e o modelo intermediário de componente
 
 `ComponentEquivalence.AreEquivalent` permite comparar dois modelos produzidos por origens distintas (como TSX e Vue), ignorando intervalos de origem e identificadores internos de nós/componentes e resolvendo referências entre componentes pelo nome exportado de destino.
 
+## Leitor React e TSX para componentes
+
+Use `--component` (com `--source <arquivo>` opcional) em `src/Transpiler.Tsx/cli.js` para converter componentes funcionais TSX com props, valores padrão, spread suportado, `children`, HTML/SVG, aliases de exportação e símbolos importados para o documento JSON v1 aceito por `Transpiler.Json.ComponentReader`.
+
+```powershell
+$tsx | node src/Transpiler.Tsx/cli.js --component --source src/ActionButton.tsx | dotnet tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll --component
+```
+
+O leitor preserva ordem de precedência dos atributos (expandindo spreads com conjunto finito de chaves conhecido e mantendo spreads desconhecidos como opacos na posição original), conserva handlers de eventos (referência de parâmetro como `UiEvent` ou handler inline como `opaque-handler`), traduz `children` para `SlotNode("default")` e diagnostica hooks (`unknown-hook`), funções de renderização (`unknown-render-function`) e componentes importados externos (`external-component`) sem executar o módulo React.
+
 ## Exemplo
 
 ```csharp
