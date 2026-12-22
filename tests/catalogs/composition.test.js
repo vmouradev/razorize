@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -361,6 +361,65 @@ test("isolated styles match the original in every width, theme and state without
         ? getComputedStyle(document.querySelector("main button")).color
         : getComputedStyle(document.querySelector("main section")).backgroundColor, name === "plain"), "rgb(1, 2, 3)");
     }));
+  } finally {
+    await browser.close();
+  }
+});
+
+test("resources load once from the converted library without unexpected requests", async t => {
+  const library = await mkdtemp(join(tmpdir(), "resources-library-"));
+  const dir = await mkdtemp(join(tmpdir(), "resources-host-"));
+  t.after(() => Promise.all([library, dir].map(path => rm(path, { recursive: true, force: true, maxRetries: 5 }))));
+  const icon = color => `<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path fill="${color}" d="M0 0h9v9H0z"/></svg>`;
+  await cp(join(catalog, "node_modules/@fontsource-variable/inter"), join(library, "node_modules/inter"), { recursive: true });
+  for (const folder of ["a", "b"]) await mkdir(join(library, folder));
+  const face = path => `@font-face { font-family: Inter; font-weight: 100 900; src: url(${path}) format("woff2") }`;
+  const font = "../node_modules/inter/files/inter-latin-wght-normal.woff2";
+  await Promise.all(Object.entries({
+    "package.json": '{"name":"sample","main":"index.tsx","license":"MIT"}',
+    "a/icon.svg": icon("red"), "b/icon.svg": icon("blue"),
+    "a/a.css": face(font) + ".x { font-family: Inter; background: url(icon.svg) }",
+    "b/b.css": face(font) + ".y { font-family: Inter; font-weight: 700 }",
+    "index.tsx": `import "./a/a.css"; import "./b/b.css"; import one from "./a/icon.svg"; import two from "./b/icon.svg";
+      export function Sample({disabled}:{disabled:boolean}) {
+        return <p><img src={one}/><img src={two}/><b className="x" hidden={disabled}>x</b><b className="y">y</b>
+          <svg width="9" height="9"><linearGradient id="g"><stop stopColor="lime"/></linearGradient><path fill="url(#g)" d="M0 0h9v9H0z"/></svg></p>;
+      }`
+  }).map(([name, content]) => writeFile(join(library, name), content)));
+  const result = transpile(["resources", library, "--scope", "lib"], "");
+  assert.deepEqual(result.diagnostics, []);
+  assert.deepEqual(result.resources.map(item => item.sources[0].license).sort(), ["MIT", "MIT", "OFL-1.1"]);
+  assert.ok(result.notices.some(item => item.path.endsWith("inter/LICENSE")));
+  const html = await renderStatic(dir, "lib", result.components[0].document);
+  const served = new Map([["/", ["text/html", "<!doctype html><base href='/'><link rel=stylesheet href='_content/lib/lib.css'>" + html]]]);
+  served.set("/_content/lib/lib.css", ["text/css", result.style.css]);
+  for (const { output, sources } of result.resources) {
+    served.set("/_content/lib/" + output,
+      [output.endsWith(".svg") ? "image/svg+xml" : "font/woff2", await readFile(join(library, sources[0].path))]);
+  }
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const requests = [];
+    await page.route("**/*", route => {
+      const path = new URL(route.request().url()).pathname;
+      requests.push(path);
+      const [contentType, body] = served.get(path) ?? [];
+      return body ? route.fulfill({ contentType, body }) : route.abort();
+    });
+    await page.goto("http://library.test/");
+    const loaded = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return {
+        fonts: [...document.fonts].filter(face => face.status === "loaded").map(face => face.family.replaceAll('"', "")),
+        images: Array.from(document.images, image => image.naturalWidth),
+        identifiers: Array.from(document.querySelectorAll("svg [id]"), item => item.id)
+      };
+    });
+    assert.ok(loaded.fonts.length && loaded.fonts.every(name => name === "lib-Inter"));
+    assert.deepEqual(loaded.images, [9, 9, 9, 9]);
+    assert.deepEqual(new Set(loaded.identifiers), new Set(["lib-Sample-g"]));
+    assert.deepEqual(requests.sort(), [...served.keys()].sort());
   } finally {
     await browser.close();
   }

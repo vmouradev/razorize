@@ -21,6 +21,8 @@ const conditional = new Set(["media", "supports", "container", "layer", "startin
 const pageTargets = ["html", "body", "theme"];
 const customName = /var\(\s*(--[\w-]+)/g;
 
+const genericFonts = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-[\w-]+|math|emoji|fangsong|inherit|initial|unset|revert|revert-layer|caption|icon|menu|message-box|small-caption|status-bar|-apple-system|blinkmacsystemfont)$/i;
+const fontSize = /(?:^|\s)(?:[\d.]+(?:[a-z]+|%)|(?:x+-)?(?:small|large)|medium|smaller|larger|\S*\))(?:\s*\/\s*\S+)?\s+/i;
 const isKeyframes = node => /^(?:-\w+-)?keyframes$/i.test(node.name);
 const isAlternative = node => node.type === "pseudo" && /^:(?:is|where)$/i.test(node.value);
 const isShadowOrGlobal = node => node.type === "pseudo" &&
@@ -92,27 +94,47 @@ export function collectClasses(components) {
   return { classes: [...classes].sort(), diagnostics };
 }
 
-export async function convertStyles(source, { scope, classes = [] } = {}) {
-  if (!/^[a-z][a-z0-9-]*$/.test(scope ?? "")) {
-    throw Object.assign(new Error("Scope must start with a letter and use lowercase letters, digits or hyphens."),
-      { code: "option", line: 1, column: 1 });
-  }
+export function checkScope(scope) {
+  if (/^[a-z][a-z0-9-]*$/.test(scope ?? "")) return;
+  throw Object.assign(new Error("Scope must start with a letter and use lowercase letters, digits or hyphens."),
+    { code: "option", line: 1, column: 1 });
+}
+
+function familyName(text) {
+  return text.trim().replace(/^(["'])(.*)\1$/s, "$2").replace(/\s+/g, " ");
+}
+
+export async function convertStyles(input, { scope, classes = [], resolveUrl } = {}) {
+  checkScope(scope);
   const diagnostics = [];
-  const isTailwind = /@import\s+["']tailwindcss|@tailwind\b/.test(source);
+  const sheets = typeof input === "string" ? [{ source: null, css: input }] : input;
+  const tailwindSheets = new Set(sheets.filter(sheet => /@import\s+["']tailwindcss|@tailwind\b/.test(sheet.css)));
+  const isTailwind = tailwindSheets.size > 0;
+  const origins = new Map();
   function report(code, message, node) {
-    const start = isTailwind ? undefined : node?.source?.start;
-    diagnostics.push({ code, line: start?.line ?? 1, column: start?.column ?? 1, message });
+    const sheet = origins.get(node?.source?.input);
+    const start = tailwindSheets.has(sheet) ? undefined : node?.source?.start;
+    diagnostics.push({
+      code, ...(sheet?.source ? { source: sheet.source } : {}), line: start?.line ?? 1, column: start?.column ?? 1, message
+    });
   }
 
-  let root;
-  try {
-    root = postcss.parse(isTailwind ? await expandTailwind(source, classes) : source);
-  } catch (error) {
-    if (error.name === "CssSyntaxError" && !isTailwind) {
-      throw Object.assign(new Error("Invalid CSS."), { code: "invalid-css", line: error.line, column: error.column });
+  const root = postcss.root();
+  for (const sheet of sheets) {
+    const isExpanded = tailwindSheets.has(sheet);
+    try {
+      const parsed = postcss.parse(isExpanded ? await expandTailwind(sheet.css, classes) : sheet.css);
+      origins.set(parsed.source.input, sheet);
+      root.append(parsed.nodes);
+    } catch (error) {
+      if (error.name === "CssSyntaxError" && !isExpanded) {
+        throw Object.assign(new Error("Invalid CSS."),
+          { code: "invalid-css", source: sheet.source, line: error.line, column: error.column });
+      }
+      diagnostics.push({
+        code: "unsupported-tailwind", ...(sheet.source ? { source: sheet.source } : {}), line: 1, column: 1, message: error.message
+      });
     }
-    report("unsupported-tailwind", error.message);
-    root = postcss.root();
   }
 
   const marker = `[data-ui="${scope}"]`;
@@ -123,7 +145,9 @@ export async function convertStyles(source, { scope, classes = [] } = {}) {
   const states = new Set();
   const themes = new Set();
   const resources = new Set();
+  const resolvedUrls = new Set();
   const names = new Set();
+  const ids = new Set();
   const layers = new Set();
   const pageStyles = [];
   const pageRules = Object.fromEntries(pageTargets.map(target => [target, []]));
@@ -144,15 +168,39 @@ export async function convertStyles(source, { scope, classes = [] } = {}) {
     return false;
   }
 
-  const animated = new Set();
-  root.walkDecls(/^(?:-\w+-)?animation(?:-name)?$/i, decl => {
-    for (const [, name] of decl.value.matchAll(customName)) animated.add(name);
-  });
-  for (let size = -1; size !== animated.size;) {
-    size = animated.size;
-    root.walkDecls(/^--/, decl => {
-      if (animated.has(decl.prop)) for (const [, name] of decl.value.matchAll(customName)) animated.add(name);
+  function variablesOf(property) {
+    const variables = new Set();
+    root.walkDecls(property, decl => {
+      for (const [, name] of decl.value.matchAll(customName)) variables.add(name);
     });
+    for (let size = -1; size !== variables.size;) {
+      size = variables.size;
+      root.walkDecls(/^--/, decl => {
+        if (variables.has(decl.prop)) for (const [, name] of decl.value.matchAll(customName)) variables.add(name);
+      });
+    }
+    return variables;
+  }
+  const animated = variablesOf(/^(?:-\w+-)?animation(?:-name)?$/i);
+  const fontVariables = variablesOf(/^font(?:-family)?$/i);
+  const isFace = decl => decl.parent.type === "atrule" && decl.parent.name === "font-face";
+  const declaredFonts = new Map();
+  const externalFonts = new Set();
+  root.walkDecls(/^font-family$/i, decl => {
+    if (isFace(decl)) declaredFonts.set(familyName(decl.value).toLowerCase(), familyName(decl.value));
+  });
+
+  function scopeFonts(value, isShorthand) {
+    return postcss.list.comma(value).map((item, index) => {
+      const prefix = isShorthand && index === 0 ? item.match(fontSize) : null;
+      if (isShorthand && index === 0 && !prefix) return item;
+      const start = prefix ? prefix.index + prefix[0].length : 0;
+      const name = familyName(item.slice(start));
+      const declared = declaredFonts.get(name.toLowerCase());
+      if (declared) return item.slice(0, start) + `"${scope}-${declared}"`;
+      if (name && !genericFonts.test(name) && !/[(!]/.test(name)) externalFonts.add(name);
+      return item;
+    }).join(", ");
   }
 
   root.walkDecls(decl => {
@@ -160,13 +208,26 @@ export async function convertStyles(source, { scope, classes = [] } = {}) {
       decl.value = decl.value.replace(/((?:^|[\s,])["']?)([\w-]+)(?=$|[\s,)"'])/g,
         (match, before, name) => keyframes.has(name) ? `${before}${scope}-${name}` : match);
     }
+    const property = decl.prop.toLowerCase();
+    if (property === "font-family" || property === "font" || fontVariables.has(decl.prop)) {
+      decl.value = isFace(decl) ? `"${scope}-${familyName(decl.value)}"`
+        : scopeFonts(decl.value, property === "font" || (property !== "font-family" && fontSize.test(decl.value)));
+    }
+    decl.value = decl.value.replace(/url\(\s*(["']?)(.*?)\1\s*\)/gi, (match, quote, reference) => {
+      const resolved = /^(?:data:|#|(?:https?:)?\/\/)/i.test(reference) ? null : resolveUrl?.(reference, origins.get(decl.source.input)?.source);
+      if (!resolved) return match;
+      resources.add(reference);
+      resolvedUrls.add(resolved);
+      return `url("${resolved}")`;
+    });
     for (const [, , reference] of [
       ...decl.value.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi),
-      ...(/image-set\(/i.test(decl.value) ? decl.value.matchAll(/(?<!url\(\s*|type\(\s*)(["'])(.*?)\1/gi) : [])
+      ...(/image-set\(/i.test(decl.value) ? decl.value.replace(/(?:url|type)\(.*?\)/gi, "").matchAll(/(["'])(.*?)\1/g) : [])
     ]) {
-      if (/^(?:data:|#)/i.test(reference)) continue;
+      if (/^(?:data:|#)/i.test(reference) || resolvedUrls.has(reference)) continue;
       resources.add(reference);
-      report("unresolved-resource", `Resource '${reference}' must be resolved before distribution.`, decl);
+      if (/^(?:https?:)?\/\//i.test(reference)) report("external-url", `Address '${reference}' is remote.`, decl);
+      else report("unresolved-resource", `Resource '${reference}' must be resolved before distribution.`, decl);
     }
     if (decl.prop.startsWith(`--${scope}-`) || new RegExp(`var\\(\\s*--${scope}-`).test(decl.value)) {
       report("token-collision", `Custom properties starting with '--${scope}-' are reserved for consumer overrides.`, decl);
@@ -255,6 +316,7 @@ export async function convertStyles(source, { scope, classes = [] } = {}) {
     const pages = new Map();
     const tree = selectorParser().astSync(rule.selector);
     tree.walkPseudos(node => { if (!selectorParser.isPseudoElement(node) && !node.nodes.length && node.value !== ":root") states.add(node.value); });
+    tree.walkIds(node => { ids.add(node.value); });
     tree.walkClasses(node => { names.add(node.value); });
     const selectors = tree.nodes.filter(selector =>
       tree.nodes.length === 1 || !subject(selector).some(node => node.value === ":host"));
@@ -315,7 +377,8 @@ export async function convertStyles(source, { scope, classes = [] } = {}) {
     inventory: {
       tailwind: isTailwind ? packages("tailwindcss/package.json").version : null,
       tokens: [...tokens.values()], themes: [...themes], conditions: [...conditions], states: [...states].sort(),
-      keyframes: [...keyframes], resources: [...resources], classes: [...known].sort(),
+      keyframes: [...keyframes], fonts: { declared: [...declaredFonts.values()], external: [...externalFonts].sort() },
+      ids: [...ids].sort(), resources: [...resources], classes: [...known].sort(),
       unmatchedClasses: [...known].filter(name => !names.has(name)).sort(), pageStyles
     },
     diagnostics

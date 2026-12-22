@@ -3,6 +3,7 @@ import { analyzeBindings, readExpression } from "./reader.js";
 import { optimizeSource } from "./optimizer.js";
 import { inventory } from "./inventory.js";
 import { readReactComponents } from "./react-reader.js";
+import { convertResources } from "./resources.js";
 import { collectClasses, convertStyles } from "./styles.js";
 
 function inspect(source, mode, extraArgs) {
@@ -48,6 +49,14 @@ async function run([mode, folder, ...args]) {
       process.exitCode = 1;
       return { diagnostics: [{ code: error.code ?? "invalid-input" }] };
     }
+  }
+  if (mode === "resources") {
+    if (!folder || args.length !== 2 || args[0] !== "--scope") {
+      throw Object.assign(new Error("Usage: resources <folder> --scope <name>"), { code: "option", line: 1, column: 1 });
+    }
+    const result = await convertResources(folder, { scope: args[1] });
+    if (!result.isDistributable) process.exitCode = 1;
+    return result;
   }
   const source = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(0));
   const extraArgs = folder ? [folder, ...args] : [];

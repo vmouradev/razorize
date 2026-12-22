@@ -130,7 +130,21 @@ export function Button({size = "sm", active}: {size?: "sm" | "lg"; active: boole
 }
 ```
 
-Classes montadas com valores desconhecidos geram `dynamic-class`. Seletores que não podem ser isolados, recursos externos ao CSS e mudanças no tamanho de fonte da raiz também geram diagnósticos. O isolamento protege os elementos do consumidor. Regras globais do consumidor, como `h1 { color: green }`, ainda alcançam os componentes, e propriedades que a biblioteca não declara continuam sendo herdadas da página.
+Classes montadas com valores desconhecidos geram `dynamic-class`. Seletores que não podem ser isolados, imagens e fontes não resolvidas e mudanças no tamanho de fonte da raiz também geram diagnósticos. O isolamento protege os elementos do consumidor. Regras globais do consumidor, como `h1 { color: green }`, ainda alcançam os componentes, e propriedades que a biblioteca não declara continuam sendo herdadas da página.
+
+## Imagens, fontes e licenças
+
+O comando `resources` percorre uma biblioteca local, resolve imagens e fontes usadas em CSS e em imports TSX e devolve um JSON. Ele não copia arquivos, não altera a origem e não acessa a rede.
+
+```powershell
+node src/Transpiler.Tsx/cli.js resources ./minha-biblioteca --scope minha-ui
+```
+
+Cada item de `resources` informa o nome de saída, o SHA-256, o tamanho e as origens com licença, autoria e pacote. O nome inclui parte do hash. Arquivos idênticos geram uma saída, e ícones com o mesmo nome e bytes distintos permanecem separados. Os arquivos CSS são convertidos juntos, na ordem de import, e saem em `style`. Assim, um token, uma fonte ou uma animação pode ser declarado em um arquivo e usado em outro. O CSS aponta para `assets/` e o Razor para `_content/<escopo>/assets/`.
+
+A licença vem de um arquivo `.license` ao lado do recurso, no formato REUSE, ou do `package.json` mais próximo. `missing-license` indica ausência de licença, e `license-review` indica uma expressão SPDX fora da lista de licenças reconhecidas. `notices` reúne os textos de licença dos pacotes. O campo `isDistributable` fica falso quando há qualquer diagnóstico. A verificação lê a licença declarada e não substitui uma revisão jurídica.
+
+Famílias declaradas em `@font-face` e IDs de SVG embutido recebem o escopo no nome. As fontes usadas sem declaração aparecem em `fonts.external`. Endereços remotos geram `external-url`, e SVGs com scripts ou eventos geram `embedded-script`.
 
 ## Exemplo
 

@@ -1144,7 +1144,7 @@ function isAssignmentOperator(kind) {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
 }
 
-export function readReactComponents(source, sourceName = "input.tsx") {
+export function readReactComponents(source, sourceName = "input.tsx", { resolveAsset } = {}) {
   const file = ts.createSourceFile(sourceName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const syntaxError = file.parseDiagnostics[0];
   if (syntaxError) {
@@ -1221,6 +1221,10 @@ export function readReactComponents(source, sourceName = "input.tsx") {
         if (bound?.kind === "expr") {
           return bound.result;
         }
+        const imported = bound ? null : importsByLocal.get(node.text);
+        const asset = imported?.kind === "default" && !imported.isTypeOnly && node.text !== propsObjectName &&
+          resolveAsset?.(imported.specifier);
+        if (asset) return { isOk: true, type: "string", expression: { kind: "literal", value: asset } };
         return { isOk: false, code: "opaque-expression", message: `Unresolved identifier '${node.text}'.`, node };
       }
 
