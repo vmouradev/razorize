@@ -90,7 +90,9 @@ export function localFiles(folder) {
   const aliases = Object.entries(options.paths ?? {}).sort(([a], [b]) => b.length - a.length);
 
   function single(paths) {
-    const candidates = paths.filter(file);
+    const found = paths.filter(file);
+    const scripts = found.filter(path => !/\.(?:css|html)$/.test(path));
+    const candidates = scripts.length ? scripts : found;
     if (candidates.length > 1) fail("ambiguous-module");
     return candidates[0];
   }
