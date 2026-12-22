@@ -2,13 +2,21 @@ import { readFileSync } from "node:fs";
 import { analyzeBindings, readExpression } from "./reader.js";
 import { optimizeSource } from "./optimizer.js";
 import { inventory } from "./inventory.js";
+import { readReactComponents } from "./react-reader.js";
 
-function inspect(source, mode) {
+function inspect(source, mode, extraArgs) {
   switch (mode) {
     case undefined: return readExpression(source);
     case "--bindings": return analyzeBindings(source);
     case "--optimize": return readExpression(optimizeSource(source).source);
     case "--optimization-report": return optimizeSource(source);
+    case "--component": {
+      if (extraArgs.length === 0) return readReactComponents(source);
+      if (extraArgs.length === 2 && extraArgs[0] === "--source" && extraArgs[1]) {
+        return readReactComponents(source, extraArgs[1]);
+      }
+      throw Object.assign(new Error("Usage: --component [--source <file>]"), { code: "option", line: 1, column: 1 });
+    }
     default:
       throw Object.assign(new Error("Unknown option."), { code: "option", line: 1, column: 1 });
   }
@@ -29,7 +37,8 @@ function run([mode, folder, ...args]) {
     }
   }
   const source = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(0));
-  return inspect(source, mode);
+  const extraArgs = folder ? [folder, ...args] : [];
+  return inspect(source, mode, extraArgs);
 }
 
 try {

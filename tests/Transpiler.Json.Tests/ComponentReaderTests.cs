@@ -364,6 +364,44 @@ public sealed class ComponentReaderTests
         Assert.Equal("depth", error.Code);
     }
 
+    [Fact]
+    public void ReadsImportedSymbolsAndRejectsDuplicateLocalImportNames()
+    {
+        var withImports = $$$"""
+            {
+              "componentSchemaVersion": 1,
+              "expressionSchemaVersion": 1,
+              "imports": [
+                {"localName":"Icon","importedName":"default","specifier":"./icon","kind":"default","isTypeOnly":false,"span":{{{SpanJson()}}}},
+                {"localName":"Pill","importedName":"Badge","specifier":"./ui","kind":"named","isTypeOnly":false,"span":{{{SpanJson()}}}},
+                {"localName":"$","importedName":"default","specifier":"jquery","kind":"default","isTypeOnly":false,"span":{{{SpanJson()}}}}
+              ],
+              "diagnostics": [],
+              "components": []
+            }
+            """;
+
+        var document = Read(withImports);
+        Assert.Equal(3, document.Module.Imports.Count);
+        Assert.Equal(ImportBindingKind.Default, document.Module.Imports[0].Kind);
+        Assert.Equal("Badge", document.Module.Imports[1].ImportedName);
+        Assert.Equal("$", document.Module.Imports[2].LocalName);
+
+        var duplicateImports = $$$"""
+            {
+              "componentSchemaVersion": 1,
+              "expressionSchemaVersion": 1,
+              "imports": [
+                {"localName":"Icon","importedName":"default","specifier":"./icon","kind":"default","isTypeOnly":false,"span":{{{SpanJson()}}}},
+                {"localName":"Icon","importedName":"Icon","specifier":"./other","kind":"named","isTypeOnly":false,"span":{{{SpanJson()}}}}
+              ],
+              "diagnostics": [],
+              "components": []
+            }
+            """;
+        AssertError(duplicateImports, "duplicate-id", "$.imports[1].localName");
+    }
+
     private static void AssertError(string json, string code, string path)
     {
         var error = Assert.Throws<ComponentReadException>(() => Read(json));
