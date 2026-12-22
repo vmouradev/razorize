@@ -258,6 +258,15 @@ export function inventory(folder, selection = []) {
     else visit(entry, name);
   }
   if (entry.visited) detectCycles(entry);
+  const styles = [];
+  const ordered = new Set();
+  function orderStyles(item) {
+    if (ordered.has(item)) return;
+    ordered.add(item);
+    for (const { target } of item.edges) if (target?.visited) orderStyles(target);
+    if (item.reader === "css") styles.push(item.id);
+  }
+  if (entry.visited) orderStyles(entry);
   const packages = sorted(versions.keys()).map(name => {
     const list = sorted(versions.get(name));
     if (list.length > 1) warn("version-conflict", entry.id, name);
@@ -269,7 +278,7 @@ export function inventory(folder, selection = []) {
   const report = {
     schemaVersion: 1, name: files.manifest.name ?? null, version: files.manifest.version ?? null,
     entry: entry.id, exports: sorted(entry.names), selected: selection.length ? sorted(selection) : sorted(entry.names),
-    packages, modules, bytes: modules.reduce((sum, m) => sum + m.bytes, 0)
+    packages, modules, styles, bytes: modules.reduce((sum, m) => sum + m.bytes, 0)
   };
   report.revision = hash(JSON.stringify(report));
   report.diagnostics = diagnostics.filter(d => discovery.has(graph.get(d.source)) || graph.get(d.source)?.visited);

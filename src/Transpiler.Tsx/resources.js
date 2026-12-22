@@ -227,23 +227,23 @@ export async function convertResources(folder, { scope }) {
   }
 
   const classes = collectClasses(components.flatMap(item => item.document.components)).classes;
-  const styles = [];
-  for (const { id, reader } of report.modules) {
-    if (reader !== "css") continue;
+  let style = null;
+  if (report.styles.length) {
+    const sheets = report.styles.map(id => ({ source: id, css: files.read(join(root, id)).toString("utf8") }));
     try {
-      const result = await convertStyles(files.read(join(root, id)).toString("utf8"),
-        { scope, classes, resolveUrl: reference => resolve(id, reference) });
-      for (const { code, line, column, message } of result.diagnostics) warn(code, id, message, line, column);
+      const result = await convertStyles(sheets,
+        { scope, classes, resolveUrl: (reference, source) => resolve(source, reference) });
+      for (const { code, source, line, column, message } of result.diagnostics) warn(code, source ?? sheets[0].source, message, line, column);
       for (const name of result.inventory.ids.filter(item => identifiers.has(item))) {
-        warn("svg-id-selector", id, `Selector '#${name}' depends on a renamed SVG identifier.`);
+        warn("svg-id-selector", sheets[0].source, `Selector '#${name}' depends on a renamed SVG identifier.`);
       }
-      styles.push({ source: id, css: result.css, inventory: result.inventory });
+      style = { sources: report.styles, css: result.css, inventory: result.inventory };
     } catch (error) {
-      warn(error.code ?? "invalid-input", id, error.message, error.line, error.column);
+      warn(error.code ?? "invalid-input", error.source ?? sheets[0].source, error.message, error.line, error.column);
     }
   }
   return {
     isDistributable: diagnostics.length === 0,
-    resources: [...byHash.values()], notices: [...notices.values()], components, styles, diagnostics
+    resources: [...byHash.values()], notices: [...notices.values()], components, style, diagnostics
   };
 }

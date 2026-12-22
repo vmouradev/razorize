@@ -40,7 +40,7 @@ test("identical resources are emitted once and same-named variants stay distinct
   assert.match(red.output, /^assets\/icon-[0-9a-f]{16}\.svg$/);
   assert.notEqual(red.output, blue.output);
   assert.match(red.sha256, /^[0-9a-f]{64}$/);
-  const css = result.styles[0].css;
+  const css = result.style.css;
   assert.ok(css.includes(`url("${red.output}#x")`), css);
   assert.ok(css.includes(`url("${blue.output}")`), css);
   const [first, second] = result.components[0].document.components[0].content[0].children;
@@ -78,14 +78,14 @@ test("fonts receive the scope and undeclared families are reported", async t => 
       .a { font-family: inter, "Inter Tight", sans-serif } .b { font: 600 16px/1.5 Inter, serif } .c { font-family: var(--font) }
       .d { font: 16px My Inter }`
   }));
-  const { css } = result.styles[0];
+  const { css } = result.style;
   assert.match(css, /font-family: "lib-Inter"; src: url\("assets\/f-/);
   assert.ok(css.includes('font-family: "lib-Inter", "Inter Tight", sans-serif'), css);
   assert.ok(css.includes('font: 600 16px/1.5 "lib-Inter", serif'), css);
   assert.ok(css.includes('var(--lib-font, "lib-Inter", Brand)'), css);
   assert.ok(css.includes("var(--lib-word, Inter)"), css);
   assert.ok(css.includes("font: 16px My Inter"), css);
-  assert.deepEqual(result.styles[0].inventory.fonts, { declared: ["Inter"], external: ["Brand", "Inter Tight", "My Inter"] });
+  assert.deepEqual(result.style.inventory.fonts, { declared: ["Inter"], external: ["Brand", "Inter Tight", "My Inter"] });
   assert.deepEqual(result.diagnostics, []);
 });
 
@@ -147,4 +147,20 @@ test("unsupported files are reported and shadowed imports keep their local meani
     ["unresolved-resource", "x.css", "Resource 'i.png' must be resolved before distribution."]
   ]);
   assert.ok(!JSON.stringify(result.components[0].document.components).includes("_content"));
+});
+
+test("styles from several files are converted together in import order", async t => {
+  const result = await convert(fixture(t, {
+    "index.tsx": 'import "./z.css"; import { A } from "./card"; import "./last.css"; export { A };',
+    "card.tsx": 'import "./a.css"; export function A(){return <i className="x"/>}',
+    "z.css": ':root { --bg: white } @font-face { font-family: Inter; src: url(i.woff2) } @keyframes spin { to { top: 0 } }',
+    "a.css": '.dark { --bg: black } .x { font-family: Inter; animation: spin 1s }',
+    "last.css": '.x { color: red } @page { margin: 0 }', "i.woff2": "font"
+  }));
+  assert.deepEqual(result.style.sources, ["z.css", "a.css", "last.css"]);
+  const { css } = result.style;
+  assert.ok(css.includes("var(--lib-bg, black)"), css);
+  assert.ok(css.includes('font-family: "lib-Inter"; animation: lib-spin 1s'), css);
+  assert.ok(css.indexOf("animation: lib-spin") < css.indexOf("color: red"), css);
+  assert.deepEqual(result.diagnostics.map(({ code, source, line }) => [code, source, line]), [["unsupported-at-rule", "last.css", 1]]);
 });

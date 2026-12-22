@@ -104,24 +104,37 @@ function familyName(text) {
   return text.trim().replace(/^(["'])(.*)\1$/s, "$2").replace(/\s+/g, " ");
 }
 
-export async function convertStyles(source, { scope, classes = [], resolveUrl } = {}) {
+export async function convertStyles(input, { scope, classes = [], resolveUrl } = {}) {
   checkScope(scope);
   const diagnostics = [];
-  const isTailwind = /@import\s+["']tailwindcss|@tailwind\b/.test(source);
+  const sheets = typeof input === "string" ? [{ source: null, css: input }] : input;
+  const tailwindSheets = new Set(sheets.filter(sheet => /@import\s+["']tailwindcss|@tailwind\b/.test(sheet.css)));
+  const isTailwind = tailwindSheets.size > 0;
+  const origins = new Map();
   function report(code, message, node) {
-    const start = isTailwind ? undefined : node?.source?.start;
-    diagnostics.push({ code, line: start?.line ?? 1, column: start?.column ?? 1, message });
+    const sheet = origins.get(node?.source?.input);
+    const start = tailwindSheets.has(sheet) ? undefined : node?.source?.start;
+    diagnostics.push({
+      code, ...(sheet?.source ? { source: sheet.source } : {}), line: start?.line ?? 1, column: start?.column ?? 1, message
+    });
   }
 
-  let root;
-  try {
-    root = postcss.parse(isTailwind ? await expandTailwind(source, classes) : source);
-  } catch (error) {
-    if (error.name === "CssSyntaxError" && !isTailwind) {
-      throw Object.assign(new Error("Invalid CSS."), { code: "invalid-css", line: error.line, column: error.column });
+  const root = postcss.root();
+  for (const sheet of sheets) {
+    const isExpanded = tailwindSheets.has(sheet);
+    try {
+      const parsed = postcss.parse(isExpanded ? await expandTailwind(sheet.css, classes) : sheet.css);
+      origins.set(parsed.source.input, sheet);
+      root.append(parsed.nodes);
+    } catch (error) {
+      if (error.name === "CssSyntaxError" && !isExpanded) {
+        throw Object.assign(new Error("Invalid CSS."),
+          { code: "invalid-css", source: sheet.source, line: error.line, column: error.column });
+      }
+      diagnostics.push({
+        code: "unsupported-tailwind", ...(sheet.source ? { source: sheet.source } : {}), line: 1, column: 1, message: error.message
+      });
     }
-    report("unsupported-tailwind", error.message);
-    root = postcss.root();
   }
 
   const marker = `[data-ui="${scope}"]`;
@@ -201,7 +214,7 @@ export async function convertStyles(source, { scope, classes = [], resolveUrl } 
         : scopeFonts(decl.value, property === "font" || (property !== "font-family" && fontSize.test(decl.value)));
     }
     decl.value = decl.value.replace(/url\(\s*(["']?)(.*?)\1\s*\)/gi, (match, quote, reference) => {
-      const resolved = /^(?:data:|#|(?:https?:)?\/\/)/i.test(reference) ? null : resolveUrl?.(reference);
+      const resolved = /^(?:data:|#|(?:https?:)?\/\/)/i.test(reference) ? null : resolveUrl?.(reference, origins.get(decl.source.input)?.source);
       if (!resolved) return match;
       resources.add(reference);
       resolvedUrls.add(resolved);
