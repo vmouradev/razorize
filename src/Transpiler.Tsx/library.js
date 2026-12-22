@@ -11,22 +11,22 @@ import { allows, convertResources } from "./resources.js";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const inspector = join(repository, "tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll");
-const lockFile = "source.lock.json";
-const licenseCodes = new Set(["missing-license", "license-review"]);
+export const lockFile = "source.lock.json";
+export const licenseCodes = new Set(["missing-license", "license-review"]);
 const json = value => JSON.stringify(value, null, 2) + "\n";
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
 }
 
-function environment() {
+export function environment() {
   const keys = ["SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATH", "LANG", "HOME", "USERPROFILE", "APPDATA",
     "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "DOTNET_ROOT"];
   return { ...Object.fromEntries(keys.filter(key => process.env[key]).map(key => [key, process.env[key]])),
     DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1", DOTNET_CLI_UI_LANGUAGE: "en" };
 }
 
-function dotnet(args, options = {}) {
+export function dotnet(args, options = {}) {
   const result = spawnSync("dotnet", args,
     { encoding: "utf8", env: environment(), maxBuffer: 1 << 28, timeout: 300000, windowsHide: true, ...options });
   if (result.error) fail("dotnet-unavailable", `Unable to run dotnet: ${result.error.code}.`);

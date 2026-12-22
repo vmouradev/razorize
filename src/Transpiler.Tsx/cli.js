@@ -65,6 +65,23 @@ async function run([mode, folder, ...args]) {
       return { isPromoted: false, diagnostics: [{ code: error.code ?? "invalid-input", message: error.message }] };
     }
   }
+  if (mode === "verify") {
+    const isStrict = args.includes("--strict");
+    const rest = args.filter(arg => arg !== "--strict");
+    const options = Object.fromEntries([rest.slice(0, 2), rest.slice(2, 4)]);
+    if (!folder || rest.length !== 4 || !options["--plan"] || !options["--out"]) {
+      throw Object.assign(new Error("Usage: verify <library> --plan <file> --out <folder> [--strict]"), { code: "option", line: 1, column: 1 });
+    }
+    try {
+      const { verifyLibrary } = await import("./verify.js");
+      const { exitCode, ...result } = await verifyLibrary(folder, { plan: options["--plan"], output: options["--out"] });
+      if (isStrict) process.exitCode = exitCode;
+      return result;
+    } catch (error) {
+      process.exitCode = 1;
+      return { isApproved: false, diagnostics: [{ code: error.code ?? "tool-failure", message: error.message }] };
+    }
+  }
   if (mode === "resources") {
     if (!folder || args.length !== 2 || args[0] !== "--scope") {
       throw Object.assign(new Error("Usage: resources <folder> --scope <name>"), { code: "option", line: 1, column: 1 });

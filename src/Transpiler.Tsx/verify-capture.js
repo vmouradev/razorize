@@ -1,0 +1,211 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { auditAccessibility, readSemantics } from "./accessibility.js";
+import { crop } from "./metrics.js";
+
+const region = "[data-verify]";
+const origin = "https://reference.test";
+const contentTypes = { html: "text/html; charset=utf-8", js: "text/javascript", mjs: "text/javascript", css: "text/css", svg: "image/svg+xml",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", avif: "image/avif", ico: "image/x-icon",
+  json: "application/json", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf" };
+
+function install({ item, component, instances }) {
+  let resolveReady;
+  const isReady = new Promise(resolve => { resolveReady = resolve; });
+  window.verify = {
+    item, component, instances, isReady, events: [],
+    ready: () => resolveReady(true),
+    emit(instance, name, value) {
+      this.events.push({ instance, name, value: typeof value === "boolean" ? value : null });
+    },
+    settle: async () => {},
+    update() { throw new Error("The reference does not support parameter changes."); }
+  };
+}
+
+function readStyles({ selector, prefix }) {
+  const normalize = (name, value) => name === "animation-name" ? value.split(",").map(item => item.trim() === "none" ? "none" : "animation").join()
+    : value.replaceAll(prefix, "").replace(/url\((?:"[^"]*"|[^)]*)\)/g, "url()");
+  return Array.from(document.querySelectorAll(selector)).flatMap(element => [null, "::before", "::after"].flatMap(pseudo => {
+    const style = getComputedStyle(element, pseudo);
+    if (pseudo && ["none", "normal"].includes(style.content)) return [];
+    return [[element.localName + (pseudo ?? ""), Object.fromEntries(Array.from(style).filter(name => !name.startsWith("--"))
+      .map(name => [name, normalize(name, style.getPropertyValue(name))]))]];
+  }));
+}
+
+function readMotion(selector) {
+  const root = document.querySelector(selector);
+  const animations = document.getAnimations().filter(item => root.contains(item.effect?.target));
+  if (!animations.length) return { period: null, frames: [{ time: 0, opacity: [], position: [], matrix: [] }] };
+  const period = Math.max(...animations.map(item => {
+    const { delay, duration } = item.effect.getComputedTiming();
+    return delay + Number(duration);
+  }));
+  const order = Array.from(root.querySelectorAll("*"));
+  const targets = [...new Map(animations.map(({ effect: { target, pseudoElement } }) =>
+    [order.indexOf(target) + (pseudoElement ?? ""), { target, pseudoElement }])).entries()].sort(([a], [b]) => parseInt(a) - parseInt(b));
+  const frames = [];
+  for (let i = 0; i <= 96; i++) {
+    const time = i * 2 * period / 96;
+    for (const animation of animations) {
+      animation.pause();
+      animation.currentTime = time;
+    }
+    const frame = { time, opacity: [], position: [], matrix: [] };
+    for (const [, { target, pseudoElement }] of targets) {
+      const style = getComputedStyle(target, pseudoElement);
+      const { a, b, c, d } = new DOMMatrix(style.transform);
+      const { left, top, right, bottom } = target.getBoundingClientRect();
+      frame.opacity.push(Number(style.opacity));
+      frame.position.push(left, top, right, bottom);
+      frame.matrix.push(a, b, c, d);
+    }
+    frames.push(frame);
+  }
+  return { period, frames };
+}
+
+function rest() {
+  for (const animation of document.getAnimations()) {
+    if (animation.effect?.getComputedTiming().endTime === Infinity) {
+      animation.pause();
+      animation.currentTime = 0;
+    } else animation.finish();
+  }
+}
+
+async function settle(page) {
+  await page.evaluate(async () => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await frame();
+    await window.verify.settle();
+    await frame();
+    await frame();
+  });
+}
+
+async function act(page, { action, value, times, instance }, names, isTouch) {
+  for (let i = 0; i < times; i++) {
+    if (action === "press") await page.keyboard.press(value);
+    else if (action === "set") {
+      await page.evaluate(([index, values]) => window.verify.update(index, values), [instance, rename(value, names)]);
+    } else {
+      const target = page.locator(region).locator(value);
+      await target.scrollIntoViewIfNeeded();
+      const box = await target.boundingBox();
+      if (!box) throw new Error(`'${value}' is not visible.`);
+      const point = [box.x + box.width / 2, box.y + box.height / 2];
+      if (action === "hover") await page.mouse.move(...point);
+      else if (action === "tap" && isTouch) await page.touchscreen.tap(...point);
+      else await page.mouse.click(...point);
+      await page.waitForFunction(selector => !document.querySelector(`${selector} :active`), region);
+    }
+  }
+}
+
+async function snapshot(page, name, prefix, folder) {
+  await page.evaluate(rest);
+  const boxes = await page.locator(region).evaluate(root => Array.from(root.querySelectorAll("*")).flatMap(element => {
+    const { left, top, right, bottom } = element.getBoundingClientRect();
+    return [left, top, right, bottom];
+  }));
+  const { focus, tree, ...semantics } = await readSemantics(page, region);
+  const styles = await page.evaluate(readStyles, { selector: `${region} *`, prefix });
+  const events = await page.evaluate(() => window.verify.events);
+  const screen = await page.screenshot({ fullPage: true });
+  const visible = Array.from({ length: boxes.length / 4 }, (_, i) => boxes.slice(i * 4, i * 4 + 4)).filter(([l, t, r, b]) => r > l && b > t);
+  const bounds = visible.length ? [0, 1, 2, 3].map(i => Math[i < 2 ? "min" : "max"](...visible.map(box => box[i]))) : [0, 0, 1, 1];
+  const image = crop(screen, bounds);
+  if (folder) {
+    await Promise.all([writeFile(join(folder, `${name}-screen.png`), screen), writeFile(join(folder, `${name}-region.png`), image)]);
+  }
+  return { name, boxes, focus, aria: tree, semantics, styles, events, screen, region: image };
+}
+
+async function checkRemoval(page) {
+  const failures = [];
+  await page.evaluate(() => window.verify.unmount());
+  await settle(page);
+  const left = await page.evaluate(selector => [document.querySelector(selector).childElementCount, document.getAnimations().length], region);
+  if (left.some(Boolean)) failures.push("lifecycle");
+  const isIsolated = await page.evaluate(() => {
+    const probe = document.createElement("aside");
+    probe.innerHTML = '<h1>T</h1><p role="status"><span>S</span></p><label>L <input></label><button>B</button><a href="#">A</a><ul><li>I</li></ul>';
+    document.body.append(probe);
+    const library = document.getElementById("verify-library");
+    const read = () => JSON.stringify([document.documentElement, document.body, ...probe.querySelectorAll("*")].map(element => {
+      const style = getComputedStyle(element);
+      return Array.from(style).filter(name => !name.startsWith("--")).map(name => style.getPropertyValue(name));
+    }));
+    const before = read();
+    if (library) library.disabled = true;
+    return before === read();
+  });
+  if (!isIsolated) failures.push("isolation");
+  return failures;
+}
+
+export const rename = (values, names) => Object.fromEntries(Object.entries(values).map(([key, value]) => [names?.[key] ?? key, value]));
+
+export async function capture(browser, target, { item, component, entry, scenario, stage, folder }) {
+  if (folder) await mkdir(folder, { recursive: true });
+  const { viewport: { width, height, touch }, theme, motion } = scenario;
+  const isReference = Boolean(target.files);
+  const base = isReference ? origin : target.url;
+  const context = await browser.newContext({
+    viewport: { width, height }, deviceScaleFactor: 1, hasTouch: touch, reducedMotion: motion, colorScheme: theme.colorScheme,
+    locale: "en-US", timezoneId: "UTC", serviceWorkers: "block", offline: isReference
+  });
+  const errors = [];
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    page.setDefaultNavigationTimeout(30000);
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    page.on("response", response => { if (response.status() >= 400) errors.push(`${response.status()} ${new URL(response.url()).pathname}`); });
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== new URL(base).origin) {
+        errors.push(`Remote request to ${url.origin}.`);
+        return route.abort();
+      }
+      if (!isReference) return route.continue();
+      const path = decodeURIComponent(url.pathname.slice(1)) || "index.html";
+      const body = target.files.get(path);
+      if (!body) return route.fulfill({ status: 404, body: "" });
+      return route.fulfill({ body, contentType: contentTypes[path.split(".").at(-1).toLowerCase()] ?? "application/octet-stream" });
+    });
+    await page.addInitScript(install, { item, component, instances: entry.instances.map(values => rename(values, target.names)) });
+    await page.goto(base + "/");
+    await page.evaluate(attributes => {
+      for (const [name, value] of Object.entries(attributes)) document.documentElement.setAttribute(name, value);
+    }, theme.attributes);
+    if (stage) await page.addStyleTag({ content: stage });
+    await page.waitForFunction(() => window.verify.isReady);
+    await page.evaluate(() => document.fonts.ready.then(() => {}));
+    await settle(page);
+    const series = await page.evaluate(readMotion, region);
+    const prefix = target.prefix ?? "\0";
+    const states = [await snapshot(page, "initial", prefix, folder)];
+    const issues = await auditAccessibility(page, region);
+    for (const step of entry.steps) {
+      await act(page, step, target.names, touch);
+      await settle(page);
+      states.push(await snapshot(page, step.name, prefix, folder));
+    }
+    if (entry.steps.length) issues.push(...await auditAccessibility(page, region));
+    const failures = isReference ? [] : await checkRemoval(page);
+    for (const state of states) for (const event of state.events) event.name = target.events?.[event.name] ?? event.name;
+    if (folder) {
+      const trace = states.map(({ screen, region: image, styles, ...state }) => state);
+      await writeFile(join(folder, "trace.json"), JSON.stringify({ states: trace, motion: series, issues }, null, 2) + "\n");
+    }
+    return { states, motion: series, issues, failures, errors };
+  } catch (error) {
+    return { errors: [...errors, error.message.split("\n")[0]], isBroken: true };
+  } finally {
+    await context.close();
+  }
+}
