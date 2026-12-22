@@ -7,7 +7,7 @@ public static class ComponentReader
 {
     private const int SupportedComponentSchemaVersion = 1;
     private const int SupportedExpressionSchemaVersion = 1;
-    private const int MaxComponentDocumentDepth = 64;
+    private const int MaxComponentDocumentDepth = 96;
 
     public static ComponentDocument Read(ReadOnlyMemory<byte> utf8)
     {

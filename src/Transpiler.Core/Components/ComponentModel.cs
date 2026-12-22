@@ -65,16 +65,35 @@ internal static class ComponentValidator
 {
     private static readonly HashSet<string> BooleanHtmlAttributes = new(StringComparer.OrdinalIgnoreCase)
     {
+        "allowfullscreen",
+        "alpha",
+        "async",
         "autofocus",
+        "autoplay",
         "checked",
+        "controls",
+        "default",
+        "defer",
         "disabled",
+        "formnovalidate",
         "hidden",
+        "inert",
+        "ismap",
+        "itemscope",
+        "loop",
         "multiple",
+        "muted",
+        "nomodule",
         "novalidate",
         "open",
+        "playsinline",
         "readonly",
         "required",
-        "selected"
+        "reversed",
+        "selected",
+        "shadowrootclonable",
+        "shadowrootdelegatesfocus",
+        "shadowrootserializable"
     };
 
     private static readonly ExpressionTypeChecker ExpressionChecker = new();
@@ -121,14 +140,18 @@ internal static class ComponentValidator
             var basePath = $"$.components[{i}]";
             var parameters = parametersByComponent[component.Id];
 
+            var defaultDependencies = new Dictionary<string, (List<string> References, string Path)>(StringComparer.Ordinal);
             for (var j = 0; j < component.Parameters.Count; j++)
             {
-                ValidateAttributeValue(
+                var paramPath = $"{basePath}.parameters[{j}].defaultValue";
+                var referenced = ValidateAttributeValue(
                     component.Parameters[j].DefaultValue,
                     parameters,
-                    $"{basePath}.parameters[{j}].defaultValue",
-                    component.Parameters[j].Name);
+                    paramPath);
+                defaultDependencies.Add(component.Parameters[j].Name, (referenced, paramPath));
             }
+
+            ValidateDefaultCycles(component.Parameters, defaultDependencies);
 
             var nodeIds = new HashSet<string>(StringComparer.Ordinal);
             ValidateNodes(
@@ -213,7 +236,10 @@ internal static class ComponentValidator
         Dictionary<string, ComponentParameter> parameters,
         string path)
     {
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var comparer = element.Namespace == ElementNamespace.Html
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var seen = new HashSet<string>(comparer);
         for (var i = 0; i < element.Attributes.Count; i++)
         {
             var attribute = element.Attributes[i];
@@ -225,7 +251,8 @@ internal static class ComponentValidator
 
             if (element.Namespace == ElementNamespace.Html &&
                 BooleanHtmlAttributes.Contains(attribute.Name) &&
-                attribute.Kind != UiAttributeKind.Flag)
+                attribute.Kind != UiAttributeKind.Flag &&
+                attribute.Value is not AttributeValue.Opaque)
             {
                 throw new UiModelException("incompatible-attribute", attrPath);
             }
@@ -248,6 +275,11 @@ internal static class ComponentValidator
             if (!seen.Add(attribute.Name))
             {
                 throw new UiModelException("duplicate-id", $"{attrPath}.name");
+            }
+
+            if (attribute.Value is AttributeValue.Opaque)
+            {
+                continue;
             }
 
             if (!targetParameters.TryGetValue(attribute.Name, out var declared))
@@ -312,37 +344,25 @@ internal static class ComponentValidator
         }
     }
 
-    private static void ValidateAttributeValue(
+    private static List<string> ValidateAttributeValue(
         AttributeValue value,
         Dictionary<string, ComponentParameter> parameters,
-        string path,
-        string? forbiddenSelfParameter = null)
-    {
-        switch (value)
+        string path) =>
+        value switch
         {
-            case AttributeValue.TextExpression textExpression:
-                ValidateExpression(textExpression.Expression, parameters, path, forbiddenSelfParameter);
-                break;
-            case AttributeValue.FlagExpression flagExpression:
-                ValidateExpression(flagExpression.Expression, parameters, path, forbiddenSelfParameter);
-                break;
-        }
-    }
+            AttributeValue.TextExpression textExpression => ValidateExpression(textExpression.Expression, parameters, path),
+            AttributeValue.FlagExpression flagExpression => ValidateExpression(flagExpression.Expression, parameters, path),
+            _ => []
+        };
 
-    private static void ValidateExpression<T>(
+    private static List<string> ValidateExpression<T>(
         Expression<T> expression,
         Dictionary<string, ComponentParameter> parameters,
-        string path,
-        string? forbiddenSelfParameter = null)
+        string path)
     {
+        var referenced = new List<string>();
         foreach (var (name, expectedType) in expression.Accept(ExpressionChecker))
         {
-            if (forbiddenSelfParameter is not null &&
-                string.Equals(name, forbiddenSelfParameter, StringComparison.Ordinal))
-            {
-                throw new UiModelException("incompatible-attribute", path);
-            }
-
             if (!parameters.TryGetValue(name, out var parameter))
             {
                 throw new UiModelException("unknown-reference", path);
@@ -359,6 +379,53 @@ internal static class ComponentValidator
             {
                 throw new UiModelException("incompatible-attribute", path);
             }
+
+            referenced.Add(name);
+        }
+
+        return referenced;
+    }
+
+    private static void ValidateDefaultCycles(
+        IReadOnlyList<ComponentParameter> parameters,
+        Dictionary<string, (List<string> References, string Path)> dependencies)
+    {
+        var visiting = new HashSet<string>(StringComparer.Ordinal);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+
+        void Visit(string name)
+        {
+            if (visited.Contains(name))
+            {
+                return;
+            }
+
+            var entry = dependencies[name];
+            if (!visiting.Add(name))
+            {
+                throw new UiModelException("incompatible-attribute", entry.Path);
+            }
+
+            foreach (var dependency in entry.References)
+            {
+                if (visiting.Contains(dependency))
+                {
+                    throw new UiModelException("incompatible-attribute", entry.Path);
+                }
+
+                if (dependencies.ContainsKey(dependency))
+                {
+                    Visit(dependency);
+                }
+            }
+
+            visiting.Remove(name);
+            visited.Add(name);
+        }
+
+        foreach (var parameter in parameters)
+        {
+            Visit(parameter.Name);
         }
     }
 

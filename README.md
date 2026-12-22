@@ -14,9 +14,9 @@ O núcleo representa expressões tipadas e o modelo intermediário de componente
 
 `Transpiler.Core.Components` define o modelo tipado independente de framework (`ComponentModule`, `ComponentModel`, `ComponentParameter`, `UiNode`, `UiAttributeBinding`, `AttributeValue`, `UiEvent`, `UiDiagnostic` e `SourceSpan`). `AttributeValue` diferencia explicitamente texto literal (`LiteralText`), valor calculado (`TextExpression`/`FlagExpression`), inexistência (`Absent`), vazio (`Empty`), falso (`Flag(false)`) e recurso opaco (`Opaque`).
 
-`Transpiler.Json.ComponentReader` lê o contrato JSON UTF-8 versionado separadamente do contrato de expressões (`componentSchemaVersion: 1` e `expressionSchemaVersion: 1`), reutilizando a validação estrita de expressões v1 (`ExpressionReader` continua aceito sem alterações). Identidades repetidas (`duplicate-id`), referências sem destino (`unknown-reference`), atributos incompatíveis (`incompatible-attribute`), versões não reconhecidas (`unsupported-version`) e chaves duplicadas (`duplicate`) são rejeitados sem ecoar valores literais, enquanto diagnósticos de recursos opacos são preservados.
+`Transpiler.Json.ComponentReader` lê o contrato JSON UTF-8 versionado separadamente do contrato de expressões (`componentSchemaVersion: 1` e `expressionSchemaVersion: 1`, com limite de 96 níveis JSON no documento), reutilizando a validação estrita de expressões v1 (`ExpressionReader` continua aceito sem alterações). Identidades repetidas (`duplicate-id`), referências sem destino (`unknown-reference`), atributos incompatíveis (`incompatible-attribute`), versões não reconhecidas (`unsupported-version`), ciclos em valores padrão e chaves duplicadas (`duplicate`) são rejeitados sem ecoar valores literais, enquanto diagnósticos de recursos opacos são preservados.
 
-`ComponentEquivalence.AreEquivalent` permite comparar dois modelos produzidos por origens distintas (como TSX e Vue) ignorando apenas os intervalos de origem.
+`ComponentEquivalence.AreEquivalent` permite comparar dois modelos produzidos por origens distintas (como TSX e Vue), ignorando intervalos de origem e identificadores internos de nós/componentes e resolvendo referências entre componentes pelo nome exportado de destino.
 
 ## Exemplo
 

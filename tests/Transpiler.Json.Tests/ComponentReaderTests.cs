@@ -13,7 +13,7 @@ public sealed class ComponentReaderTests
     private static string SpanJson(string source = "src/Button.tsx", int line = 1) =>
         $$"""{"source":"{{source}}","startLine":{{line}},"startColumn":1,"endLine":{{line}},"endColumn":24}""";
 
-    private static string ValidButtonDocument(string source = "src/Button.tsx") => $$$"""
+    private static string ValidButtonDocument(string source = "src/Button.tsx", string idPrefix = "tsx") => $$$"""
         {
           "componentSchemaVersion": 1,
           "expressionSchemaVersion": 1,
@@ -22,7 +22,7 @@ public sealed class ComponentReaderTests
           ],
           "components": [
             {
-              "id": "icon",
+              "id": "{{{idPrefix}}}-icon",
               "exportName": "Icon",
               "parameters": [
                 {"name":"name","kind":"text","isRequired":true,"defaultValue":{"kind":"absent"},"span":{{{SpanJson(source, 2)}}}}
@@ -30,7 +30,7 @@ public sealed class ComponentReaderTests
               "content": [
                 {
                   "kind": "element",
-                  "id": "svg-root",
+                  "id": "{{{idPrefix}}}-svg-root",
                   "tagName": "svg",
                   "namespace": "svg",
                   "attributes": [
@@ -45,7 +45,7 @@ public sealed class ComponentReaderTests
               "span": {{{SpanJson(source, 2)}}}
             },
             {
-              "id": "action-button",
+              "id": "{{{idPrefix}}}-action-button",
               "exportName": "ActionButton",
               "parameters": [
                 {"name":"label","kind":"text","isRequired":true,"defaultValue":{"kind":"absent"},"span":{{{SpanJson(source, 5)}}}},
@@ -55,7 +55,7 @@ public sealed class ComponentReaderTests
               "content": [
                 {
                   "kind": "element",
-                  "id": "btn",
+                  "id": "{{{idPrefix}}}-btn",
                   "tagName": "button",
                   "namespace": "html",
                   "attributes": [
@@ -69,11 +69,11 @@ public sealed class ComponentReaderTests
                     {"name":"click","handlerParameter":"onPress","span":{{{SpanJson(source, 9)}}}}
                   ],
                   "children": [
-                    {"kind":"component","id":"icon-ref","targetComponentId":"icon","attributes":[{"name":"name","kind":"text","value":{"kind":"literal-text","value":"check"},"span":{{{SpanJson(source, 10)}}}}],"events":[],"children":[],"span":{{{SpanJson(source, 10)}}}},
-                    {"kind":"text","id":"txt-prefix","text":"Enviar: ","span":{{{SpanJson(source, 11)}}}},
-                    {"kind":"expression","id":"txt-label","expression":{"kind":"conditional","condition":{"kind":"reference","name":"isDisabled"},"whenTrue":{"kind":"literal","value":"Bloqueado"},"whenFalse":{"kind":"reference","name":"label"}},"span":{{{SpanJson(source, 12)}}}},
-                    {"kind":"slot","id":"slot-default","name":"default","fallback":[],"span":{{{SpanJson(source, 13)}}}},
-                    {"kind":"opaque","id":"opaque-child","diagnostic":{"code":"opaque-hook","message":"Unknown hook call.","span":{{{SpanJson(source, 14)}}}},"span":{{{SpanJson(source, 14)}}}}
+                    {"kind":"component","id":"{{{idPrefix}}}-icon-ref","targetComponentId":"{{{idPrefix}}}-icon","attributes":[{"name":"name","kind":"text","value":{"kind":"literal-text","value":"check"},"span":{{{SpanJson(source, 10)}}}},{"name":"rest","kind":"text","value":{"kind":"opaque","diagnostic":{"code":"opaque-comp-spread","message":"Component spread kept opaque.","span":{{{SpanJson(source, 10)}}}}},"span":{{{SpanJson(source, 10)}}}}],"events":[],"children":[],"span":{{{SpanJson(source, 10)}}}},
+                    {"kind":"text","id":"{{{idPrefix}}}-txt-prefix","text":"Enviar: ","span":{{{SpanJson(source, 11)}}}},
+                    {"kind":"expression","id":"{{{idPrefix}}}-txt-label","expression":{"kind":"conditional","condition":{"kind":"reference","name":"isDisabled"},"whenTrue":{"kind":"literal","value":"Bloqueado"},"whenFalse":{"kind":"reference","name":"label"}},"span":{{{SpanJson(source, 12)}}}},
+                    {"kind":"slot","id":"{{{idPrefix}}}-slot-default","name":"default","fallback":[],"span":{{{SpanJson(source, 13)}}}},
+                    {"kind":"opaque","id":"{{{idPrefix}}}-opaque-child","diagnostic":{"code":"opaque-hook","message":"Unknown hook call.","span":{{{SpanJson(source, 14)}}}},"span":{{{SpanJson(source, 14)}}}}
                   ],
                   "span": {{{SpanJson(source, 8)}}}
                 }
@@ -88,8 +88,8 @@ public sealed class ComponentReaderTests
     [Fact]
     public void ReadsVersionedComponentDocumentAndMatchesEquivalentOrigin()
     {
-        var reactDoc = Read(ValidButtonDocument("src/Button.tsx"));
-        var vueDoc = Read(ValidButtonDocument("src/Button.vue"));
+        var reactDoc = Read(ValidButtonDocument("src/Button.tsx", "tsx"));
+        var vueDoc = Read(ValidButtonDocument("src/Button.vue", "vue"));
 
         Assert.Equal(1, reactDoc.ComponentSchemaVersion);
         Assert.Equal(1, reactDoc.ExpressionSchemaVersion);
@@ -108,7 +108,7 @@ public sealed class ComponentReaderTests
         Assert.IsType<AttributeValue.Opaque>(element.Attributes[4].Value);
 
         var diagnostics = new ComponentDiagnosticCollector().Collect(reactDoc.Module).Select(item => item.Code).ToArray();
-        Assert.Equal(["opaque-theme", "opaque-spread", "opaque-hook"], diagnostics);
+        Assert.Equal(["opaque-theme", "opaque-spread", "opaque-comp-spread", "opaque-hook"], diagnostics);
     }
 
     [Fact]
@@ -348,6 +348,20 @@ public sealed class ComponentReaderTests
             }
             """;
         AssertError(invertedSpanJson, "structure", "$.components[0].span");
+    }
+
+    [Fact]
+    public void EnforcesMaximumJsonDepthOnNestedElements()
+    {
+        var inner = $$$"""{"kind":"text","id":"leaf","text":"ok","span":{{{SpanJson()}}}}""";
+        for (var i = 0; i < 50; i++)
+        {
+            inner = $$$"""{"kind":"element","id":"n{{{i}}}","tagName":"div","namespace":"html","attributes":[],"events":[],"children":[{{{inner}}}],"span":{{{SpanJson()}}}}""";
+        }
+
+        var deepJson = $$$"""{"componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],"components":[{"id":"c1","exportName":"Deep","parameters":[],"content":[{{{inner}}}],"diagnostics":[],"span":{{{SpanJson()}}}}]}""";
+        var error = Assert.Throws<ComponentReadException>(() => Read(deepJson));
+        Assert.Equal("depth", error.Code);
     }
 
     private static void AssertError(string json, string code, string path)

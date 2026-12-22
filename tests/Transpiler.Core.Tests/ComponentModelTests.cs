@@ -8,7 +8,7 @@ public sealed class ComponentModelTests
 {
     private static SourceSpan Span(string source, int line = 1) => new(source, line, 1, line, 20);
 
-    private static ComponentModel BuildActionButton(string source)
+    private static ComponentModel BuildActionButton(string source, string idPrefix = "btn")
     {
         var span = Span(source);
         var labelExpr = new ConditionalExpression<string>(
@@ -17,7 +17,7 @@ public sealed class ComponentModelTests
             new Literal<string>("Inativo"));
 
         return new ComponentModel(
-            "action-button",
+            $"{idPrefix}-action-button",
             "ActionButton",
             [
                 new ComponentParameter("label", ComponentParameterKind.Text, true, AttributeValue.Absent.Instance, span),
@@ -27,7 +27,7 @@ public sealed class ComponentModelTests
             ],
             [
                 new ElementNode(
-                    "root-button",
+                    $"{idPrefix}-root-button",
                     "button",
                     ElementNamespace.Html,
                     [
@@ -39,9 +39,9 @@ public sealed class ComponentModelTests
                     ],
                     [new UiEvent("click", "onPress", span)],
                     [
-                        new TextNode("prefix", "Acao: ", span),
-                        new ExpressionNode("label-node", labelExpr, span),
-                        new SlotNode("default-slot", "default", [], span)
+                        new TextNode($"{idPrefix}-prefix", "Acao: ", span),
+                        new ExpressionNode($"{idPrefix}-label-node", labelExpr, span),
+                        new SlotNode($"{idPrefix}-default-slot", "default", [], span)
                     ],
                     span)
             ],
@@ -52,12 +52,68 @@ public sealed class ComponentModelTests
     [Fact]
     public void EquivalentComponentsFromTwoOriginsNormalizeToSameSemanticModel()
     {
-        var reactModule = new ComponentModule([BuildActionButton("src/Button.tsx")], []);
-        var vueModule = new ComponentModule([BuildActionButton("src/Button.vue")], []);
+        var reactSpan = Span("src/Form.tsx");
+        var vueSpan = Span("src/Form.vue");
+
+        var reactButton = BuildActionButton("src/Button.tsx", "tsx");
+        var vueButton = BuildActionButton("src/Button.vue", "vue");
+
+        var reactHost = new ComponentModel(
+            "tsx-host",
+            "Host",
+            [],
+            [
+                new ComponentReferenceNode(
+                    "tsx-ref",
+                    reactButton.Id,
+                    [new UiAttributeBinding("label", UiAttributeKind.Text, new AttributeValue.LiteralText("Salvar"), reactSpan)],
+                    [],
+                    [],
+                    reactSpan)
+            ],
+            [],
+            reactSpan);
+
+        var vueHost = new ComponentModel(
+            "vue-host",
+            "Host",
+            [],
+            [
+                new ComponentReferenceNode(
+                    "vue-ref",
+                    vueButton.Id,
+                    [new UiAttributeBinding("label", UiAttributeKind.Text, new AttributeValue.LiteralText("Salvar"), vueSpan)],
+                    [],
+                    [],
+                    vueSpan)
+            ],
+            [],
+            vueSpan);
+
+        var reactModule = new ComponentModule([reactButton, reactHost], []);
+        var vueModule = new ComponentModule([vueButton, vueHost], []);
 
         Assert.True(ComponentEquivalence.AreEquivalent(reactModule, vueModule));
         Assert.Equal("src/Button.tsx", reactModule.Components[0].Span.Source);
         Assert.Equal("src/Button.vue", vueModule.Components[0].Span.Source);
+    }
+
+    [Fact]
+    public void EquivalenceDistinguishesSwappedComponentReferenceTargets()
+    {
+        var span = Span("src/Panel.tsx");
+        var leftA = new ComponentModel("a", "First", [], [], [], span);
+        var leftB = new ComponentModel("b", "Second", [], [], [], span);
+        var leftHost = new ComponentModel("c", "Host", [], [new ComponentReferenceNode("ref", "a", [], [], [], span)], [], span);
+
+        var rightA = new ComponentModel("b", "First", [], [], [], span);
+        var rightB = new ComponentModel("a", "Second", [], [], [], span);
+        var rightHost = new ComponentModel("c", "Host", [], [new ComponentReferenceNode("ref", "a", [], [], [], span)], [], span);
+
+        var leftModule = new ComponentModule([leftA, leftB, leftHost], []);
+        var rightModule = new ComponentModule([rightA, rightB, rightHost], []);
+
+        Assert.False(ComponentEquivalence.AreEquivalent(leftModule, rightModule));
     }
 
     [Fact]
@@ -193,10 +249,12 @@ public sealed class ComponentModelTests
             [
                 new ComponentReferenceNode(
                     "submit-btn",
-                    "action-button",
+                    button.Id,
                     [
                         new UiAttributeBinding("label", UiAttributeKind.Text, new AttributeValue.TextExpression(new Reference<string>("submitLabel")), span),
-                        new UiAttributeBinding("isActive", UiAttributeKind.Flag, new AttributeValue.Flag(true), span)
+                        new UiAttributeBinding("isActive", UiAttributeKind.Flag, new AttributeValue.Flag(true), span),
+                        new UiAttributeBinding("rest", UiAttributeKind.Text, new AttributeValue.Opaque(new UiDiagnostic("opaque-spread", "Dynamic spread.", span)), span),
+                        new UiAttributeBinding("onPress", UiAttributeKind.Text, new AttributeValue.Opaque(new UiDiagnostic("opaque-handler", "Inline handler.", span)), span)
                     ],
                     [new UiEvent("onPress", "onSubmit", span)],
                     [],
@@ -225,7 +283,7 @@ public sealed class ComponentModelTests
             [
                 new ComponentReferenceNode(
                     "ref-2",
-                    "action-button",
+                    button.Id,
                     [new UiAttributeBinding("isActive", UiAttributeKind.Text, new AttributeValue.LiteralText("yes"), span)],
                     [],
                     [],
@@ -264,6 +322,57 @@ public sealed class ComponentModelTests
             span);
         var htmlError = Assert.Throws<UiModelException>(() => new ComponentModule([htmlBooleanAsText], []));
         Assert.Equal("incompatible-attribute", htmlError.Code);
+
+        var controlsAsText = new ComponentModel(
+            "video-bad",
+            "VideoBad",
+            [],
+            [
+                new ElementNode(
+                    "vid",
+                    "video",
+                    ElementNamespace.Html,
+                    [new UiAttributeBinding("controls", UiAttributeKind.Text, new AttributeValue.LiteralText("false"), span)],
+                    [],
+                    [],
+                    span)
+            ],
+            [],
+            span);
+        Assert.Equal("incompatible-attribute", Assert.Throws<UiModelException>(() => new ComponentModule([controlsAsText], [])).Code);
+
+        var caseDuplicateHtmlAttr = new ComponentModel(
+            "html-dup",
+            "HtmlDup",
+            [],
+            [
+                new ElementNode(
+                    "btn",
+                    "button",
+                    ElementNamespace.Html,
+                    [
+                        new UiAttributeBinding("disabled", UiAttributeKind.Flag, new AttributeValue.Flag(true), span),
+                        new UiAttributeBinding("Disabled", UiAttributeKind.Flag, new AttributeValue.Flag(false), span)
+                    ],
+                    [],
+                    [],
+                    span)
+            ],
+            [],
+            span);
+        Assert.Equal("duplicate-id", Assert.Throws<UiModelException>(() => new ComponentModule([caseDuplicateHtmlAttr], [])).Code);
+
+        var cyclicDefaults = new ComponentModel(
+            "cyclic",
+            "Cyclic",
+            [
+                new ComponentParameter("a", ComponentParameterKind.Text, false, new AttributeValue.TextExpression(new Reference<string>("b")), span),
+                new ComponentParameter("b", ComponentParameterKind.Text, false, new AttributeValue.TextExpression(new Reference<string>("a")), span)
+            ],
+            [],
+            [],
+            span);
+        Assert.Equal("incompatible-attribute", Assert.Throws<UiModelException>(() => new ComponentModule([cyclicDefaults], [])).Code);
     }
 
     [Fact]
