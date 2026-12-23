@@ -34,7 +34,7 @@ public static class RazorEmitter
             var parameters = RazorNameMapper.MapParameters(component, name);
             var issues = collector.Collect(component).Distinct().ToList();
             RazorFile? file = null;
-            var writer = new ComponentWriter(parameters, issues, Compile, options.StyleScope);
+            var writer = new ComponentWriter(parameters, issues, Compile, options.StyleScope, options.MotionModule);
             if (issues.Count == 0)
             {
                 var content = writer.Write(component, options.Namespace);

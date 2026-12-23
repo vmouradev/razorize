@@ -9,7 +9,8 @@ internal sealed class ComponentWriter(
     IReadOnlyDictionary<string, string> parameters,
     List<UiDiagnostic> issues,
     Func<string, CompiledComponent?> compile,
-    string? styleScope) : IUiNodeVisitor<string>, IExpressionVisitor<string>
+    string? styleScope,
+    string? motionModule) : IUiNodeVisitor<string>, IExpressionVisitor<string>
 {
     private static readonly HashSet<string> VoidElements = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -37,6 +38,7 @@ internal sealed class ComponentWriter(
 
     private readonly Dictionary<string, string> references = new(StringComparer.Ordinal);
     private readonly HashSet<string> optionalFlags = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> animated = new(StringComparer.Ordinal);
     private int listCount;
     private int branchCount;
     public bool HasSlot { get; private set; }
@@ -45,6 +47,15 @@ internal sealed class ComponentWriter(
     {
         var output = new StringBuilder("@namespace ").Append(ns)
             .Append("\n@using Microsoft.AspNetCore.Components.Web\n");
+        foreach (var id in component.AnimatedElements)
+        {
+            animated.Add(id, $"__element{animated.Count}");
+        }
+        if (animated.Count > 0)
+        {
+            output.Append("@implements global::System.IAsyncDisposable\n")
+                .Append("@inject global::Microsoft.JSInterop.IJSRuntime __Script\n");
+        }
         foreach (var parameter in component.Parameters)
         {
             var name = parameters[parameter.Name];
@@ -68,7 +79,7 @@ internal sealed class ComponentWriter(
             output.Append(node.Accept(this));
         }
         if (component.Parameters.Count > 0 || component.States.Count > 0
-            || component.Identifiers.Count > 0 || HasSlot)
+            || component.Identifiers.Count > 0 || HasSlot || animated.Count > 0)
         {
             output.Append("\n@code {\n");
             if (HasSlot)
@@ -88,6 +99,10 @@ internal sealed class ComponentWriter(
             if (component.States.Count > 0)
             {
                 WriteStates(output, component.States);
+            }
+            if (animated.Count > 0)
+            {
+                WriteMotion(output);
             }
             if (listCount > 0)
             {
@@ -125,6 +140,69 @@ internal sealed class ComponentWriter(
                 .Append(state.Initial.Accept(this)).Append(";\n");
         }
         output.Append("    }\n");
+    }
+
+    private void WriteMotion(StringBuilder output)
+    {
+        foreach (var element in animated.Values)
+        {
+            output.Append("    private global::Microsoft.AspNetCore.Components.ElementReference ").Append(element).Append(";\n");
+        }
+        output.Append(System.Globalization.CultureInfo.InvariantCulture, $$"""
+                private global::System.Threading.Tasks.Task<global::Microsoft.JSInterop.IJSObjectReference?>? __motion;
+
+                protected override void OnAfterRender(bool firstRender)
+                {
+                    if (firstRender)
+                        __motion = __Import();
+                }
+
+                private async global::System.Threading.Tasks.Task<global::Microsoft.JSInterop.IJSObjectReference?> __Import()
+                {
+                    try
+                    {
+                        return await global::Microsoft.JSInterop.JSRuntimeExtensions.InvokeAsync<global::Microsoft.JSInterop.IJSObjectReference>(
+                            __Script, "import", {{JsonSerializer.Serialize(motionModule)}});
+                    }
+                    catch (global::System.Exception error) when (error is global::Microsoft.JSInterop.JSDisconnectedException
+                        or global::System.OperationCanceledException)
+                    {
+                        return null;
+                    }
+                }
+
+                private async global::System.Threading.Tasks.Task __Animate(
+                    global::Microsoft.AspNetCore.Components.ElementReference target, string keyframes, string timing, bool isMotionReducible)
+                {
+                    if (__motion is null || await __motion is not { } module)
+                        return;
+                    try
+                    {
+                        await global::Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeVoidAsync(
+                            module, "animate", target, keyframes, timing, isMotionReducible);
+                    }
+                    catch (global::System.Exception error) when (error is global::Microsoft.JSInterop.JSDisconnectedException
+                        or global::System.OperationCanceledException)
+                    {
+                    }
+                }
+
+                async global::System.Threading.Tasks.ValueTask global::System.IAsyncDisposable.DisposeAsync()
+                {
+                    if (__motion is null)
+                        return;
+                    try
+                    {
+                        if (await __motion is { } module)
+                            await module.DisposeAsync();
+                    }
+                    catch (global::System.Exception error) when (error is global::Microsoft.JSInterop.JSException
+                        or global::Microsoft.JSInterop.JSDisconnectedException or global::System.OperationCanceledException)
+                    {
+                    }
+                }
+
+            """);
     }
 
     private static bool HasDefault(ComponentParameter parameter) =>
@@ -201,6 +279,10 @@ internal sealed class ComponentWriter(
 
     private string EventHandler(UiEvent binding)
     {
+        if (binding.Animations.Count > 0)
+        {
+            return AnimatedHandler(binding);
+        }
         if (binding.Toggle is not { } toggle)
         {
             return parameters[binding.HandlerParameter];
@@ -214,6 +296,35 @@ internal sealed class ComponentWriter(
         return parameters.ContainsKey(toggle)
             ? $"() => {handler}.InvokeAsync(!{value})"
             : $"() => {{ {value} = !{value}; return {handler}.InvokeAsync({value}); }}";
+    }
+
+    private string AnimatedHandler(UiEvent binding)
+    {
+        if (motionModule is null)
+        {
+            return Block("script-required", binding.Span);
+        }
+        var body = new StringBuilder("async () => { var __motions = new global::System.Threading.Tasks.Task[] { ")
+            .AppendJoin(", ", binding.Animations.Select(item =>
+                $"__Animate({animated[item.TargetElementId]}, {JsonSerializer.Serialize(item.Keyframes)}, "
+                + $"{JsonSerializer.Serialize(item.Timing)}, {(item.IsMotionReducible ? "true" : "false")})"))
+            .Append(" }; ");
+        var argument = string.Empty;
+        if (binding.Toggle is { } toggle)
+        {
+            var value = ReadReference(toggle);
+            var isParameter = parameters.ContainsKey(toggle);
+            argument = isParameter ? "!" + value : value;
+            if (!isParameter)
+            {
+                body.Append(value).Append(" = !").Append(value).Append("; ");
+            }
+        }
+        if (binding.HandlerParameter.Length > 0)
+        {
+            body.Append("await ").Append(parameters[binding.HandlerParameter]).Append(".InvokeAsync(").Append(argument).Append("); ");
+        }
+        return body.Append("await global::System.Threading.Tasks.Task.WhenAll(__motions); }").ToString();
     }
 
     public string Visit<T>(ConditionalExpression<T> conditional) =>
@@ -242,6 +353,10 @@ internal sealed class ComponentWriter(
         }
 
         var result = new StringBuilder("<").Append(tag).Append(key);
+        if (animated.TryGetValue(node.Id, out var reference))
+        {
+            result.Append(" @ref=\"").Append(reference).Append('"');
+        }
         var attributes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (styleScope is not null)
         {
