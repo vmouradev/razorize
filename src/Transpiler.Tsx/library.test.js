@@ -178,6 +178,58 @@ test("a failed build keeps the previous version", async t => {
   assert.deepEqual(updated.removed, ["src/MinhaUI/Components/PanelIcon.razor"]);
 });
 
+test("an update previews files, API and tokens, invalidates dependents and repeats without changes", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"sample","main":"index.ts","license":"MIT"}',
+    "index.ts": 'import "./theme.css"; export { Card, Alone } from "./card"; export { Page } from "./page"; export { Solo } from "./solo";',
+    "theme.css": ":root { --accent: red; --gap: 4px } .a { color: var(--accent); margin: var(--gap) }",
+    "icon.tsx": "export function Icon() { return <i>*</i>; }",
+    "card.tsx": `import { Icon } from "./icon"; export function Card({ title, note = "n" }: { title: string; note?: string }) {
+      return <div className="a" title={title}>{note}<Icon/></div>; }
+      export function Alone() { return <p>x</p>; }`,
+    "page.tsx": 'import { Card } from "./card"; export function Page() { return <main><Card title="t"/></main>; }',
+    "solo.tsx": "export function Solo() { return <p>solo</p>; }"
+  });
+  const output = folder(t);
+  const options = { output, name: "MinhaUI", compile: approve };
+  const change = (path, action) => writeFileSync(join(source, path), action(readFileSync(join(source, path), "utf8")));
+  const first = await convertLibrary(source, options);
+  assert.deepEqual([first.exitCode, first.changes.isFirst, first.changes.api], [0, true, null]);
+  const before = tree(output);
+  const again = await convertLibrary(source, { ...options, compile: () => assert.fail("Nothing changed.") });
+  assert.deepEqual([again.exitCode, again.isPromoted], [0, true]);
+  assert.deepEqual(again.changes, { isFirst: false, isRulesChanged: false, modules: { added: [], changed: [], removed: [] }, affected: [], api: [], tokens: [],
+    files: { added: [], changed: [], removed: [] } });
+
+  change("icon.tsx", text => text.replace("*", "x"));
+  const icon = await convertLibrary(source, { ...options, isPreview: true, compile: () => assert.fail("A preview does not build.") });
+  assert.deepEqual([icon.exitCode, icon.isPromoted, icon.changes.modules.changed, icon.changes.affected], [0, false, ["icon.tsx"], ["Alone", "Card", "Page"]]);
+  assert.deepEqual(icon.changes.files.changed.map(item => item.path), ["src/MinhaUI/Components/Icon.razor"]);
+  assert.match(icon.changes.files.changed[0].diff, /^-.*"\*".*\n\+.*"x"/m);
+  assert.deepEqual(tree(output), before);
+
+  change("theme.css", text => text.replace("red", "blue"));
+  change("card.tsx", text => text.replace("title, note", "title, size, note").replace("title: string; note?: string", "title: string; size: string; note: string").replace(' = "n"', "").replace("title={title}", "title={title} lang={size}"));
+  change("page.tsx", text => text.replace('title="t"', 'title="t" size="s" note="n"'));
+  const next = (await convertLibrary(source, { ...options, isPreview: true })).changes;
+  assert.deepEqual(next.affected, ["Alone", "Card", "Page", "Solo"]);
+  assert.deepEqual(next.api.map(({ component, parameter, change: kind, isBreaking }) => [component, parameter, kind, isBreaking]),
+    [["Card", "Size", "added", true], ["Card", "Note", "changed", true]]);
+  assert.deepEqual(next.tokens.map(item => [item.name, item.change, item.before.values[0].value, item.after.values[0].value]), [["--accent", "changed", "red", "blue"]]);
+  assert.equal((await convertLibrary(source, options)).isPromoted, true);
+
+  change("card.tsx", text => text.replace("{ title, size, note }", "{ title, size }").replace("; note: string", "").replace("{note}", ""));
+  change("page.tsx", text => text.replace(' note="n"', ""));
+  const card = "src/MinhaUI/Components/Card.razor";
+  writeFileSync(join(output, card), readFileSync(join(output, card), "utf8") + "<!-- mine -->\n");
+  const edited = tree(output);
+  const conflict = await convertLibrary(source, options);
+  assert.deepEqual([conflict.exitCode, conflict.isPromoted, conflict.diagnostics.map(item => [item.code, item.source])], [1, false, [["edited-file", card]]]);
+  assert.match(conflict.diagnostics[0].diff, /^-<!-- mine -->$/m);
+  assert.deepEqual(conflict.changes.api.map(({ parameter, change: kind, isBreaking }) => [parameter, kind, isBreaking]), [["Note", "removed", true]]);
+  assert.deepEqual(tree(output), edited);
+});
+
 test("invalid outputs and names are rejected before writing", async t => {
   const parent = folder(t, { "file.txt": "x", ...Object.fromEntries(Object.entries(library).map(([path, text]) => ["lib/" + path, text])) });
   const source = join(parent, "lib");

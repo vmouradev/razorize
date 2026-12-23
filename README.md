@@ -405,6 +405,30 @@ Uma dependência comum é gerada uma vez, mesmo que a mesma versão do pacote es
 
 Uma conversão parcial não substitui uma biblioteca que já tem o componente que agora falhou. O comando mantém a versão anterior, retorna 2 e informa `previous-version-kept`. Corrija a origem, escolha os exports com `--select` ou use outra pasta de saída. Um import ausente no mesmo arquivo de um export escolhido também impede a aprovação com `--strict`.
 
+### Atualizar uma biblioteca
+
+Repita o comando com a mesma pasta de saída. `--dry-run` mostra o que mudaria, sem compilar nem gravar.
+
+```powershell
+node src/Transpiler.Tsx/cli.js convert ./minha-biblioteca --out ./saida --name MinhaUI --dry-run
+```
+
+O campo `changes` compara a origem com o `source.lock.json` da última conversão.
+
+| Campo | Conteúdo |
+|---|---|
+| `modules` | Arquivos de origem incluídos, alterados e removidos |
+| `affected` | Exports que dependem desses arquivos, de forma direta ou indireta. Uma mudança no CSS importado pela entrada, nas regras ou nas ferramentas afeta todos |
+| `api` | Componentes e parâmetros incluídos, alterados e removidos. `isBreaking` marca o que exige mudança em quem usa a biblioteca |
+| `tokens` | Variáveis de design incluídas, alteradas e removidas, com os valores anterior e novo |
+| `files` | Arquivos gerados que mudam. Com `--dry-run`, traz o diff de cada um |
+
+`affected` considera arquivos inteiros. Uma biblioteca gerada antes deste recurso não tem os dados de API e tokens, e esses campos ficam nulos na primeira atualização. Quando nada mudou, os campos ficam vazios e nada é compilado ou gravado.
+
+Se um arquivo gerado foi editado, a conversão para antes de gravar e mostra o `diff`. As linhas com `-` são da versão local e as linhas com `+` são da nova. A versão local é mantida. Para aceitar a nova, apague o arquivo e converta de novo. Para manter a personalização, mova-a para um arquivo próprio.
+
+Durante a gravação, as cópias da versão anterior ficam em `.transpiler-update`. Se o processo for interrompido, a próxima conversão restaura a versão anterior antes de continuar e informa `isRecovered`. Um arquivo editado depois da interrupção não é substituído. Não execute duas conversões na mesma pasta ao mesmo tempo.
+
 Componentes podem usar outros definidos em arquivos diferentes da mesma biblioteca, inclusive por reexports, aliases de `tsconfig.json` e `export default`. Se um deles for bloqueado, os que dependem dele recebem `blocked-component`. Continuam bloqueados por `external-component` os componentes de pacotes ausentes, os usados por namespace, como `<UI.Button>`, e os que fazem parte de um ciclo de imports entre arquivos. Um componente interno, que não é exportado pela entrada, também é gerado quando outro precisa dele.
 
 O projeto gerado referencia `Microsoft.AspNetCore.App` e não funciona em Blazor WebAssembly.

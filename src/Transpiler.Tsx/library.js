@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { contractOf, describeChanges } from "./changes.js";
 import { inventory } from "./inventory.js";
-import { gallery, notices, project, readme } from "./library-files.js";
-import { digest, planPromotion, promote } from "./promotion.js";
+import { gallery, hasSlot, notices, project, readme } from "./library-files.js";
+import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
 import { allows, convertResources } from "./resources.js";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
@@ -239,6 +240,32 @@ function build(files) {
   }
 }
 
+const isComponentModule = ({ reader }) => ["tsx", "jsx", "vue"].includes(reader);
+
+function sourcesOf(report, sources) {
+  const modules = new Map(report.modules.map(item => [item.id, item]));
+  const found = new Set(sources);
+  const follow = accepts => {
+    for (const id of found) modules.get(id)?.dependencies.forEach(item => modules.has(item) && accepts(modules.get(item)) && found.add(item));
+  };
+  if (sources.some(id => modules.get(id)?.reader === "html")) {
+    for (let size = 0; size !== found.size;) {
+      size = found.size;
+      for (const { id, dependencies } of report.modules) if (dependencies.some(item => found.has(item))) found.add(id);
+    }
+    follow(item => !isComponentModule(item));
+  } else follow(() => true);
+  return found;
+}
+
+function globalStyles(report) {
+  const styles = new Set(report.styles.filter(id => !/\.vue$/i.test(id)));
+  const shared = report.modules.filter(item => item.id === report.entry || !(isComponentModule(item) || item.reader === "css"));
+  const found = new Set(shared.flatMap(item => item.dependencies).filter(id => styles.has(id)));
+  for (const id of found) report.modules.find(item => item.id === id).dependencies.forEach(item => found.add(item));
+  return found;
+}
+
 async function select(folder, options, selection) {
   const inspected = inventory(folder);
   const all = await convertResources(folder, { ...options, report: inspected });
@@ -270,7 +297,7 @@ function withMarkup(report, converted) {
   return { ...report, exports: [...names].sort(), origins };
 }
 
-export async function convertLibrary(folder, { output, name, isScriptAllowed = true, isStrict = false, selection = [], compile = build }) {
+export async function convertLibrary(folder, { output, name, isScriptAllowed = true, isStrict = false, isPreview = false, selection = [], compile = build }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) {
     fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   }
@@ -278,6 +305,8 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   const namespace = name + ".Components";
   const root = realpathSync.native(folder);
   const target = outputFolder(root, output);
+  if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
+  const isRecovered = !isPreview && recover(target);
   const { report, converted } = await select(folder, { scope, isLinked: true }, selection);
   const { exported, components, isIncluded } = mergeComponents(report, converted);
   const found = converted.diagnostics.filter(item => !(item.code === "missing-import" && isFramework(item.message)));
@@ -343,7 +372,7 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   };
   const isPartial = complete < results.length || diagnostics.some(item => !licenseCodes.has(item.code));
   const { totals, omitted, input, isDistributable } = conversion;
-  const summary = { totals, omitted, included: conversion.included, input, isDistributable, exports: results };
+  const summary = { ...(isRecovered ? { isRecovered } : {}), totals, omitted, included: conversion.included, input, isDistributable, exports: results };
   if (!complete || (isStrict && isPartial)) return { exitCode: 2, isPromoted: false, ...summary, diagnostics: allDiagnostics };
 
   const files = new Map();
@@ -378,16 +407,27 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
 
   const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
-  write(lockFile, json({
+  const manifest = {
     schemaVersion: 1,
     source: { name: report.name, version: report.version, revision: report.revision,
       modules: report.modules.map(({ id, revision }) => ({ path: id, sha256: revision })) },
     tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies },
     rules: rulesHash(),
-    files: [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1)
-  }));
+    files: [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1),
+    contract: contractOf(emitted.components.filter(item => item.status === "complete").map(item => {
+      const model = componentsById.get(item.componentId);
+      return { name: item.razorTypeName, model, parameterMap: item.parameterMap, hasContent: hasSlot(model.content) };
+    }), context.tokens)
+  };
+  write(lockFile, json(manifest));
 
   const plan = planPromotion(target, files, lockFile);
+  const exportSources = new Map(exported.map(({ name: exportName, source, id }, index) => [exportName, sourcesOf(report,
+    [source, ...(id ? results[index].dependencies.map(item => components.find(({ exportName: other }) => other === item).span.source) : [])])]));
+  summary.changes = {
+    ...describeChanges(readManifest(target, lockFile), manifest, exportSources, globalStyles(report)),
+    files: { added: plan.added, changed: plan.changed.map(item => isPreview ? item : item.path), removed: plan.stale }
+  };
   if (plan.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: plan.conflicts };
   const lost = results.filter(item => item.conversion !== "complete" && plan.stale.includes(`${library}Components/${item.component ?? item.export}.razor`));
   if (lost.length) {
@@ -396,6 +436,8 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
       message: "The current library has this component and the new conversion does not. Fix it, or select the exports to keep."
     }))] };
   }
+  if (isPreview) return { exitCode: isPartial ? 2 : 0, isPromoted: false, ...summary, diagnostics: allDiagnostics };
+  if (plan.isUnchanged) return { exitCode: isPartial ? 2 : 0, isPromoted: true, ...summary, removed: [], diagnostics: allDiagnostics };
   const failures = compile(files);
   if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
   const again = planPromotion(target, files, lockFile);

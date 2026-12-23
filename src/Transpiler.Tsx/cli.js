@@ -54,15 +54,16 @@ async function run([mode, folder, ...args]) {
   if (mode === "convert") {
     const isScriptAllowed = !args.includes("--no-js");
     const isStrict = args.includes("--strict");
-    const flags = args.filter(arg => arg !== "--no-js" && arg !== "--strict");
+    const isPreview = args.includes("--dry-run");
+    const flags = args.filter(arg => !["--no-js", "--strict", "--dry-run"].includes(arg));
     const selection = flags.filter((_, i) => flags[i - 1] === "--select" && i % 2);
     const rest = flags.filter((_, i) => flags[i - i % 2] !== "--select");
     const options = Object.fromEntries([rest.slice(0, 2), rest.slice(2, 4)]);
     if (!folder || flags.length % 2 || selection.some(name => !name) || rest.length !== 4 || !options["--out"] || !options["--name"]) {
-      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--select name] [--strict] [--no-js]"), { code: "option", line: 1, column: 1 });
+      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--select name] [--strict] [--dry-run] [--no-js]"), { code: "option", line: 1, column: 1 });
     }
     try {
-      const { exitCode, ...result } = await convertLibrary(folder, { output: options["--out"], name: options["--name"], isScriptAllowed, isStrict, selection });
+      const { exitCode, ...result } = await convertLibrary(folder, { output: options["--out"], name: options["--name"], isScriptAllowed, isStrict, isPreview, selection });
       process.exitCode = exitCode;
       return result;
     } catch (error) {
