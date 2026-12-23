@@ -58,6 +58,7 @@ const Floating = () => {
       jsx("button", { id: "parar", onClick: event => { event.stopPropagation(); hear("parar")(); }, children: "parar" }), items.length > 3 && jsx("em", { children: "fim" })] }), target),
     jsx("output", { id: "ouvidos", ref: anchor, children: heard.join() }), jsx("output", { id: "lugar", children: place })] });
 };
+const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
   const box = useRef(null);
@@ -93,7 +94,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -172,6 +173,7 @@ test("translated effects, refs and events act on the browser like the original",
     await page.click("#maiuscula"); await page.keyboard.type("texto bem rapido", { delay: 20 }); await read("typing");
     await page.click("#ordem"); await read("order");
     await page.click("#fixo-y"); await read("radio");
+    await page.evaluate(async () => { for (const id of ["p1", "p2", "p3"]) { document.getElementById(id).click(); await new Promise(done => setTimeout(done)); } }); await read("picks");
     await page.click("#abrir"); await read("outside open");
     await page.focus("#um"); await page.keyboard.press("ArrowDown"); await read("outside arrow");
     await page.evaluate(() => document.querySelector("#guardado").click()); await read("outside closure"); await page.click("#abrir"); await page.waitForTimeout(300); await page.focus("#dois");
