@@ -472,6 +472,29 @@ Componentes podem usar outros definidos em arquivos diferentes da mesma bibliote
 
 O projeto gerado referencia `Microsoft.AspNetCore.App` e não funciona em Blazor WebAssembly.
 
+## Tradução de JavaScript publicado para C#
+
+`src/Transpiler.Tsx/script-translator.js` lê os módulos ESM de um pacote npm instalado e gera uma classe C# com as declarações alcançadas por um export. O código do pacote não é executado. `src/Transpiler.Runtime` reproduz em C# as regras de valores do JavaScript e os recursos do React usados pelos componentes. `JsNode` renderiza esses componentes no Blazor.
+
+```js
+const translator = createTranslator();
+const entry = translator.add("node_modules/pacote/index.mjs", "Button");
+const issues = translator.reach(entry).flatMap(item => item.issues);
+const code = translator.emit("MinhaUi", "Library");
+```
+
+O componente fica em `Library.<entry.id>` e é usado com `<JsNode Type="..." Props="..." />`. `issues` traz arquivo, linha e motivo de cada construção sem tradução. O trecho correspondente lança uma exceção quando é executado.
+
+Ainda não há tradução para funções assíncronas, geradores, `this`, classes e APIs do navegador. Efeitos são ignorados, `createPortal` não renderiza e os eventos recebem apenas `preventDefault` e `stopPropagation` sem ação. O comando `convert` ainda não usa este caminho.
+
+```powershell
+node --test src/Transpiler.Tsx/script-translator.test.js
+npm.cmd --prefix tests/catalogs ci --ignore-scripts
+node --test tests/catalogs/script.test.js
+```
+
+O primeiro teste compara os valores calculados pelo Node e pelo C#. O segundo compara o HTML do React e do Blazor, incluindo a atualização de estado após cliques.
+
 ## Bibliotecas HTML, CSS e JavaScript
 
 O comando `convert` também lê arquivos `.html`. Cada `<template>` com `id` vira um componente. Um arquivo sem templates e sem `<html>` vira um componente com o nome do arquivo. Um `<slot>` sem nome recebe o conteúdo do consumidor.
