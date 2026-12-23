@@ -408,7 +408,7 @@ Em caso de falha, `ExpressionReadException` fornece `Code` e `Path`. Os códigos
 
 ## Converter uma biblioteca
 
-O comando `convert` gera uma Razor Class Library a partir de uma biblioteca local em React, Vue, Svelte ou HTML com CSS e JavaScript. Compile o emissor uma vez antes de usar.
+O comando `convert` gera uma Razor Class Library a partir de uma biblioteca local em React, Vue, Svelte, Angular ou HTML com CSS e JavaScript. Compile o emissor uma vez antes de usar.
 
 ```powershell
 dotnet build tools/Transpiler.Inspect -c Release
@@ -429,7 +429,7 @@ Sem filtro, todos os exports são convertidos. `--select` pode ser repetido e li
 node src/Transpiler.Tsx/cli.js convert ./minha-biblioteca --out ./saida --name MinhaUI --select Button --select Card --strict
 ```
 
-Uma coleção pode misturar React, Vue, Svelte e HTML. A saída do comando e `reports/conversion.json` trazem os campos abaixo.
+Uma coleção pode misturar React, Vue, Svelte, Angular e HTML. A saída do comando e `reports/conversion.json` trazem os campos abaixo.
 
 | Campo | Conteúdo |
 |---|---|
@@ -573,6 +573,24 @@ O leitor usa o parser do Svelte 5 para inspecionar arquivos `.svelte`. Exporte c
 ```
 
 O subconjunto inclui propriedades de texto e booleanas com tipos inline, valores padrão literais, callbacks, estado booleano com `$state`, condicionais, composição por importação padrão e CSS externo. Estilos locais com escopo, slots, efeitos, HTML bruto e handlers arbitrários geram diagnósticos. O [catálogo Svelte](tests/catalogs/proofs/svelte) exercita essas primitivas em cinco componentes.
+
+## Bibliotecas Angular
+
+O leitor usa o compilador do Angular 22 para analisar arquivos `.component.ts` que importam `@angular/core`. O código da biblioteca não é executado. Outros arquivos com esse nome continuam sendo lidos como TypeScript.
+
+```ts
+@Component({
+  standalone: true,
+  selector: "ui-action",
+  template: `<button type="button" [attr.aria-expanded]="open" (click)="toggle.emit()"><ng-content></ng-content></button>`
+})
+export class Action {
+  @Input({ required: true }) open!: boolean;
+  @Output() toggle = new EventEmitter<void>();
+}
+```
+
+O subconjunto inclui componentes standalone com um seletor de elemento e template inline, `@Input` de texto e booleano, `@Output` com `void` ou `boolean`, estado booleano que alterna, composição por `imports` e um `ng-content`. O elemento do seletor permanece na saída. O estilo vem de arquivos CSS externos. Módulos, serviços, diretivas como `*ngIf`, blocos `@if`, pipes, signals, `styles` e Shadow DOM geram diagnósticos.
 
 ### Como acrescentar um leitor
 
