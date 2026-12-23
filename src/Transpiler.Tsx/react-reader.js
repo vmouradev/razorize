@@ -1,5 +1,6 @@
 import ts from "typescript";
 import { constantsOf, isAnimateCall, readAnimation, unwrapMotionCheck } from "./animation.js";
+import { createGestures, isMotionProp, linkGestures, motionPackages, pointerEvents } from "./gesture.js";
 import { pascal } from "./markup.js";
 
 const HTML_BOOLEAN_ATTRIBUTE_MAP = new Map([
@@ -1776,6 +1777,35 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
     ctx.elementRefs = new Map();
     ctx.animations = [];
     const loweredHooks = new Set();
+    const gestures = createGestures(file, (node, isWhole) => {
+      const owner = isWhole ? node : ts.isPropertyAccessExpression(node) && node.name.text === "current" ? unwrap(node.expression) : null;
+      return owner && ts.isIdentifier(owner) && ctx.elementRefs.has(owner.text) ? owner.text : null;
+    });
+
+    function report(error) {
+      if (!error.isRefusal) throw error;
+      diagnostics.push({ code: error.code, message: error.message, span: spanOf(file, sourceName, error.node) });
+    }
+
+    function importedMotion(node) {
+      if (!ts.isIdentifier(node) || isShadowed(node)) return null;
+      const item = importsByLocal.get(node.text);
+      return item?.kind === "named" && !item.isTypeOnly && motionPackages.has(item.specifier) ? item.importedName : null;
+    }
+
+    Object.assign(ctx, { gestures, report, importedMotion });
+
+    function lowerMotionValue(decl, init, mutatedIds) {
+      const hook = ts.isIdentifier(decl.name) && ts.isCallExpression(init) && !init.questionDotToken && importedMotion(unwrap(init.expression));
+      if (!hook || !/^use[A-Z]/.test(hook) || mutatedIds.has(decl.name.text)) return false;
+      loweredHooks.add(init);
+      try {
+        gestures.declare(decl.name.text, hook, init);
+      } catch (error) {
+        report(error);
+      }
+      return true;
+    }
 
     function importedHook(call) {
       const callee = unwrap(call.expression);
@@ -1810,10 +1840,11 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
       let owners = 0;
       let isValid = true;
       const visit = (node, isNested) => {
-        if (ts.isIdentifier(node) && node.text === name && node !== decl.name) {
+        if (ts.isIdentifier(node) && node.text === name && node !== decl.name && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
           const { parent } = node;
           if (ts.isJsxExpression(parent) && ts.isJsxAttribute(parent.parent) && parent.parent.name.getText(file) === "ref" &&
             /^[a-z]/.test(parent.parent.parent.parent.tagName.getText(file)) && !isNested) owners++;
+          else if (ts.isJsxExpression(parent) && ts.isJsxAttribute(parent.parent) && parent.parent.name.getText(file) === "dragConstraints") return;
           else if (!(ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === "current")) isValid = false;
         }
         const entersFunction = node !== candidate.fnNode && ts.isFunctionLike(node);
@@ -2094,7 +2125,8 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
           for (const decl of stmt.declarationList.declarations) {
             if (!decl.initializer) continue;
             const init = unwrap(decl.initializer);
-            if (isConst && (lowerState(decl, init, mutatedIds) || lowerIdentifier(decl, init, mutatedIds) || lowerElementRef(decl, init, mutatedIds))) continue;
+            if (isConst && (lowerState(decl, init, mutatedIds) || lowerIdentifier(decl, init, mutatedIds) || lowerElementRef(decl, init, mutatedIds) ||
+              lowerMotionValue(decl, init, mutatedIds))) continue;
 
             if (
               propsObjectName &&
@@ -2419,6 +2451,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
       scanOpaqueSubtreeHandlers,
       resolveEventHandlerParam,
       isChildrenRef,
+      gestures, report, importedMotion,
     } = ctx;
 
     const childrenDefaultNode = ctx.childrenDefaultNode;
@@ -2985,8 +3018,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
               try {
                 toggle = lowerToggle(prop.initializer.expression);
               } catch (error) {
-                if (!error.isRefusal) throw error;
-                diagnostics.push({ code: error.code, message: error.message, span: spanOf(file, sourceName, error.node) });
+                report(error);
               }
               if (toggle && (isComponentRef || rawName === "onClick" || (toggle.animations && !toggle.toggle))) {
                 removeAttribute(attributes, rawName, isHtml);
@@ -3273,6 +3305,53 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
       return result;
     }
 
+    function splitGesture(attributes) {
+      const props = new Map();
+      const handlers = [];
+      const phases = [];
+      const properties = [];
+      for (const item of attributes.properties) {
+        const name = ts.isJsxAttribute(item) ? item.name.getText(file) : "";
+        const value = item.initializer && ts.isJsxExpression(item.initializer) ? item.initializer.expression : item.initializer;
+        const eventName = isEventAttrName(name) ? normalizeElementEventName(name) : "";
+        if (name === "onDragStart" || name === "onDragEnd") phases.push([name === "onDragEnd" ? "end" : "start", value, item]);
+        else if (isMotionProp(name)) props.set(name, value ?? true);
+        else if (pointerEvents.has(eventName) && value) {
+          const input = unwrap(value);
+          const fn = ts.isIdentifier(input) ? ctx.handlers.get(input.text) : input;
+          if (fn && ts.isFunctionLike(fn)) handlers.push([eventName, fn]);
+          else properties.push(item);
+        } else properties.push(item);
+      }
+      return { props, handlers, phases, attributes: { properties } };
+    }
+
+    function lowerGesture({ props, handlers, phases }, opening, attributes) {
+      const span = spanOf(file, sourceName, opening);
+      try {
+        const spread = attributes.find(item => isMotionProp(item.name));
+        if (spread) throw Object.assign(new Error(`Write '${spread.name}' directly on the element.`), { isRefusal: true, code: "unsupported-gesture", node: opening });
+        const { css, container, references, configuration, isDragged } = gestures.readElement(props, handlers, opening);
+        if (css) attributes.push({ name: "style", kind: "text", value: { kind: "literal-text", value: css }, span });
+        if (isDragged) mergeAttribute(attributes, { name: "draggable", kind: "text", value: { kind: "literal-text", value: "false" }, span }, true);
+        const events = phases.map(([name, value, item]) => {
+          const fn = value && unwrap(value);
+          const isArrow = fn && ts.isArrowFunction(fn) && !fn.parameters.length && !fn.modifiers?.length;
+          const [only, ...others] = isArrow && ts.isBlock(fn.body) ? fn.body.statements : [isArrow ? fn.body : null];
+          const call = isArrow && only && !others.length && unwrap(ts.isExpressionStatement(only) ? only.expression : only);
+          const handlerParameter = call && ts.isCallExpression(call) && !call.arguments.length ? resolveEventHandlerParam(call.expression) : value && resolveEventHandlerParam(value);
+          if (ctx.paramMeta.get(handlerParameter)?.kind !== "event" || !isDragged) {
+            throw Object.assign(new Error("The drag event must call a callback without values."), { isRefusal: true, code: "unsupported-gesture", node: item });
+          }
+          return { name, handlerParameter, span: spanOf(file, sourceName, item) };
+        });
+        return configuration && { configuration, container, references, events, span };
+      } catch (error) {
+        report(error);
+        return null;
+      }
+    }
+
     function lowerJsxNode(rawNode, parentNamespace, consumedKey) {
       const node = unwrap(rawNode);
 
@@ -3318,7 +3397,10 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
       if (/^[a-z]/.test(tagText)) {
         const elementNamespace = tagText === "svg" || SVG_ONLY_TAGS.has(tagText) ? "svg" : parentNamespace;
         const childNamespace = tagText === "foreignObject" ? "html" : elementNamespace;
-        const { attributes, events } = lowerJsxAttributes(opening.attributes, elementNamespace, null, consumedKey);
+        const isMotion = ts.isPropertyAccessExpression(opening.tagName) && importedMotion(opening.tagName.expression) === "motion";
+        const split = isMotion ? splitGesture(opening.attributes) : { attributes: opening.attributes };
+        const { attributes, events } = lowerJsxAttributes(split.attributes, elementNamespace, null, consumedKey);
+        const gesture = isMotion ? lowerGesture(split, opening, attributes) : null;
         const elementId = nextId("el");
         const reference = opening.attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.getText(file) === "ref");
         const referenceName = reference?.initializer?.expression?.getText(file);
@@ -3327,10 +3409,11 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
           {
             kind: "element",
             id: elementId,
-            tagName: tagText,
+            tagName: isMotion ? opening.tagName.name.text : tagText,
             namespace: elementNamespace,
             attributes,
             events,
+            ...(gesture ? { gesture } : {}),
             children: lowerJsxChildren(children, childNamespace),
             span: nodeSpan,
           },
@@ -3381,6 +3464,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
       diagnostics.push({ code: "unsupported-animation", message: "The animated element cannot be converted.", span: animation.span });
       content.length = 0;
     }
+    diagnostics.push(...linkGestures(content, name => ctx.elementRefs.get(name)));
     if (hasConditionalReturns) {
       for (const extraNode of extraReturnNodes) {
         scanOpaqueSubtreeHandlers(extraNode);

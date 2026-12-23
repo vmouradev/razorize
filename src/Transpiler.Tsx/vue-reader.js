@@ -4,6 +4,7 @@ import postcss from "postcss";
 import selectorParser from "postcss-selector-parser";
 import ts from "typescript";
 import { constantsOf, isAnimateCall, readAnimation, unwrapMotionCheck } from "./animation.js";
+import { createGestures, isMotionProp, linkGestures, motionPackages, pointerEvents } from "./gesture.js";
 import { booleanAttributes, pascal } from "./markup.js";
 import { classifyPropType, collectTypeDeclarations } from "./react-reader.js";
 
@@ -108,12 +109,15 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
   const bindings = new Map();
   const imports = new Map();
   const vueImports = new Map();
+  const motionImports = new Map();
   const markup = descriptor.template;
   const hasScopedStyle = descriptor.styles.some(block => block.scoped);
   const script = descriptor.scriptSetup;
   const scriptStart = script?.loc.start ?? { line: 1, column: 1 };
   const file = ts.createSourceFile(id, script?.content ?? "", ts.ScriptTarget.Latest, true,
     script?.lang === "ts" ? ts.ScriptKind.TS : ts.ScriptKind.JS);
+  const gestures = createGestures(file, (node, isWhole) =>
+    isWhole && ts.isIdentifier(node) && bindings.get(node.text)?.kind === "element" ? bindings.get(node.text).name : null, true);
   const compounds = scopedCompounds(descriptor, id);
   const childRoots = new Map();
   let counter = 0;
@@ -328,6 +332,10 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     } else if (isVueCall(value, "useId") && !value.arguments.length) {
       identifiers.push({ name: local, span: scriptSpan(item) });
       bindings.set(local, { kind: "value", value: { type: "text", expression: reference(local) } });
+    } else if (value && ts.isIdentifier(item.name) && ts.isCallExpression(value) && ts.isIdentifier(value.expression) &&
+      /^use[A-Z]/.test(motionImports.get(value.expression.text) ?? "")) {
+      gestures.declare(local, motionImports.get(value.expression.text), value);
+      bindings.set(local, { kind: "motion" });
     } else if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) bindings.set(local, { kind: "function", node: value });
     else if (value && ts.isStringLiteralLike(value) && item.parent.flags & ts.NodeFlags.Const) {
       bindings.set(local, { kind: "value", value: { type: "text", expression: literal(value.text) } });
@@ -352,6 +360,7 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
         if (item.isTypeOnly) continue;
         if (specifier === "vue") vueImports.set(item.name.text, (item.propertyName ?? item.name).text);
         else imports.set(item.name.text, specifier);
+        if (motionPackages.has(specifier)) motionImports.set(item.name.text, (item.propertyName ?? item.name).text);
       }
     } else if (ts.isFunctionDeclaration(node) && node.name) bindings.set(node.name.text, { kind: "function", node });
     else if (ts.isVariableStatement(node)) node.declarationList.declarations.forEach(readDeclaration);
@@ -785,6 +794,43 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     return { attributes: attributes.filter((item, index) => attributes.findIndex(other => other.name === item.name) === index), events: bound, text };
   }
 
+  function lowerGesture(node, scope) {
+    const props = new Map();
+    const handlers = [];
+    const phases = [];
+    const rest = [];
+    let fixed = "";
+    const readFunction = content => {
+      const only = ts.skipOuterExpressions(parseCode(content));
+      const binding = ts.isIdentifier(only) && !scope.has(only.text) ? bindings.get(only.text) : null;
+      return binding?.kind === "function" ? binding.node : ts.isFunctionLike(only) ? only : null;
+    };
+    for (const item of node.props) {
+      const isDirective = item.type === 7;
+      const argument = isDirective ? item.arg?.isStatic && !item.modifiers.length ? item.arg.content : "" : item.name;
+      const name = isDirective && item.name === "on" ? "on" + pascal(argument) : camel(argument);
+      if (isDirective && item.name === "on" && /^onDrag(?:Start|End)$/.test(name)) phases.push([name === "onDragEnd" ? "end" : "start", item]);
+      else if (isDirective && item.name === "on" && pointerEvents.has(argument.toLowerCase())) {
+        const content = item.exp?.content ?? "";
+        const isFunction = attempt(() => readFunction(content));
+        const fn = isFunction?.failure || !isFunction ? ts.skipOuterExpressions(parseCode(`($event) => { ${content}\n}`)) : isFunction;
+        handlers.push([argument.toLowerCase(), fn]);
+      } else if (!isDirective && name === "style") fixed = item.value?.content.trim().replace(/;?$/, ";") ?? "";
+      else if (argument && isMotionProp(name) && (!isDirective || ["bind", "on"].includes(item.name))) {
+        props.set(name, isDirective ? parseCode(item.exp?.content ?? name) : item.value ? ts.factory.createStringLiteral(item.value.content) : true);
+      } else rest.push(item);
+    }
+    if (fixed && props.has("style")) refuse("Use one style for the animated element.", "unsupported-gesture");
+    const { css, container, references, configuration, isDragged } = gestures.readElement(props, handlers, node);
+    const events = phases.map(([name, item]) => {
+      const event = lowerHandler(item, name, scope, markupSpan(item));
+      if (!event.handlerParameter || event.toggle || event.animations || !isDragged) refuse("The drag event must send an event without values.", "unsupported-gesture");
+      return event;
+    });
+    return { rest, style: [fixed, css].filter(Boolean).join(" "),
+      gesture: configuration && { configuration, container, references, events, span: markupSpan(node) } };
+  }
+
   const directiveOf = (node, ...names) => node.type === 1 && node.props.find(item => item.type === 7 && names.includes(item.name));
 
   function lowerChildren(nodes, scope) {
@@ -891,6 +937,8 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     if (builtIn.has(tag) || builtIn.has(pascal(tag)) && tag.includes("-")) {
       return [opaque("unsupported-element", `Built-in component '${tag}' cannot be converted.`, span)];
     }
+    const [root, motionTag, ...others] = tag.split(".");
+    if (motionTag && !others.length && motionImports.get(root) === "motion" && !bindings.has(root)) return lowerMotion(node, motionTag, scope, span);
     const { local, target } = findTarget(tag);
     if (local || node.tagType === 1) {
       if (!target) {
@@ -905,6 +953,16 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     if (elementIds.has(own)) elementIds.set(own, elementId);
     return [{ kind: "element", id: elementId, tagName: tag, namespace: node.ns === 1 ? "svg" : "html", attributes, events: bound,
       children: text ? [text] : lowerChildren(node.children, scope), span }];
+  }
+
+  function lowerMotion(node, tagName, scope, span) {
+    const result = attempt(() => lowerGesture(node, scope), span);
+    if (result.failure) return [opaque(result.failure.code, result.failure.message, span)];
+    const { rest, style, gesture } = result;
+    const [element] = lowerElement({ ...node, tag: tagName, tagType: 0, props: rest }, scope);
+    if (element.kind !== "element") return [element];
+    if (style) element.attributes.push({ name: "style", kind: "text", value: { kind: "literal-text", value: style }, span });
+    return [{ ...element, ...(gesture ? { gesture } : {}) }];
   }
 
   function lowerComponent(node, target, scope, span) {
@@ -958,6 +1016,7 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     warn("unsupported-animation", `No element uses the reference '${name}'.`, animation.span);
     content = [];
   }
+  diagnostics.push(...linkGestures(content, name => elementIds.get(name)));
   for (const [parameter, { kind = "event", span }] of events) {
     if (parameters.has(parameter)) warn("duplicate-name", `The name '${parameter}' is used by a prop and by an event.`, span);
     else parameters.set(parameter, { name: parameter, kind, isRequired: false, defaultValue: absent, span });
