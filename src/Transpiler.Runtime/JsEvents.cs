@@ -107,6 +107,8 @@ public static class JsEvents
         string other => other.ToLowerInvariant()
     };
 
+    public static bool IsTyping(string tag, JsElement element) => tag == "textarea" || (tag == "input" && Js.Str(element.Props.Read("type")) is not ("checkbox" or "radio" or "file"));
+
     public static void Add(RenderTreeBuilder builder, string tag, JsElement element, JsTag? owner, string name, object? handler)
     {
         if (handler is not JsFunction function || IsCapture(name))
@@ -115,7 +117,7 @@ public static class JsEvents
         }
 
         string type = name[2..].ToLowerInvariant();
-        bool isTyping = tag == "textarea" || (tag == "input" && Js.Str(element.Props.Read("type")) is not ("checkbox" or "radio" or "file"));
+        bool isTyping = IsTyping(tag, element);
         string attribute = name switch
         {
             "onChange" when isTyping => "oninput",
@@ -134,7 +136,11 @@ public static class JsEvents
                 return Run(() => function.Body([new JsEvent(type, args, element.Props, null)]));
             }
 
-            Task Send() => host.RunAsync(() => function.Body([new JsEvent(source, args, element.Props, owner.Node)]));
+            Task Send() => host.HandleAsync(() =>
+            {
+                owner.Enter(source);
+                host.Dispatch(source, owner.Path, owner.Element?.Props.Read(name) as JsFunction ?? function, new JsEvent(source, args, element.Props, owner.Node));
+            });
             return isControlled && args is ChangeEventArgs change ? owner.ChangeAsync(controlled!, change.Value, Send) : Send();
         }));
         if (isControlled)

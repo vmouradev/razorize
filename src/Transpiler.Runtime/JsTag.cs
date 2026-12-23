@@ -13,6 +13,7 @@ public sealed class JsTag : ComponentBase, IDisposable
     string? typedName;
     object? typed;
     int typing;
+    string? trackedId;
 
     [Inject] private IServiceProvider Services { get; set; } = default!;
     [Parameter] public JsElement? Element { get; set; }
@@ -21,6 +22,14 @@ public sealed class JsTag : ComponentBase, IDisposable
 
     internal JsHost? Host { get; private set; }
     internal JsRemote? Node => reference.Id is null ? null : Host?.Remote("b" + reference.Id, ["HTMLElement", "Element", "Node", "EventTarget"]);
+    internal void Enter(string type)
+    {
+        if (trackedId is not null && type is ("change" or "input" or "keydown" or "blur"))
+        {
+            Host!.EnterTyping(Node!, type is "keydown" or "blur" ? type : "input");
+        }
+    }
+
     internal object? Current(string name, object? value) => typing > 0 && name == typedName ? typed : value;
 
     internal async Task ChangeAsync(string name, object? value, Func<Task> send)
@@ -37,6 +46,11 @@ public sealed class JsTag : ComponentBase, IDisposable
             StateHasChanged();
         }
 
+        if (trackedId is not null && Node is { } field)
+        {
+            await Host!.RunAsync(() => Host.SettleTyping(field, Text(Element!.Props.Read("value"))));
+        }
+
         if (typing == 0 && IsRadio)
         {
             await Task.Yield();
@@ -44,6 +58,8 @@ public sealed class JsTag : ComponentBase, IDisposable
         }
     }
 
+    static string Text(object? value) => Js.Nullish(value) ? "" : Js.Str(value);
+    bool IsControlled => Element!.Type is string tag && JsEvents.IsTyping(tag, Element) && (Element.Props.Read("onChange") is JsFunction || Element.Props.Read("onInput") is JsFunction) && !Js.Nullish(Element.Props.Read("value"));
     bool IsRadio => Element!.Props.Read("type") is "radio" && Element.Props.Read("checked") is bool;
 
     internal void Capture(ElementReference value) => reference = value;
@@ -62,6 +78,13 @@ public sealed class JsTag : ComponentBase, IDisposable
         if (firstRender && IsRadio)
         {
             Host.Track(this);
+        }
+
+        if (reference.Id is not null && reference.Id != trackedId && IsControlled)
+        {
+            trackedId = reference.Id;
+            JsRemote field = Node!;
+            _ = Host.Schedule(0, Path, () => Host.TrackTyping(field));
         }
 
         if (reference.Id != attachedId)
@@ -110,7 +133,7 @@ public sealed class JsTag : ComponentBase, IDisposable
     static object? Assign(object? target, object? node) => target switch
     {
         JsFunction function => function.Body([node]),
-        JsObject item => item.P("current", node),
+        JsObject item => Js.Set(item, "current", node),
         _ => null
     };
 
@@ -125,7 +148,14 @@ public sealed class JsTag : ComponentBase, IDisposable
         }
         else if (attached is not null and not JsUndefined)
         {
-            _ = Host.Schedule(3, Path, () => Clear(attached, detach));
+            JsRemote? node = Node;
+            _ = Host.Schedule(3, Path, () =>
+            {
+                if (attached is JsFunction || ReferenceEquals(Js.Get(attached, "current"), node))
+                {
+                    Clear(attached, detach);
+                }
+            });
         }
     }
 }

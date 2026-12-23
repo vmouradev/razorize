@@ -84,14 +84,14 @@ Coloque os componentes dentro de \`<${provider}>\`.
 Eventos e estado precisam do modo interativo no servidor. Parâmetros terminados em \`Object\` recebem objetos, por exemplo valores por largura de tela. Outros atributos HTML são repassados ao componente.
 
 Funções passadas como parâmetro devem ser criadas com \`Js.Fn\`. Referências a elementos da página não são preenchidas.
-${totals.limited ? `\nOs efeitos de \`${provider}\` não são executados. Se ele define atributos em \`<html>\`, declare esses atributos na página.\n` : ""}
+
 ## Cobertura
 
 ${totals.complete} de ${totals.exports} componentes convertidos. Os motivos dos bloqueios estão em \`reports/conversion.json\`. A equivalência com a origem não foi verificada.
 
 | Componente | Conversão |
 | --- | --- |
-${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ? "Convertido" : item.conversion === "limited" ? "Convertido sem efeitos" : "Bloqueado"} |`).join("\n")}
+${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ? "Convertido" : "Bloqueado"} |`).join("\n")}
 `;
 }
 
@@ -133,17 +133,15 @@ export async function convertPackage(folder, { packageName, provider = null, out
     const reached = found ? translator.reach(found) : [];
     const place = ({ file, line }) => ({ origin: inside(file), line, column: 1 });
     const issues = reached.flatMap(item => item.issues.map(issue => ({ code: "unsupported-script", ...place(issue), reason: issue.message })));
-    const limits = reached.flatMap(item => item.limits.map(limit => ({ code: "unsupported-react", ...place(limit), reason: `'${limit.feature}' has no effect in the converted component.` })));
     if (!found) issues.push({ code: "not-a-component", origin: inside(entry), line: 1, column: 1, reason: "The export is not declared in the package." });
-    const isProvider = exportName === provider && !limits.some(item => item.reason.includes("createPortal"));
-    const status = issues.length || limits.length && !isProvider ? "blocked" : limits.length ? "limited" : "complete";
+    const status = issues.length ? "blocked" : "complete";
     const model = withObjects(components.get(exportName));
     if (status !== "blocked") {
       reached.forEach(item => kept.add(item));
       converted.push({ model, id: found.id });
     }
     return { export: exportName, component: status === "blocked" ? null : exportName, file: status === "blocked" ? null : `src/${name}/Components/${exportName}.cs`, conversion: status, verification: "not-run",
-      parameters: Object.fromEntries(model.parameters.map(item => [item.source, item.name])), diagnostics: [...new Map([...issues, ...limits].map(item => [JSON.stringify(item), item])).values()] };
+      parameters: Object.fromEntries(model.parameters.map(item => [item.source, item.name])), diagnostics: [...new Map(issues.map(item => [JSON.stringify(item), item])).values()] };
   });
 
   const modules = [...new Set([...kept].map(item => item.module.file))].map(file => ({ file, id: inside(file) })).sort((a, b) => a.id < b.id ? -1 : 1);
@@ -170,9 +168,8 @@ export async function convertPackage(folder, { packageName, provider = null, out
 
   const scope = name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-").replaceAll(".", "-").toLowerCase();
   const complete = results.filter(item => item.conversion === "complete").length;
-  const limited = results.filter(item => item.conversion === "limited").length;
   const conversion = { schemaVersion: 1, library: { name, namespace: name + ".Components", scope, source: manifest.name, version: manifest.version },
-    totals: { exports: results.length, complete, limited, blocked: results.length - complete - limited }, omitted: [...components.keys()].filter(item => !wanted.includes(item)),
+    totals: { exports: results.length, complete, blocked: results.length - complete }, omitted: [...components.keys()].filter(item => !wanted.includes(item)),
     isDistributable: !diagnostics.length, exports: results, diagnostics };
   const summary = { ...(isRecovered ? { isRecovered } : {}), totals: conversion.totals, omitted: conversion.omitted, isDistributable: conversion.isDistributable, exports: results };
   const isPartial = complete < results.length || diagnostics.some(item => item.code === "unresolved-resource");
@@ -187,7 +184,7 @@ export async function convertPackage(folder, { packageName, provider = null, out
   for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("_content/Transpiler.Runtime/", `_content/${scope}/`).replaceAll("Transpiler.Runtime", name + ".Runtime"));
   write(`${library}wwwroot/script-bridge.js`, readFileSync(join(runtime, "wwwroot/script-bridge.js"), "utf8"));
   if (css) write(`${library}wwwroot/${scope}.css`, css);
-  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;BL0006</NoWarn>\n  </PropertyGroup>"));
+  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
   const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };
   for (const [path, content] of gallery(context)) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));

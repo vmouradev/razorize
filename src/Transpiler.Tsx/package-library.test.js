@@ -46,7 +46,7 @@ export function Tabs({ value: initial, gap, size, loop, items, legend, tabs, onP
   return jsxs(Root, { ...rest, "data-gap": typeof gap === "object" ? gap.base : typeof gap + gap, "data-tone": useContext(Tone), "data-count": Children.count(children), "data-items": items?.join(), "data-size": size, children: [legend && jsx("b", { children: legend }), list] });
 }
 export function Portal({ children }) { return createPortal(children, document.body); }
-export async function Loader({ url }) { await url; return null; }`
+export function* Loader({ url }) { yield url; }`
 };
 
 const program = `using Demo.Ui.Components; using Demo.Ui.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.RenderTree; using Microsoft.AspNetCore.Components.Web; using Microsoft.Extensions.DependencyInjection; using Microsoft.Extensions.Logging.Abstractions;
@@ -94,9 +94,9 @@ test("a published package becomes a typed library that reads Blazor content", as
   const result = await convertPackage(input, options);
   assert.equal(result.exitCode, 2, JSON.stringify(result.diagnostics));
   assert.equal(result.isPromoted, true, JSON.stringify(result.diagnostics));
-  assert.deepEqual(result.totals, { exports: 5, complete: 3, limited: 0, blocked: 2 });
+  assert.deepEqual(result.totals, { exports: 5, complete: 4, blocked: 1 });
   assert.deepEqual(result.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code, line }) => `${code}:${line}`)]), [
-    ["Loader", "blocked", ["unsupported-script:16"]], ["Portal", "blocked", ["unsupported-react:15"]], ["Provider", "complete", []], ["Tab", "complete", []], ["Tabs", "complete", []]]);
+    ["Loader", "blocked", ["unsupported-script:16"]], ["Portal", "complete", []], ["Provider", "complete", []], ["Tab", "complete", []], ["Tabs", "complete", []]]);
   const tabs = readFileSync(join(root, "out/src/Demo.Ui/Components/Tabs.cs"), "utf8");
   assert.deepEqual([...tabs.matchAll(/\[Parameter\] public (\S+) (\w+) /g)].map(match => match.slice(1).join(" ")), ["string? Value", "string? Gap", "object? GapObject", "double? Size", "bool? Loop", "object? Items",
     "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component"]);

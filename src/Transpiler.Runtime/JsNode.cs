@@ -6,13 +6,22 @@ namespace Transpiler.Runtime;
 public sealed class JsNode : ComponentBase, IDisposable
 {
     readonly List<JsObject> slots = [];
+    readonly List<Action> undo = [];
     int position;
     [Parameter] public object? Type { get; set; }
     [Parameter] public object? Props { get; set; }
     [Parameter] public JsScope? Scope { get; set; }
     [Parameter] public string Path { get; set; } = "";
+    bool isDisposed;
     [Inject] private IServiceProvider Services { get; set; } = default!;
     JsHost? host;
+    object? output;
+    object? ready;
+    int version;
+    int readyVersion = -1;
+    bool isComputing;
+    bool isIncomplete;
+    internal bool IsConnected => host is not null && RendererInfo.IsInteractive;
     public bool IsInteractive { get; private set; }
 
     public JsObject Slot(Func<JsObject> create)
@@ -24,6 +33,7 @@ public sealed class JsNode : ComponentBase, IDisposable
 
         return slots[position++];
     }
+    public void Undo(Action restore) => undo.Add(restore);
     public object? Find(JsContext context)
     {
         for (JsScope? scope = Scope; scope is not null; scope = scope.Parent)
@@ -36,21 +46,87 @@ public sealed class JsNode : ComponentBase, IDisposable
 
         return context.Initial;
     }
-    public void Refresh() => _ = InvokeAsync(StateHasChanged);
+    public void Refresh()
+    {
+        version++;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    protected override void OnParametersSet() => version++;
 
     protected override void OnInitialized() => host = JsHost.For(Services);
 
     protected override void BuildRenderTree(RenderTreeBuilder builder)
     {
+        if (IsConnected)
+        {
+            host!.Rendering(this);
+        }
+
+        try
+        {
+            isIncomplete = isComputing;
+            if (!isComputing)
+            {
+                output = readyVersion == version ? ready : Compute();
+                (ready, readyVersion) = (null, -1);
+            }
+        }
+        catch (JsPending)
+        {
+            isIncomplete = isComputing = true;
+            _ = InvokeAsync(ComputeAsync);
+        }
+
+        JsRender.Within(Path, () => JsRender.Value(builder, output, Scope));
+    }
+
+    object? Compute()
+    {
         position = 0;
-        JsRender.Within(Path, () => JsRender.Value(builder, JsReact.Run(this, () => Js.Call(Type, [Props])), Scope));
+        undo.Clear();
+        int count = slots.Count;
+        try
+        {
+            return JsReact.Run(this, () => Js.Call(Type, [Props]));
+        }
+        catch (JsPending)
+        {
+            undo.Reverse();
+            undo.ForEach(restore => restore());
+            slots.RemoveRange(count, slots.Count - count);
+            throw;
+        }
+    }
+
+    async Task ComputeAsync()
+    {
+        try
+        {
+            await host!.RunAsync(() =>
+            {
+                int current = version;
+                ready = Compute();
+                readyVersion = current;
+            });
+        }
+        finally
+        {
+            isComputing = false;
+        }
+
+        if (!isDisposed)
+        {
+            StateHasChanged();
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         IsInteractive = true;
-        if (host is not null)
+        if (host is not null && !isIncomplete)
         {
+            host.Rendered(this);
             bool isHidden = JsScope.IsHidden(Scope);
             await Task.WhenAll(slots.OfType<JsEffect>().Where(item => item.IsPending != (isHidden && !item.IsInsertion)).Select(item => isHidden && !item.IsInsertion ? item.Pause(host, Path) : item.Start(host, Path)).ToArray());
         }
@@ -58,8 +134,10 @@ public sealed class JsNode : ComponentBase, IDisposable
 
     public void Dispose()
     {
+        isDisposed = true;
         if (host is not null)
         {
+            host.Rendered(this);
             _ = Task.WhenAll(slots.OfType<JsEffect>().Select(item => item.Stop(host, Path)).ToArray());
         }
     }

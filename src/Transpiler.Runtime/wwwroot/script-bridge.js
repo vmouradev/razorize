@@ -2,8 +2,149 @@ const objects = new Map([["window", new WeakRef(window)], ["document", new WeakR
 const ids = new WeakMap([[window, "window"], [document, "document"]]);
 const strong = new Set();
 const last = new Map();
-const pathEvents = new Set(["mousedown", "mouseup", "touchstart", "touchend", "click", "pointerdown", "pointerup", "focusin", "focusout"]);
+const pathEvents = new Set(["mousedown", "mouseup", "touchstart", "touchend", "click", "pointerdown", "pointerup", "focusin", "focusout", "keydown"]);
 let serial = 0;
+const portals = new Map();
+const starts = new WeakMap();
+const ends = new WeakMap();
+const nativePath = Event.prototype.composedPath;
+const paths = new WeakMap();
+const typing = new WeakMap();
+let left = null;
+for (const type of ["click", "keydown"]) window.addEventListener(type, () => { left = null; }, { capture: true, passive: true });
+const fieldState = new Set(["value", "selectionStart", "selectionEnd"]);
+const styles = new WeakMap();
+
+function pathOf(event) {
+  const path = nativePath.call(event);
+  if (path.length) paths.set(event, path);
+  return paths.get(event) ?? path;
+}
+
+function between(start, end) {
+  const nodes = [];
+  for (let node = start.nextSibling; node && node !== end; node = node.nextSibling) nodes.push(node);
+  return nodes;
+}
+
+const hasContent = (start, end) => between(start, end).some(node => node instanceof Element || node instanceof Text && node.data);
+
+function writeStyle(style, element, name, write) {
+  const property = name.startsWith("--") ? name : name.replace(/[A-Z]/g, letter => "-" + letter.toLowerCase()).replace(/^(webkit|moz|ms)-/, "-$1-");
+  const read = () => [style.getPropertyValue(property), style.getPropertyPriority(property)];
+  if (!styles.has(element)) {
+    const values = new Map();
+    const watcher = new MutationObserver(() => {
+      for (const [key, { base, value }] of values) {
+        if (style.getPropertyValue(key) !== base) values.delete(key);
+        else style.setProperty(key, ...value);
+      }
+      watcher.takeRecords();
+    });
+    watcher.observe(element, { attributeFilter: ["style"] });
+    styles.set(element, { values, watcher });
+  }
+  const { values, watcher } = styles.get(element);
+  const base = values.get(property)?.base ?? style.getPropertyValue(property);
+  const result = write();
+  values.set(property, { base, value: read() });
+  watcher.takeRecords();
+  return result;
+}
+
+const nativeValue = element => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");
+
+const isBehind = field => field?.now && field.queue.some(item => item.type === "input");
+
+const read = (target, name) => fieldState.has(name) && isBehind(typing.get(target)) ? typing.get(target).now[name] : target[name];
+
+function trackTyping(element) {
+  if (!element || typing.has(element)) return;
+  const { get, set } = nativeValue(element);
+  const field = { queue: [], now: null, isActive: false };
+  typing.set(element, field);
+  for (const type of ["keydown", "input"]) element.addEventListener(type, () => {
+    field.queue.push({ type, value: element.value, selectionStart: element.selectionStart, selectionEnd: element.selectionEnd });
+    if (field.queue.length > 200) field.queue.shift();
+  }, { capture: true });
+  element.addEventListener("focusout", () => { left = element; });
+  element.addEventListener("focusin", () => { left = null; });
+  Object.defineProperty(element, "value", { configurable: true, get, set(value) { if (!field.isActive && !field.queue.some(item => item.type === "input")) set.call(element, value); } });
+}
+
+function enterTyping(element, type) {
+  const field = typing.get(element);
+  if (!field) return;
+  if (type === "blur") { left = null; return; }
+  const index = field.queue.findIndex(item => item.type === type);
+  field.now = index < 0 ? null : field.queue.splice(0, index + 1).at(-1);
+  field.isActive = type === "input";
+}
+
+function settleTyping(element, value) {
+  const field = typing.get(element);
+  if (!field) return;
+  field.isActive = false;
+  if (element.value !== value) element.value = value;
+}
+
+const isLateFocus = element => {
+  const field = typing.get(element);
+  return field && document.activeElement !== element && (left === element || field.isActive || field.queue.some(item => item.type === "input"));
+};
+
+function writeTyping(element, kind, name, args) {
+  const field = typing.get(element);
+  if (kind === "set" && name === "value" && !isBehind(field)) nativeValue(element).set.call(element, args[0]);
+  else if (!isBehind(field)) return false;
+  else if (kind === "set") field.now[name] = args[0];
+  else [field.now.selectionStart, field.now.selectionEnd] = args;
+  return true;
+}
+
+function openPortal(id, slot, target) {
+  if (!slot || !target) return;
+  const known = portals.get(id);
+  const { start, end } = known ?? { start: document.createComment("portal"), end: document.createComment("/portal") };
+  target.append(start, ...(known ? between(start, end) : slot.childNodes), end);
+  if (known) return;
+  let isEmpty = !hasContent(start, end);
+  const watcher = new MutationObserver(() => {
+    const wasEmpty = isEmpty;
+    isEmpty = !hasContent(start, end);
+    if (wasEmpty && !isEmpty && end.nextSibling) end.parentNode.append(start, ...between(start, end), end);
+  });
+  watcher.observe(target, { childList: true });
+  portals.set(id, { start, end, watcher });
+  starts.set(start, slot);
+  ends.set(end, start);
+  Object.defineProperties(slot, { appendChild: { value: node => { end.before(node); return node; } }, lastChild: { get: () => end.previousSibling === start ? null : end.previousSibling } });
+}
+
+function closePortal(id) {
+  const portal = portals.get(id);
+  if (!portal) return;
+  portals.delete(id);
+  portal.watcher.disconnect();
+  for (const node of [portal.start, ...between(portal.start, portal.end), portal.end]) node.remove();
+}
+
+function slotOf(node) {
+  for (let item = node.previousSibling; item; item = item.previousSibling) {
+    if (starts.has(item)) return starts.get(item);
+    item = ends.get(item) ?? item;
+  }
+  return null;
+}
+
+function reactPath() {
+  const path = nativePath.call(this);
+  for (let index = 0; index < path.length - 2; index++) {
+    const slot = path[index] instanceof Node && slotOf(path[index]);
+    if (slot) { path.length = index + 1; for (let node = slot; node; node = node.parentNode) path.push(node); path.push(window); }
+  }
+  return path;
+}
 
 function idOf(value) {
   if (ids.has(value)) return ids.get(value);
@@ -35,7 +176,8 @@ function packEvent(event) {
   for (const name in event) if (isPrimitive(event[name]) && name !== name.toUpperCase()) cached[name] = pack(event[name]);
   for (const name of ["target", "currentTarget", "relatedTarget"]) if (event[name]) cached[name] = pack(event[name]);
   for (const name of ["touches", "changedTouches", "targetTouches"]) if (event[name]) cached[name] = pack(event[name]);
-  if (pathEvents.has(event.type)) cached.path = { a: event.composedPath().map(pack) };
+  if (pathEvents.has(event.type)) cached.path = { a: pathOf(event).map(pack) };
+  else pathOf(event);
   return { h: idOf(event), k: kinds(event), c: cached };
 }
 
@@ -53,13 +195,20 @@ function pack(value) {
   if (value instanceof IntersectionObserverEntry) return plain(value, ["target", "isIntersecting", "intersectionRatio", "boundingClientRect"]);
   if (value instanceof MutationRecord) return plain(value, ["type", "target", "attributeName"]);
   if (value instanceof Event) return packEvent(value);
-  if (value instanceof Node) return { h: idOf(value), k: kinds(value), c: { nodeType: value.nodeType, nodeName: value.nodeName, ...(value.tagName ? { tagName: value.tagName } : {}) } };
+  if (value instanceof Node) return { h: idOf(value), k: kinds(value), c: { nodeType: value.nodeType, nodeName: value.nodeName, ...(value.tagName ? { tagName: value.tagName, ...(value.shadowRoot ? {} : { shadowRoot: null }) } : {}) } };
   const prototype = Object.getPrototypeOf(value);
   return prototype === null || prototype === Object.prototype ? plain(value, Object.keys(value)) : { h: idOf(value), k: kinds(value) };
 }
 
+const messageLimit = 16000;
+const chain = node => { const nodes = []; for (let item = node; item instanceof Element && nodes.length < 16; item = item.assignedSlot ?? item.parentElement ?? item.getRootNode().host) nodes.push(item); return nodes; };
+const groupOf = value => value === window ? "window" : value === document ? "document" : value instanceof Element ? "Element" : value.constructor.name;
+
 export function connect(host, events) {
-  for (const type of events) document.addEventListener(type, event => last.set(type, event), { capture: true, passive: true });
+  for (const type of events) {
+    window.addEventListener(type, event => { if (portals.size) event.composedPath = reactPath; }, { capture: true, passive: true });
+    document.addEventListener(type, event => { last.set(type, event); pathOf(event); }, { capture: true, passive: true });
+  }
   const callbacks = new Map();
   const collected = new FinalizationRegistry(id => { callbacks.delete(id); host.invokeMethodAsync("Release", id).catch(() => {}); });
 
@@ -81,21 +230,56 @@ export function connect(host, events) {
     return "n" in value ? Number(value.n) : undefined;
   }
 
+  function evaluate(target, key) {
+    const [kind, name, detail] = key.split("\0");
+    if (kind === "get") return read(target, name);
+    if (kind === "has") return name in target;
+    if (kind === "call") return target[name](...JSON.parse(detail).map(unpack));
+    const style = getComputedStyle(target, detail || null);
+    return name in style ? style[name] : style.getPropertyValue(name);
+  }
+
+  function scan(id, key, { groups, nodes }) {
+    const target = find(id);
+    if (target === undefined || target === null) return { r: { u: 1 }, s: [] };
+    const targets = new Set([target, window, document, ...chain(target), ...nodes.map(find).flatMap(chain)]);
+    const result = pack(evaluate(target, key));
+    const seen = [...targets].map(item => {
+      const values = {};
+      for (const name of (item === target && id.includes("/") ? groups["Element/" + id.split("/")[1]] : groups[groupOf(item)]) ?? []) try { values[name] = pack(evaluate(item, name)); } catch { continue; }
+      return [item === target ? id : idOf(item), item instanceof CSSStyleDeclaration || item instanceof DOMTokenList || item instanceof DOMStringMap ? [] : kinds(item), values];
+    });
+    let room = messageLimit - JSON.stringify(result ?? null).length;
+    return { r: result, s: seen.filter(item => Object.keys(item[2]).length && (room -= JSON.stringify(item).length) > 0) };
+  }
+
   function apply({ kind, id, name, args }) {
     if (kind === "event") return last.get(name);
+    if (kind === "open") return openPortal(name, find("b" + name), find(id));
+    if (kind === "close") return closePortal(name);
+    if (kind === "track") return trackTyping(find(id));
+    if (kind === "enter") return enterTyping(find(id), name);
+    if (kind === "settle") return settleTyping(find(id), args[0]);
     if (kind === "new") return new window[name](...args.map(unpack));
     const target = find(id);
-    if (target === undefined || target === null) return undefined;
+    if (target === undefined || target === null || name === "unobserve" && !find(args[0]?.h)) return undefined;
+    if (name === "focus" && isLateFocus(target)) return undefined;
+    if (typing.has(target) && (kind === "set" && fieldState.has(name) || name === "setSelectionRange") && writeTyping(target, kind, name, args.map(unpack))) return undefined;
+    if (id.endsWith("/style") && (kind === "set" && name !== "cssText" || /^(set|remove)Property$/.test(name))) {
+      const write = () => kind === "set" ? void (target[name] = unpack(args[0])) : target[name](...args.map(unpack));
+      return writeStyle(target, find(id.slice(0, -6)), kind === "set" ? name : args[0], write);
+    }
     switch (kind) {
-      case "get": return target[name];
+      case "get": return read(target, name);
       case "set": target[name] = unpack(args[0]); return undefined;
       case "has": return name in target;
-      default: return target[name](...args.map(unpack));
+      default: return name === "composedPath" ? pathOf(target) : target[name](...args.map(unpack));
     }
   }
 
   return {
     run(operations) {
+      const scanning = operations.at(-1)?.kind === "scan" && operations.pop();
       let result;
       for (const [index, operation] of operations.entries()) {
         try {
@@ -105,7 +289,8 @@ export function connect(host, events) {
           console.error(error);
         }
       }
-      return pack(result);
+      if (!scanning) return pack(result);
+      try { return scan(scanning.id, scanning.name, scanning.args[0]); } catch (error) { return { e: error.message }; }
     }
   };
 }

@@ -52,8 +52,11 @@ public static class JsReact
     [ThreadStatic] static JsNode? current;
     public static readonly object Fragment = new JsSymbol("react.fragment");
     public static readonly object Activity = new JsSymbol("react.activity");
+    public static readonly object Portal = new JsSymbol("react.portal");
     public static readonly JsContext Visibility = new(null);
     static int serial;
+
+    public static bool IsInteractive => current is { IsConnected: true };
 
     public static object? Run(JsNode node, Func<object?> body)
     {
@@ -88,6 +91,14 @@ public static class JsReact
             }
         }
 
+        if (args[0] is JsObject type && type.Read("defaultProps") is JsObject defaults)
+        {
+            foreach (string name in Js.Keys(defaults).Where(name => props.Read(name) == Js.Undefined))
+            {
+                props.P(name, defaults.Read(name));
+            }
+        }
+
         if (args.Length > 2)
         {
             props.P("children", args.Length == 3 ? args[2] : Js.Arr(args.Skip(2).ToArray()));
@@ -97,17 +108,28 @@ public static class JsReact
     }
     static bool IsStable(object? before, object? after) => before is JsArray old && after is JsArray next && old.Items.Count == next.Items.Count && old.Items.Zip(next.Items).All(pair => Js.IsSame(pair.First, pair.Second));
 
+    static void Keep(JsNode node, JsObject slot)
+    {
+        if (!ReferenceEquals(node, current))
+        {
+            return;
+        }
+
+        (object? value, object? deps) = (slot.Read("value"), slot.Read("deps"));
+        node.Undo(() => slot.P("value", value).P("deps", deps));
+    }
+
     static object? State(object?[] args)
     {
         JsNode node = Node;
         Func<object?> start = () => args.Length == 0 ? Js.Undefined : args[0] is JsFunction initial ? initial.Body(Js.None) : args[0];
-        JsObject slot = node.Slot(() => { JsObject state = new(); state.P("value", start()); state.P("set", Js.Fn("set", next => { object? value = next[0] is JsFunction change ? change.Body([state.Read("value")]) : next[0]; if (!Js.IsSame(value, state.Read("value"))) { state.P("value", value); node.Refresh(); } return Js.Undefined; })); return state; });
+        JsObject slot = node.Slot(() => { JsObject state = new(); state.P("value", start()); state.P("set", Js.Fn("set", next => { object? value = next[0] is JsFunction change ? change.Body([state.Read("value")]) : next[0]; if (!Js.IsSame(value, state.Read("value"))) { Keep(node, state); state.P("value", value); node.Refresh(); } return Js.Undefined; })); return state; });
         return Js.Arr([slot.Read("value"), slot.Read("set")]);
     }
     static object? Reduce(object?[] args)
     {
         JsNode node = Node;
-        JsObject slot = node.Slot(() => { JsObject state = new(); state.P("value", args.Length > 2 && args[2] is JsFunction start ? start.Body([args[1]]) : args[1]); state.P("set", Js.Fn("dispatch", next => { state.P("value", Js.Call(state.Read("reducer"), [state.Read("value"), Js.Arg(next, 0)])); node.Refresh(); return Js.Undefined; })); return state; });
+        JsObject slot = node.Slot(() => { JsObject state = new(); state.P("value", args.Length > 2 && args[2] is JsFunction start ? start.Body([args[1]]) : args[1]); state.P("set", Js.Fn("dispatch", next => { Keep(node, state); state.P("value", Js.Call(state.Read("reducer"), [state.Read("value"), Js.Arg(next, 0)])); node.Refresh(); return Js.Undefined; })); return state; });
         slot.P("reducer", args[0]);
         return Js.Arr([slot.Read("value"), slot.Read("set")]);
     }
@@ -117,7 +139,9 @@ public static class JsReact
         object? deps = args.Length > 1 ? args[1] : Js.Undefined;
         if (!slot.Fields.ContainsKey("value") || !IsStable(slot.Read("deps"), deps))
         {
-            slot.P("value", create()).P("deps", deps);
+            object? value = create();
+            Keep(Node, slot);
+            slot.P("value", value).P("deps", deps);
         }
 
         return slot.Read("value");
@@ -129,6 +153,8 @@ public static class JsReact
         JsEffect slot = (JsEffect)Node.Slot(() => new JsEffect(phase));
         if (slot.Body is null || !IsStable(slot.Deps, deps))
         {
+            (object? Body, object? Deps, bool IsPending) before = (slot.Body, slot.Deps, slot.IsPending);
+            Node.Undo(() => (slot.Body, slot.Deps, slot.IsPending) = before);
             (slot.Body, slot.Deps, slot.IsPending) = (body, deps, true);
         }
 
@@ -164,7 +190,7 @@ public static class JsReact
 
         if (args[0] is JsObject target)
         {
-            _ = target.P("current", value);
+            target.Write("current", value);
         }
 
         return Js.Undefined;
@@ -223,7 +249,7 @@ public static class JsReact
 
             return new JsElement(source.Type, key, props);
         });
-        Add("createPortal", _ => null); Add("flushSync", args => Js.Call(args[0], Js.None));
+        Add("createPortal", args => args[1] is JsRemote ? new JsElement(Portal, args.Length > 2 && !Js.Nullish(args[2]) ? Js.Str(args[2]) : null, new JsObject().P("children", args[0]).P("target", args[1])) : throw Js.Error("Target container is not a DOM element.")); Add("flushSync", args => Js.Call(args[0], Js.None));
         JsObject children = new();
         children.P("toArray", Js.Fn("toArray", args => Js.Arr(Children(args[0]).Where(item => item is not null).Select((item, index) => item is JsElement own ? new JsElement(own.Type, own.Key ?? "." + index, own.Props) : item).ToArray())));
         children.P("map", Js.Fn("map", args => Js.Nullish(args[0]) ? args[0] : Js.Arr(Children(args[0]).Select((item, index) => Js.Call(args[1], [item, (double)index])).Where(item => item is not null).ToArray())));

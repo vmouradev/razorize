@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 
 namespace Transpiler.Runtime;
 
@@ -14,6 +15,15 @@ public static partial class Js
     public static object? Arr(object?[] items) => new JsArray([.. items]);
     public static object? Fn(string name, Func<object?[], object?> body) => new JsFunction(name, body);
     public static object? Fn(string name, bool isPreventing, bool isStopping, Func<object?[], object?> body) => new JsFunction(name, body) { IsPreventing = isPreventing, IsStopping = isStopping };
+    public static object? Fn(string name, bool isPreventing, bool isStopping, Func<object?, object?[], object?> body) => new JsFunction(name, args => body(Undefined, args)) { Receiver = body, IsPreventing = isPreventing, IsStopping = isStopping };
+    public static object? Async(Func<JsPromise, Task> body)
+    {
+        JsPromise promise = new();
+        _ = body(promise);
+        return promise;
+    }
+    public static JsAwaiter Await(object? value) => new(value);
+    public static object? Big(string text) => BigInteger.Parse(text, CultureInfo.InvariantCulture);
     public static object? Seq(params object?[] values) => values[^1];
     public static object? Regex(string source, string flags) => new JsRegex(source, flags);
     public static object? Spread(object? value) => new JsSpread(value);
@@ -36,9 +46,10 @@ public static partial class Js
     }
 
     public static object? Fail(string message) => throw new NotSupportedException(message);
-    public static Exception Error(string message) => new JsException(Obj().P("name", "Error").P("message", message));
+    public static Exception Error(string message) => new JsException(NewError("Error", message));
+    public static JsObject NewError(string type, object? message) => new JsError(type).P("name", type).P("message", message);
     public static Exception Thrown(object? value) => new JsException(value);
-    public static object? Caught(Exception error) => error is JsException own ? own.Value : Obj().P("name", "Error").P("message", error.Message);
+    public static object? Caught(Exception error) => error is JsException own ? own.Value : NewError("Error", error.Message);
 
     public static bool Nullish(object? value) => value is null || ReferenceEquals(value, Undefined);
     public static bool True(object? value) => value switch
@@ -47,6 +58,7 @@ public static partial class Js
         bool flag => flag,
         string text => text.Length > 0,
         double number => number != 0 && !double.IsNaN(number),
+        BigInteger big => !big.IsZero,
         _ => true
     };
 
@@ -60,6 +72,7 @@ public static partial class Js
         JsArray list => string.Join(",", list.Items.Select(item => Nullish(item) ? "" : Str(item))),
         JsFunction => "function",
         JsRegex regex => $"/{regex.Source}/",
+        JsError error => Str(error.Read("name")) + (Str(error.Read("message")) is { Length: > 0 } message ? ": " + message : ""),
         JsObject => "[object Object]",
         _ => value.ToString() ?? ""
     };
@@ -101,6 +114,8 @@ public static partial class Js
         switch (value)
         {
             case double number: return number;
+            case BigInteger big: return (double)big;
+            case JsDate date: return date.Value;
             case null: return 0;
             case bool flag: return flag ? 1 : 0;
             case JsUndefined: return double.NaN;
@@ -143,12 +158,14 @@ public static partial class Js
     public static object? Add(object? left, object? right)
     {
         (left, right) = (Primitive(left), Primitive(right));
-        return left is string || right is string ? Str(left) + Str(right) : ToNumber(left) + ToNumber(right);
+        return left is string || right is string ? Str(left) + Str(right) : Compute(left, right, (a, b) => a + b, (a, b) => a + b);
     }
-    public static object? Sub(object? left, object? right) => ToNumber(left) - ToNumber(right);
-    public static object? Mul(object? left, object? right) => ToNumber(left) * ToNumber(right);
-    public static object? Div(object? left, object? right) => ToNumber(left) / ToNumber(right);
-    public static object? Mod(object? left, object? right) => ToNumber(left) % ToNumber(right);
+    static object? Compute(object? left, object? right, Func<double, double, double> numbers, Func<BigInteger, BigInteger, BigInteger> bigs) => left is BigInteger first && right is BigInteger second ? bigs(first, second)
+        : left is BigInteger || right is BigInteger ? throw new JsException(NewError("TypeError", "Cannot mix BigInt and other types, use explicit conversions")) : numbers(ToNumber(left), ToNumber(right));
+    public static object? Sub(object? left, object? right) => Compute(left, right, (a, b) => a - b, (a, b) => a - b);
+    public static object? Mul(object? left, object? right) => Compute(left, right, (a, b) => a * b, (a, b) => a * b);
+    public static object? Div(object? left, object? right) => Compute(left, right, (a, b) => a / b, BigInteger.Divide);
+    public static object? Mod(object? left, object? right) => Compute(left, right, (a, b) => a % b, BigInteger.Remainder);
     public static object? Pow(object? left, object? right) => Math.Pow(ToNumber(left), ToNumber(right));
     public static object? BitAnd(object? left, object? right) => (double)(Int(left) & Int(right));
     public static object? BitOr(object? left, object? right) => (double)(Int(left) | Int(right));
@@ -158,7 +175,7 @@ public static partial class Js
     public static object? UShr(object? left, object? right) => (double)((uint)Int(left) >> (Int(right) & 31));
     public static object? BitNot(object? value) => (double)~Int(value);
     public static object? Not(object? value) => !True(value);
-    public static object? Neg(object? value) => -ToNumber(value);
+    public static object? Neg(object? value) => value is BigInteger big ? -big : -ToNumber(value);
     public static object? Num(object? value) => ToNumber(value);
     public static object? Inc(object? value) => ToNumber(value) + 1;
     public static object? Dec(object? value) => ToNumber(value) - 1;
@@ -175,6 +192,7 @@ public static partial class Js
         (double a, double b) => a == b,
         (string a, string b) => a == b,
         (bool a, bool b) => a == b,
+        (BigInteger a, BigInteger b) => a == b,
         _ => ReferenceEquals(left, right)
     };
     static bool IsEqual(object? left, object? right)
@@ -201,6 +219,10 @@ public static partial class Js
     {
         string name when value is JsRemote remote => remote.IsKind(name),
         "Array" => value is JsArray,
+        "Error" => value is JsError,
+        string name when name.EndsWith("Error", StringComparison.Ordinal) => value is JsError error && error.Type == name,
+        "Promise" => value is JsPromise,
+        "Date" => value is JsDate,
         "Map" => value is JsMap { IsSet: false },
         "Set" => value is JsMap { IsSet: true },
         "RegExp" => value is JsRegex,
@@ -212,6 +234,7 @@ public static partial class Js
         JsUndefined => "undefined",
         string => "string",
         double => "number",
+        BigInteger => "bigint",
         bool => "boolean",
         JsFunction => "function",
         JsSymbol => "symbol",
@@ -268,7 +291,7 @@ public static partial class Js
 
         if (target is JsObject item && item.Read(Str(key)) is JsFunction own)
         {
-            return own.Body(args);
+            return own.Run(target, args);
         }
 
         if (Nullish(target))

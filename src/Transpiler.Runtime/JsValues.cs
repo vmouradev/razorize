@@ -5,11 +5,19 @@ namespace Transpiler.Runtime;
 
 public sealed class JsUndefined { public override string ToString() => "undefined"; }
 
+public sealed record JsAccessor(JsFunction? Getter, JsFunction? Setter);
+
+public class JsError(string type) : JsObject { public string Type { get; } = type; }
+
 public class JsObject
 {
     public OrderedDictionary<string, object?> Fields { get; } = [];
 
     public JsObject P(object? key, object? value) { Fields[Js.Str(key)] = value; return this; }
+
+    public JsObject Getter(object? key, object? body) => Accessor(Js.Str(key), known => new((JsFunction)body!, known?.Setter));
+    public JsObject Setter(object? key, object? body) => Accessor(Js.Str(key), known => new(known?.Getter, (JsFunction)body!));
+    JsObject Accessor(string key, Func<JsAccessor?, JsAccessor> change) => P(key, change(Fields.GetValueOrDefault(key) as JsAccessor));
 
     public JsObject S(object? source)
     {
@@ -21,8 +29,20 @@ public class JsObject
         return this;
     }
 
-    public virtual object? Read(string key) => Fields.TryGetValue(key, out object? value) ? value : Js.Undefined;
-    public virtual void Write(string key, object? value) => Fields[key] = value;
+    public virtual object? Read(string key) => !Fields.TryGetValue(key, out object? value) ? Js.Undefined
+        : value is not JsAccessor own ? value : own.Getter is null ? Js.Undefined : own.Getter.Run(this, Js.None);
+    public virtual void Write(string key, object? value)
+    {
+        if (Fields.TryGetValue(key, out object? known) && known is JsAccessor own)
+        {
+            _ = own.Setter?.Run(this, [value]);
+        }
+        else
+        {
+            Fields[key] = value;
+        }
+    }
+
     public virtual IEnumerable<string> Names()
     {
         List<string> numeric = Fields.Keys.Where(IsIndex).ToList();
@@ -59,6 +79,8 @@ public sealed class JsArray(List<object?> items) : JsObject
 public sealed class JsFunction(string name, Func<object?[], object?> body) : JsObject
 {
     public Func<object?[], object?> Body { get; } = body;
+    public Func<object?, object?[], object?>? Receiver { get; init; }
+    public object? Run(object? self, object?[] args) => Receiver is null ? Body(args) : Receiver(self, args);
     public string? Method { get; init; }
     public bool IsPreventing { get; init; }
     public bool IsStopping { get; init; }
