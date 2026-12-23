@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { build } from "esbuild";
 import { chromium } from "playwright";
-import { compileScript, compileStyle, parse } from "@vue/compiler-sfc";
-import { auditAccessibility, compareAccessibility, readSemantics } from "./comparison/accessibility.js";
+import { auditAccessibility, compareAccessibility, readSemantics } from "../../src/Transpiler.Tsx/accessibility.js";
 import { buildCatalogs } from "./prepare.js";
+import { bundleOptions } from "./proofs/prepare.js";
 import { expandTailwind } from "../../src/Transpiler.Tsx/styles.js";
 
 const catalog = import.meta.dirname;
@@ -660,22 +660,6 @@ const active = ref(false);
 <template><button class="switch" :aria-pressed="active" @click="active = !active">{{ label }}</button></template>`
 };
 
-const vuePlugin = {
-  name: "vue",
-  setup(builder) {
-    builder.onLoad({ filter: /\.vue$/ }, async ({ path }) => {
-      const id = "data-v-" + basename(path, ".vue").toLowerCase();
-      const text = await readFile(path, "utf8");
-      const { descriptor } = parse(text.includes("<script") ? text : "<script setup>;</script>" + text, { filename: path });
-      const { content } = compileScript(descriptor, { id, inlineTemplate: true, isProd: true, genDefaultAs: "component" });
-      const css = descriptor.styles.map(style => compileStyle({ source: style.content, filename: path, id, scoped: true }).code).join("\n");
-      return { loader: "ts", contents: `${content}\ncomponent.__scopeId = ${css ? JSON.stringify(id) : "undefined"};
-        document.head.append(Object.assign(document.createElement("style"), { textContent: ${JSON.stringify(css)} }));
-        export default component;` };
-    });
-  }
-};
-
 test("the converted Vue catalog matches Vue, including v-if, v-show, scoped styles and local state", async t => {
   const [source, output] = await Promise.all(["vue-source-", "vue-output-"].map(name => mkdtemp(join(tmpdir(), name))));
   t.after(() => Promise.all([source, output].map(path => rm(path, { recursive: true, force: true, maxRetries: 5 }))));
@@ -700,8 +684,7 @@ test("the converted Vue catalog matches Vue, including v-if, v-show, scoped styl
     build({
       stdin: { resolveDir: source, contents: `import { createApp, h } from "vue"; import BuildCard from "./BuildCard.vue"; import Modes from "./Modes.vue";
         createApp({ render: () => [h(BuildCard), h(Modes, { items: ["um", "dois"] })] }).mount("main");` },
-      bundle: true, write: false, plugins: [vuePlugin], nodePaths: [join(catalog, "node_modules")],
-      define: { "process.env.NODE_ENV": '"production"', __VUE_OPTIONS_API__: "true", __VUE_PROD_DEVTOOLS__: "false", __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: "false" }
+      ...bundleOptions, write: false
     }),
     new Promise((resolve, reject) => spawn("dotnet", ["build", "-c", "Release", "--nologo", "-v", "quiet"], { cwd: gallery, stdio: "inherit", timeout: 90000 })
       .on("error", reject).on("close", code => code === 0 ? resolve() : reject(new Error("The gallery did not build."))))

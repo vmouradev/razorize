@@ -5,6 +5,17 @@ export const limits = Object.freeze({
   channel: 16, pixelFraction: 0.005, edge: 1, positionP95: 2, opacityP95: 0.03, matrix: 0.001
 });
 
+export function crop(screen, [left, top, right, bottom]) {
+  const image = PNG.sync.read(screen);
+  const x = Math.max(0, Math.floor(left) - 48);
+  const y = Math.max(0, Math.floor(top) - 48);
+  const width = Math.min(image.width, Math.ceil(right) + 48) - x;
+  const height = Math.min(image.height, Math.ceil(bottom) + 48) - y;
+  const result = new PNG({ width, height });
+  PNG.bitblt(image, result, x, y, width, height, 0, 0);
+  return PNG.sync.write(result, { deflateLevel: 1 });
+}
+
 export function pixels(left, right, onDiff) {
   if (left.equals(right)) return { changed: 0, fraction: 0, failed: false };
   const a = PNG.sync.read(left);
@@ -51,7 +62,7 @@ function movement(a, b) {
     const other = b.frames[i];
     if (frame.time !== other.time) return { failed: true, reason: "timeline" };
     position.push(distance(frame.position, other.position));
-    opacity.push(Math.abs(frame.opacity - other.opacity));
+    opacity.push(distance([frame.opacity].flat(), [other.opacity].flat()));
     matrix = Math.max(matrix, distance(frame.matrix, other.matrix));
   }
   const positionP95 = p95(position);
@@ -72,7 +83,7 @@ export function compare(reference, candidate, saveDiff) {
     }
     const state = { name: expected.name, edge: distance(expected.boxes, actual.boxes), differences: [] };
     if (state.edge > limits.edge) state.differences.push("geometry");
-    for (const key of ["events", "focus", "aria"]) {
+    for (const key of ["events", "focus", "aria", "semantics", "styles"]) {
       if (!isDeepStrictEqual(expected[key], actual[key])) state.differences.push(key);
     }
     for (const key of ["screen", "region"]) {

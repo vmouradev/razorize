@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { pascal } from "./markup.js";
 
 const HTML_BOOLEAN_ATTRIBUTE_MAP = new Map([
   ["allowFullScreen", "allowfullscreen"],
@@ -1770,6 +1771,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
     ctx.states = [];
     ctx.identifiers = [];
     ctx.setters = new Map();
+    ctx.handlers = new Map();
     const loweredHooks = new Set();
 
     function importedHook(call) {
@@ -1833,8 +1835,33 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
         ts.isJsxAttribute(parent));
     }
 
+    function collectHandlers(body) {
+      if (!ts.isBlock(body)) return;
+      for (const statement of body.statements) {
+        const found = ts.isFunctionDeclaration(statement) ? [[statement.name, statement]]
+          : ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const
+            ? statement.declarationList.declarations.map(item => [item.name, item.initializer && unwrap(item.initializer)]) : [];
+        for (const [name, fn] of found) {
+          if (!name || !ts.isIdentifier(name) || !fn || !ts.isFunctionLike(fn) || containsJsx(fn)) continue;
+          let isHandler = true;
+          const visit = node => {
+            if (ts.isIdentifier(node) && node !== name && node.text === name.text) {
+              const { parent } = node;
+              const isKey = (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent) || ts.isJsxAttribute(parent)) && parent.name === node;
+              if (!isKey && !(ts.isJsxExpression(parent) && ts.isJsxAttribute(parent.parent))) isHandler = false;
+            }
+            ts.forEachChild(node, visit);
+          };
+          visit(body);
+          if (isHandler) ctx.handlers.set(name.text, fn);
+        }
+      }
+    }
+
     function scanRenderActions(rootNode) {
+      const handlers = new Set(ctx.handlers.values());
       const visit = (node, inHandler) => {
+        if (handlers.has(node)) return;
         const isFunction = ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node);
         if (inHandler && isFunction) return;
         const isCall = ts.isCallExpression(node);
@@ -2245,6 +2272,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
     }
 
     ctx.bodyResult = collectBodyContext(candidate.body);
+    collectHandlers(candidate.body);
     scanRenderActions(candidate.body);
   }
 
@@ -2486,24 +2514,70 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
       return { kind: expectedKind, value: { kind: "absent" } };
     }
 
-    function lowerToggle(expression) {
-      const fn = unwrap(expression);
-      if (!ts.isArrowFunction(fn) || fn.parameters.length || fn.modifiers?.length) return null;
-      const call = unwrap(fn.body);
-      if (!ts.isCallExpression(call) || call.questionDotToken || call.arguments.length !== 1) return null;
-      const arg = unwrap(call.arguments[0]);
+    function declareDomEvent(name, kind, node) {
+      const parameter = "on" + pascal(name);
+      const known = ctx.paramMeta.get(parameter);
+      if (known) return known.isDomEvent && known.kind === kind ? parameter : null;
+      if (!isValidIdentifier(parameter) || ctx.localBindings.has(parameter)) return null;
+      const span = spanOf(file, sourceName, node);
+      ctx.paramMeta.set(parameter, { name: parameter, kind, isDomEvent: true });
+      parameters.push({ name: parameter, kind, isRequired: false, defaultValue: { kind: "absent" }, span });
+      return parameter;
+    }
+
+    function readDomEvent(call) {
+      const callee = unwrap(call.expression);
+      const event = unwrap(call.arguments[0]);
+      if (!ts.isPropertyAccessExpression(callee) || callee.getText(file) !== "document.dispatchEvent" || isShadowed(callee.expression) ||
+          importsByLocal.has("document") || !ts.isNewExpression(event) || event.expression.getText(file) !== "CustomEvent") return null;
+      const [name, options] = event.arguments ?? [];
+      if (!name || !ts.isStringLiteralLike(name) || (options && !ts.isObjectLiteralExpression(options))) return null;
+      const fields = new Map((options?.properties ?? []).map(item => [ts.isPropertyAssignment(item) ? item.name.getText(file) : "", item.initializer]));
+      if ([...fields.keys()].some(key => !["detail", "bubbles", "composed"].includes(key))) return null;
+      return { name: name.text, detail: fields.get("detail") };
+    }
+
+    function readNegated(node) {
+      const arg = unwrap(node);
       if (!ts.isPrefixUnaryExpression(arg) || arg.operator !== ts.SyntaxKind.ExclamationToken) return null;
-      const value = lowerExpression(arg.operand);
-      if (value.type !== "boolean" || value.expression.kind !== "reference") return null;
-      const toggle = value.expression.name;
-      const target = unwrap(call.expression);
-      if (ts.isIdentifier(target) && ctx.setters.get(target.text) === toggle) {
-        return { handlerParameter: "", toggle };
+      const { type, expression } = lowerExpression(arg.operand);
+      return type === "boolean" && expression.kind === "reference" ? expression.name : null;
+    }
+
+    function lowerToggle(expression) {
+      const value = unwrap(expression);
+      const fn = ts.isIdentifier(value) ? ctx.handlers.get(value.text) : value;
+      if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isFunctionDeclaration(fn)) ||
+          fn.parameters.length || fn.modifiers?.length || fn.asteriskToken) return null;
+      const statements = ts.isBlock(fn.body) ? fn.body.statements : [fn.body];
+      const calls = statements.map(item => unwrap(ts.isExpressionStatement(item) ? item.expression : item));
+      if (!calls.length || calls.length > 2 ||
+          !calls.every(call => ts.isCallExpression(call) && !call.questionDotToken && call.arguments.length === 1)) return null;
+      let state = null;
+      let message = null;
+      for (const call of calls) {
+        const target = unwrap(call.expression);
+        const setterState = ts.isIdentifier(target) ? ctx.setters.get(target.text) : undefined;
+        if (setterState) {
+          if (state || readNegated(call.arguments[0]) !== setterState) return null;
+          state = setterState;
+          continue;
+        }
+        if (message) return null;
+        const domEvent = readDomEvent(call);
+        const handlerParameter = domEvent ? null : resolveEventHandlerParam(target);
+        if (!domEvent && ctx.paramMeta.get(handlerParameter)?.kind !== "flag-event") return null;
+        const source = domEvent ? domEvent.detail : call.arguments[0];
+        const flag = source ? readNegated(source) : null;
+        if (source && !flag) return null;
+        message = { domEvent, handlerParameter, flag, call };
       }
-      const handlerParameter = resolveEventHandlerParam(target);
-      if (ctx.paramMeta.get(handlerParameter)?.kind !== "flag-event" ||
-          ctx.paramMeta.get(toggle)?.kind !== "flag") return null;
-      return { handlerParameter, toggle };
+      if (message && state && message.flag !== state) return null;
+      if (message?.flag && !state && ctx.paramMeta.get(message.flag)?.kind !== "flag") return null;
+      const toggle = state ?? message.flag;
+      const handlerParameter = !message ? "" : message.domEvent
+        ? declareDomEvent(message.domEvent.name, message.flag ? "flag-event" : "event", message.call) : message.handlerParameter;
+      return handlerParameter === null ? null : { handlerParameter, ...(toggle ? { toggle } : {}) };
     }
 
     function addResolvedEvent(rawName, handlerParam, span, attributes, events, isHtml, targetCtx) {
@@ -2840,7 +2914,8 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
         const rawName = ts.isIdentifier(prop.name) ? prop.name.text : prop.name.getText(file);
         const attrSpan = spanOf(file, sourceName, prop);
 
-        if (isEventAttrName(rawName)) {
+        const targetKind = targetCtx?.paramMeta.get(rawName)?.kind;
+        if (isEventAttrName(rawName) || targetKind === "event" || targetKind === "flag-event") {
           if (!isComponentRef && isCaptureEventAttrName(rawName)) {
             addOpaqueHandler(
               rawName,
@@ -2854,11 +2929,11 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
             continue;
           }
           if (prop.initializer && ts.isJsxExpression(prop.initializer) && prop.initializer.expression) {
-            if (!isComponentRef && rawName === "onClick") {
+            if (isComponentRef ? targetKind === "event" : rawName === "onClick") {
               const toggle = lowerToggle(prop.initializer.expression);
               if (toggle) {
                 removeAttribute(attributes, rawName, isHtml);
-                mergeEvent(events, { name: "click", ...toggle, span: attrSpan });
+                mergeEvent(events, { name: isComponentRef ? rawName : "click", ...toggle, span: attrSpan });
                 continue;
               }
             }

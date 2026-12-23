@@ -95,6 +95,20 @@ export function collectClasses(components) {
   return { classes: [...classes].sort(), diagnostics };
 }
 
+const fontLonghands = new Set(["font-style", "font-weight", "font-size", "line-height", "font-family"]);
+
+function longhands(property, value) {
+  if (property !== "font") return [[property, value]];
+  const size = value.match(fontSize);
+  if (!size || /var\(/.test(value)) return [];
+  const before = value.slice(0, size.index).toLowerCase();
+  const [fontSizeValue, lineHeight = "normal"] = size[0].trim().split(/\s*\/\s*/);
+  return [
+    ["font-style", before.match(/italic|oblique/)?.[0] ?? "normal"], ["font-weight", before.match(/bolder|bold|lighter|\b\d+\b/)?.[0] ?? "normal"],
+    ["font-size", fontSizeValue], ["line-height", lineHeight], ["font-family", value.slice(size.index + size[0].length)]
+  ];
+}
+
 export function checkScope(scope) {
   if (/^[a-z][a-z0-9-]*$/.test(scope ?? "")) return;
   throw Object.assign(new Error("Scope must start with a letter and use lowercase letters, digits or hyphens."),
@@ -356,6 +370,32 @@ export async function convertStyles(input, { scope, classes = [], resolveUrl } =
     else rule.remove();
   }
 
+  // The outermost element has no themed parent, so "inherit" reads a copy of the page style there.
+  const inheriting = [];
+  root.walkDecls(decl => {
+    if (/^(?:inherit|unset)$/i.test(decl.value) && inherited.has(decl.prop.toLowerCase()) && !isInKeyframes(decl)) inheriting.push(decl);
+  });
+  const mirrored = new Set();
+  if (inheriting.length) {
+    for (const rule of pageTargets.flatMap(target => pageRules[target])) {
+      rule.walkDecls(decl => {
+        if (decl.prop.startsWith("--")) return;
+        for (const [property, value] of longhands(decl.prop.toLowerCase(), decl.value).toReversed()) {
+          mirrored.add(property);
+          decl.after(postcss.decl({ prop: `--_${scope}-${property}`, value }));
+        }
+      });
+    }
+  }
+  for (const decl of inheriting) {
+    const property = decl.prop.toLowerCase();
+    const own = value => `var(--_${scope}-${value}, inherit)`;
+    if (mirrored.has(property)) decl.value = own(property);
+    else if (property === "font") {
+      for (const name of [...fontLonghands].filter(item => mirrored.has(item)).toReversed()) decl.after(decl.clone({ prop: name, value: own(name) }));
+    }
+  }
+
   root.walkAtRules("layer", rule => {
     if (rule.params) rule.params = rule.params.split(",").map(name => `${scope}.${name.trim()}`).join(", ");
   });
@@ -367,6 +407,10 @@ export async function convertStyles(input, { scope, classes = [], resolveUrl } =
       params: used.flatMap(target => [...layers].map(name => `${scope}.page.${target}.${name}`)
         .concat(`${scope}.page.${target}`)).join(", ")
     }));
+    if (mirrored.size) {
+      page.append(postcss.rule({ selector: `:where(${marker} ${marker})`,
+        nodes: [...mirrored].map(property => postcss.decl({ prop: `--_${scope}-${property}`, value: "initial" })) }));
+    }
     for (const target of used) {
       page.append(postcss.atRule({ name: "layer", params: `${scope}.page.${target}`, nodes: pageRules[target] }));
     }

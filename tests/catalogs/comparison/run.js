@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 import { buildCatalogs, environment, fingerprint } from "../prepare.js";
 import { capture } from "./capture.js";
-import { calibrate, classify, limits } from "./metrics.js";
+import { calibrate, classify, limits } from "../../../src/Transpiler.Tsx/metrics.js";
 
 const matrix = [390, 768, 1440].flatMap(width =>
   ["light", "dark"].flatMap(theme =>

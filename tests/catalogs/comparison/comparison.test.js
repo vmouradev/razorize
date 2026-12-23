@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
-import { compare, classify, pixels } from "./metrics.js";
+import { compare, classify, pixels } from "../../../src/Transpiler.Tsx/metrics.js";
 import { run } from "./run.js";
 
 function image(width, differences = 0, delta = 17) {

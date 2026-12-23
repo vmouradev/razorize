@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { PNG } from "pngjs";
+import { crop } from "../../../src/Transpiler.Tsx/metrics.js";
 
 const font = await readFile(new URL(import.meta.resolve("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")));
 const styles = `
@@ -11,17 +11,6 @@ const styles = `
   }
   body { font-family: Reference, sans-serif; }
 `;
-
-function crop(screen, [left, top, right, bottom]) {
-  const image = PNG.sync.read(screen);
-  const x = Math.max(0, Math.floor(left) - 48);
-  const y = Math.max(0, Math.floor(top) - 48);
-  const width = Math.min(image.width, Math.ceil(right) + 48) - x;
-  const height = Math.min(image.height, Math.ceil(bottom) + 48) - y;
-  const result = new PNG({ width, height });
-  PNG.bitblt(image, result, x, y, width, height, 0, 0);
-  return PNG.sync.write(result, { deflateLevel: 1 });
-}
 
 async function captureMotion(page) {
   return page.evaluate(() => {

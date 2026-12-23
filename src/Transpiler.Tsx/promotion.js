@@ -39,6 +39,19 @@ function previousFiles(target, lockFile) {
   }
 }
 
+export function generatedFiles(target, lockFile) {
+  const files = new Map();
+  for (const [path, hash] of previousFiles(target, lockFile)) {
+    const bytes = read(target, path);
+    if (!bytes || digest(bytes) !== hash) {
+      throw Object.assign(new Error(`Generated file '${path}' ${bytes ? "was edited" : "is missing"}. Convert the library again.`), { code: "library-changed" });
+    }
+    files.set(path, bytes);
+  }
+  if (!files.size) throw Object.assign(new Error("The folder has no converted library."), { code: "invalid-library" });
+  return files;
+}
+
 export function planPromotion(target, files, lockFile) {
   const previous = previousFiles(target, lockFile);
   const known = new Map([...previous].map(([path, hash]) => [path.toLowerCase(), hash]));
