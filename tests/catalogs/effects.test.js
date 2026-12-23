@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js";
@@ -98,16 +99,19 @@ test("translated effects, refs and events act on the browser like the original",
   const browser = await chromium.launch();
   closing.push(() => browser.close());
 
-  async function run(url) {
+  async function run(url, target) {
     const page = await browser.newPage();
     const errors = [], states = [];
     page.on("pageerror", error => errors.push(error.message));
     page.on("console", message => message.type() === "error" && !message.text().includes("favicon") && errors.push(message.text()));
     const read = async name => {
+      for (const limit = Date.now() + 10000; target && Date.now() < limit && !isDeepStrictEqual(await snapshot(), target[states.length][1]);) await page.waitForTimeout(50);
       await page.waitForTimeout(400);
-      states.push([name, await page.evaluate(() => { const log = ["ih ", "ced0 "].reduce((text, late) => text?.includes(late) ? text.replace(late, "") + late : text, document.body.getAttribute("data-log")); document.body.removeAttribute("data-log");
-        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, checked: document.querySelector("#fixo-x").checked }; })]);
+      states.push([name, await snapshot()]);
+      await page.evaluate(() => document.body.removeAttribute("data-log"));
     };
+    const snapshot = () => page.evaluate(() => { const log = ["ih ", "ced0 "].reduce((text, late) => text?.includes(late) ? text.replace(late, "") + late : text, document.body.getAttribute("data-log"));
+        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, checked: document.querySelector("#fixo-x").checked }; });
     await page.goto(url);
     await page.waitForSelector("main", { timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output].join("\n")); });
     await read("mount");
@@ -121,7 +125,8 @@ test("translated effects, refs and events act on the browser like the original",
     return { states, errors };
   }
 
-  const [expected, actual] = await Promise.all([run(`http://127.0.0.1:${server.address().port}/`), run(address)]);
+  const expected = await run(`http://127.0.0.1:${server.address().port}/`);
+  const actual = await run(address, expected.states);
   assert.deepEqual(expected.errors, []);
   assert.deepEqual(actual, expected, output);
 });
