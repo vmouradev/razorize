@@ -29,7 +29,7 @@ function sampleValue({ kind }, target) {
   }
 }
 
-function hasSlot(value) {
+export function hasSlot(value) {
   if (!value || typeof value !== "object") return false;
   return value.kind === "slot" || Object.values(value).some(hasSlot);
 }
