@@ -111,7 +111,14 @@ test("structured values render indexed fields and invariant numbers without chan
             ["Row"] = System.Text.Json.JsonSerializer.SerializeToElement(row), ["Amount"] = 1.25
         };
         Console.WriteLine((await renderer.RenderComponentAsync<Price>(ParameterView.FromDictionary(values))).ToHtmlString());
-    }`), ['<span title="&lt;a&gt;">1.25</span>', '<span>1.25</span>']);
+    }
+    foreach (var amount in new[] { -0d, 1e-7, -1e-6, 1e20, 1e21 })
+    {
+        var values = new Dictionary<string, object?> { ["Amount"] = amount };
+        Console.WriteLine((await renderer.RenderComponentAsync<Price>(ParameterView.FromDictionary(values))).ToHtmlString());
+    }`), ['<span title="&lt;a&gt;">1.25</span>', '<span>1.25</span>',
+      '<span>0</span>', '<span>1e-7</span>', '<span>-0.000001</span>', '<span>100000000000000000000</span>',
+      '<span>1e&#x2B;21</span>']);
 });
 
 test("local flags initialize once and typed callbacks support Blazor binding", t => {

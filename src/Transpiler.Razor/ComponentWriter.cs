@@ -99,6 +99,14 @@ internal sealed class ComponentWriter(
             {
                 WriteParameter(output, parameter);
             }
+            if (component.Parameters.Any(p => p.Kind == ComponentParameterKind.Data))
+            {
+                output.Append(ValueSupport.Data);
+            }
+            if (component.Parameters.Any(p => p.Kind is ComponentParameterKind.Number or ComponentParameterKind.Data))
+            {
+                output.Append(ValueSupport.Number);
+            }
             foreach (var identifier in component.Identifiers)
             {
                 output.Append("    private readonly string ").Append(references[identifier.Name])
@@ -323,6 +331,8 @@ internal sealed class ComponentWriter(
         var type = parameter.Kind switch
         {
             ComponentParameterKind.Text => "string",
+            ComponentParameterKind.Number => "double",
+            ComponentParameterKind.Data => "global::System.Text.Json.JsonElement",
             ComponentParameterKind.Flag => "bool",
             ComponentParameterKind.Event => "global::Microsoft.AspNetCore.Components.EventCallback",
             ComponentParameterKind.FlagEvent => "global::Microsoft.AspNetCore.Components.EventCallback<bool>",
@@ -335,7 +345,8 @@ internal sealed class ComponentWriter(
             output.Append("    [global::Microsoft.AspNetCore.Components.EditorRequired]\n");
         }
         output.Append("    public ").Append(type);
-        if (!parameter.IsRequired && parameter.Kind is ComponentParameterKind.Text or ComponentParameterKind.Flag)
+        if (!parameter.IsRequired && parameter.Kind is ComponentParameterKind.Text or ComponentParameterKind.Flag
+            or ComponentParameterKind.Number or ComponentParameterKind.Data)
         {
             output.Append('?');
         }
@@ -381,6 +392,14 @@ internal sealed class ComponentWriter(
     public string Visit<T>(Literal<T> literal) => JsonSerializer.Serialize(literal.Value);
 
     public string Visit<T>(Reference<T> reference) => ReadReference(reference.Name);
+
+    public string Visit(NumberText number) => $"__Number({references[number.Name]})";
+
+    public string Visit(DataText data)
+    {
+        var segments = data.Path.Split('.').Select(segment => JsonSerializer.Serialize(segment));
+        return $"__Data({references[data.Name]}, {string.Join(", ", segments)})";
+    }
 
     private string ReadReference(string name) => optionalFlags.Contains(name)
         ? $"({references[name]} ?? false)"
@@ -594,6 +613,8 @@ internal sealed class ComponentWriter(
                 ComponentParameterKind.Event => "global::Microsoft.AspNetCore.Components.EventCallback",
                 ComponentParameterKind.FlagEvent => "global::Microsoft.AspNetCore.Components.EventCallback<bool>",
                 ComponentParameterKind.Flag => "bool?",
+                ComponentParameterKind.Data => "global::System.Text.Json.JsonElement?",
+                ComponentParameterKind.Number => "double?",
                 _ => "string?"
             };
             result.Append(' ').Append(target.Report.ParameterMap[omitted])
