@@ -115,6 +115,16 @@ test("rejects a nested import escaping the source root", async t => {
   endpoint(t, tarball({"index.tsx": "import '../outside.tsx'; " + card}));
   await assert.rejects(fetchSource(npm, cache(t)), {code:"outside-root"});
 });
+test("cache validation precedes creating directories below a link", async t => {
+  const { cacheDir } = cache(t);
+  const target = join(cacheDir, "real");
+  fs.mkdirSync(target);
+  fs.symlinkSync(target, join(cacheDir, "alias"), process.platform === "win32" ? "junction" : "dir");
+  t.mock.method(globalThis, "fetch", () => assert.fail("unexpected request"));
+  await assert.rejects(fetchSource(npm, { cacheDir: join(cacheDir, "alias", "new") }), { code: "unsafe-entry" });
+  assert.deepEqual(fs.readdirSync(target), []);
+});
+
 test("edited files, extra files, hardlinks and edited manifests invalidate offline replay", async t => {
   endpoint(t, tarball());
   const saved = await fetchSource(npm, cache(t));

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test animation.test.js gesture.test.js reader.test.js bindings.test.js optimizer.test.js inventory.test.js local-files.test.js react-reader.test.js styles.test.js resources.test.js promotion.test.js html-reader.test.js vue-reader.test.js svelte-reader.test.js reader-registry.test.js verify.test.js",
+    "test": "node --test animation.test.js gesture.test.js reader.test.js bindings.test.js optimizer.test.js inventory.test.js local-files.test.js react-reader.test.js styles.test.js resources.test.js promotion.test.js html-reader.test.js vue-reader.test.js svelte-reader.test.js reader-registry.test.js sources.test.js verify.test.js",
     "test:integration": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test pipeline.test.js razor.test.js library.test.js"
   },
   "dependencies": {
@@ -13,6 +13,7 @@
     "postcss-selector-parser": "7.2.1",
     "svelte": "5.63.0",
     "tailwindcss": "4.3.5",
+    "tar": "8.1.12",
     "typescript": "6.0.3"
   },
   "optionalDependencies": {
