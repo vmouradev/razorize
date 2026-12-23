@@ -78,7 +78,7 @@ test("translated React components render and update like the original", async t 
   writeFileSync(join(root, "Library.g.cs"), translator.emit("Generated", "Library"));
   writeFileSync(join(root, "Program.cs"), program(Object.fromEntries(names.map(name => [name, entries[name].id]))));
   writeFileSync(join(root, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
-<EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1591;BL0006</NoWarn></PropertyGroup>
+<EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
 <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
   const run = spawnSync("dotnet", ["run", "-c", "Release", "--project", root], { encoding: "utf8", windowsHide: true });
   assert.equal(run.status, 0, run.stdout + run.stderr);

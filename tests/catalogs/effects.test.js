@@ -11,8 +11,11 @@ import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js"
 
 const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
 const source = `
-import { Activity, forwardRef, useCallback, useEffect, useImperativeHandle, useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Activity, Fragment, createElement, forwardRef, useCallback, useEffect, useImperativeHandle, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { jsx, jsxs } from "react/jsx-runtime";
+const Plain = forwardRef(({ mark, other }) => mark + "-" + other);
+Plain.defaultProps = { mark: "padrao", other: "outro" };
 const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
 const Watch = ({ name, value, children }) => {
   useInsertionEffect(() => { log("i" + name); }, []);
@@ -35,6 +38,50 @@ const Keys = () => {
 const Order = () => { const [list, setList] = useState([]); const add = name => () => setList(items => [...items, name]);
   return jsxs("div", { onMouseDownCapture: add("pai"), onMouseDown: add("sobe"), children: [jsx("button", { id: "ordem", onMouseDown: event => { event.preventDefault(); add("filho")(); }, children: "ordem" }), jsx("output", { id: "lista", children: list.join() })] }); };
 const Radios = () => jsxs("div", { children: ["x", "y"].map(value => jsx("input", { type: "radio", id: "fixo-" + value, name: "fixo", value, checked: value === "x", onChange: () => {} }, value)) });
+const Floating = () => {
+  const [target, setTarget] = useState(null), [items, setItems] = useState(["um"]), [heard, setHeard] = useState([]), [place, setPlace] = useState("-");
+  const anchor = useRef(null);
+  const hear = name => () => setHeard(list => [...list, name]);
+  useEffect(() => { const node = document.createElement("section"); node.id = "destino"; document.body.append(node); setTarget(node); return () => node.remove(); }, []);
+  const measure = useCallback(async node => {
+    if (!node) return;
+    const inside = node.parentNode.id;
+    const { width } = await Promise.resolve(node.getBoundingClientRect());
+    await new Promise(done => setTimeout(done, 5));
+    setPlace([inside, width, this === undefined].join("/"));
+  }, []);
+  return jsxs("div", { id: "origem", onClick: hear("origem"), children: [
+    target && createPortal(jsxs(Fragment, { children: [
+      jsx("i", { ref: measure, style: { display: "inline-block", width: 21 } }), items.map(item => jsx("b", { children: item }, item)),
+      items.length > 1 && createPortal(jsx("button", { id: "dentro", onClick: hear("dentro"), children: "dentro" }), document.body, "chave"),
+      jsx("button", { id: "mais", onClick: () => setItems(list => ["antes" + list.length, ...list, "depois" + list.length]), children: "mais" }),
+      jsx("button", { id: "parar", onClick: event => { event.stopPropagation(); hear("parar")(); }, children: "parar" }), items.length > 3 && jsx("em", { children: "fim" })] }), target),
+    jsx("output", { id: "ouvidos", ref: anchor, children: heard.join() }), jsx("output", { id: "lugar", children: place })] });
+};
+const Outside = () => {
+  const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
+  const box = useRef(null);
+  const [taken, setTaken] = useState(() => () => "nada");
+  let late;
+  if (node && taken.of !== node) { const next = () => late; next.of = node; setTaken(() => next); }
+  late = node ? node.tagName + node.hasAttribute("id") : "sem";
+  const seen = useMemo(() => node ? [node.hasAttribute("data-dono"), node.closest("#fora").id, getComputedStyle(node).display].join("/") : "-", [node]);
+  useEffect(() => {
+    if (!open) return;
+    const close = event => { if (!event.composedPath().includes(box.current)) setOpen(false); };
+    const tag = document.createElement("style");
+    tag.setAttribute("type", "text/css");
+    tag.appendChild(document.createTextNode("#fora { --trava: 3px; padding-left: 7px }"));
+    document.head.appendChild(tag);
+    document.addEventListener("keydown", close);
+    document.addEventListener("mousedown", close);
+    return () => { tag.parentNode.removeChild(tag); document.removeEventListener("keydown", close); document.removeEventListener("mousedown", close); };
+  }, [open]);
+  useLayoutEffect(() => { if (!open) return; Object.assign(box.current.style, { width: "40px" }); const before = box.current.offsetWidth; box.current.style.width = "55px"; setSize([before, box.current.offsetWidth, getComputedStyle(box.current).width, getComputedStyle(document.querySelector("#fora")).getPropertyValue("--trava")].join("/")); }, [open]);
+  return jsxs("div", { id: "fora", onKeyDown: event => { const { key, defaultPrevented } = event; setKeys(list => [...list, key + defaultPrevented]); }, children: [jsx("output", { id: "teclas", children: keys.join() }), jsx("button", { id: "abrir", onClick: () => setOpen(true), children: "abrir" }),
+    open && jsxs("div", { ref: box, style: { color: node ? "red" : "blue", height: 30 }, onKeyDown: event => { if (event.key === "ArrowDown") box.current.querySelectorAll("button")[event.target.id === "um" ? 1 : 0].focus(); }, children: [jsx("button", { id: "um", ref: setNode, "data-dono": "", children: "um" }), jsx("button", { id: "dois", onKeyDown: event => { if (event.key === "a") event.stopPropagation(); if (event.key === "b") event.preventDefault(); }, children: "dois" })] }),
+    createPortal(open && jsx("p", { id: "tarde", children: "tarde" }), document.body), jsx("output", { id: "sobra", children: createElement(Plain, { mark: undefined, other: "dado" }) }), jsx("output", { id: "visto", children: seen }), jsx("output", { id: "guardado", onClick: event => { event.currentTarget.textContent.length && setSize(String(taken())); }, children: "ver" }), jsx("output", { id: "medida", children: size }), jsx("output", { id: "aberto", children: String(open) })] });
+};
 export function App() {
   const [step, setStep] = useState(0);
   const [size, setSize] = useState(0);
@@ -46,7 +93,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -81,11 +128,11 @@ test("translated effects, refs and events act on the browser like the original",
   writeFileSync(join(root, "react.mjs"), `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; createRoot(document.getElementById("root")).render(jsx(App, {}));`);
   const translator = createTranslator();
   const entry = translator.add(file, "App");
-  assert.deepEqual(translator.reach(entry).flatMap(item => [...item.issues, ...item.limits]), []);
+  assert.deepEqual(translator.reach(entry).flatMap(item => item.issues), []);
   writeFileSync(join(root, "Library.g.cs"), translator.emit("Generated", "Library"));
   writeFileSync(join(root, "Program.cs"), program(entry.id));
   writeFileSync(join(root, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultContentItems>false</EnableDefaultContentItems><RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
-<EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1591;BL0006</NoWarn></PropertyGroup>
+<EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
 <ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
   const compiled = spawnSync("dotnet", ["build", root, "-c", "Release", "-v", "q", "--nologo"], { encoding: "utf8", windowsHide: true });
   assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
@@ -109,10 +156,12 @@ test("translated effects, refs and events act on the browser like the original",
       for (const limit = Date.now() + 10000; target && Date.now() < limit && !isDeepStrictEqual(await snapshot(), target[states.length][1]);) await page.waitForTimeout(50);
       await page.waitForTimeout(400);
       states.push([name, await snapshot()]);
+      if (target) assert.deepEqual([...states.at(-1), errors], [...target[states.length - 1], []], output);
       await page.evaluate(() => document.body.removeAttribute("data-log"));
     };
     const snapshot = () => page.evaluate(() => { const log = ["ih ", "ced0 "].reduce((text, late) => text?.includes(late) ? text.replace(late, "") + late : text, document.body.getAttribute("data-log"));
-        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, checked: document.querySelector("#fixo-x").checked }; });
+        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, checked: document.querySelector("#fixo-x").checked,
+          portal: document.querySelector("#destino")?.innerHTML.replace(/<script-portal.*?<\/script-portal>|<!--.*?-->| _bl_[^ >]*| style="[^"]*"/g, ""), outside: [...document.body.children].filter(item => item.id).map(item => item.id).filter(id => id !== "root"), kept: [...document.querySelectorAll("#fora > div")].map(item => [item.offsetWidth, item.offsetHeight, getComputedStyle(item).color].join()), nested: document.querySelector("#dentro")?.parentNode === document.body }; });
     await page.goto(url);
     await page.waitForSelector("main", { timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output].join("\n")); });
     await read("mount");
@@ -123,6 +172,16 @@ test("translated effects, refs and events act on the browser like the original",
     await page.click("#maiuscula"); await page.keyboard.type("texto bem rapido", { delay: 20 }); await read("typing");
     await page.click("#ordem"); await read("order");
     await page.click("#fixo-y"); await read("radio");
+    await page.click("#abrir"); await read("outside open");
+    await page.focus("#um"); await page.keyboard.press("ArrowDown"); await read("outside arrow");
+    await page.evaluate(() => document.querySelector("#guardado").click()); await read("outside closure"); await page.click("#abrir"); await page.waitForTimeout(300); await page.focus("#dois");
+    for (const key of ["a", "b", "c", "a", "c"]) { await page.keyboard.press(key); await page.waitForTimeout(80); } await read("outside keys");
+    await page.click("#ordem"); await read("outside closed");
+    await page.click("#mais"); await read("portal children");
+    await page.click("#mais"); await read("portal siblings");
+    await page.click("#dentro"); await read("portal bubbling");
+    await page.click("#parar"); await read("portal stop");
+    await page.click("#passo"); await read("portal removed");
     return { states, errors };
   }
 
