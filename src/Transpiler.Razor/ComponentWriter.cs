@@ -47,7 +47,15 @@ internal sealed class ComponentWriter(
     {
         var output = new StringBuilder("@namespace ").Append(ns)
             .Append("\n@using Microsoft.AspNetCore.Components.Web\n");
-        foreach (var id in component.AnimatedElements)
+        foreach (var element in component.MovingElements)
+        {
+            if (motionModule is null)
+            {
+                Block("script-required", element.Gesture!.Span);
+            }
+        }
+        foreach (var id in component.AnimatedElements.Concat(component.MovingElements.SelectMany(element =>
+            new[] { element.Id, element.Gesture!.ContainerElementId }).OfType<string>()).Distinct(StringComparer.Ordinal))
         {
             animated.Add(id, $"__element{animated.Count}");
         }
@@ -102,7 +110,7 @@ internal sealed class ComponentWriter(
             }
             if (animated.Count > 0)
             {
-                WriteMotion(output);
+                WriteMotion(output, component);
             }
             if (listCount > 0)
             {
@@ -142,20 +150,30 @@ internal sealed class ComponentWriter(
         output.Append("    }\n");
     }
 
-    private void WriteMotion(StringBuilder output)
+    private void WriteMotion(StringBuilder output, ComponentModel component)
     {
         foreach (var element in animated.Values)
         {
             output.Append("    private global::Microsoft.AspNetCore.Components.ElementReference ").Append(element).Append(";\n");
         }
+        if (component.MovingElements.Count > 0)
+        {
+            WriteGestures(output, component.MovingElements);
+        }
+        else
+        {
+            output.Append("""
+
+                    protected override void OnAfterRender(bool firstRender)
+                    {
+                        if (firstRender)
+                            __motion = __Import();
+                    }
+
+                """);
+        }
         output.Append(System.Globalization.CultureInfo.InvariantCulture, $$"""
                 private global::System.Threading.Tasks.Task<global::Microsoft.JSInterop.IJSObjectReference?>? __motion;
-
-                protected override void OnAfterRender(bool firstRender)
-                {
-                    if (firstRender)
-                        __motion = __Import();
-                }
 
                 private async global::System.Threading.Tasks.Task<global::Microsoft.JSInterop.IJSObjectReference?> __Import()
                 {
@@ -171,28 +189,51 @@ internal sealed class ComponentWriter(
                     }
                 }
 
-                private async global::System.Threading.Tasks.Task __Animate(
-                    global::Microsoft.AspNetCore.Components.ElementReference target, string keyframes, string timing, bool isMotionReducible)
-                {
-                    if (__motion is null || await __motion is not { } module)
-                        return;
-                    try
+            """);
+        if (component.AnimatedElements.Count > 0)
+        {
+            output.Append("""
+                    private async global::System.Threading.Tasks.Task __Animate(
+                        global::Microsoft.AspNetCore.Components.ElementReference target, string keyframes, string timing, bool isMotionReducible)
                     {
-                        await global::Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeVoidAsync(
-                            module, "animate", target, keyframes, timing, isMotionReducible);
+                        if (__motion is null || await __motion is not { } module)
+                            return;
+                        try
+                        {
+                            await global::Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeVoidAsync(
+                                module, "animate", target, keyframes, timing, isMotionReducible);
+                        }
+                        catch (global::System.Exception error) when (error is global::Microsoft.JSInterop.JSDisconnectedException
+                            or global::System.OperationCanceledException)
+                        {
+                        }
                     }
-                    catch (global::System.Exception error) when (error is global::Microsoft.JSInterop.JSDisconnectedException
-                        or global::System.OperationCanceledException)
-                    {
-                    }
-                }
 
+                """);
+        }
+        output.Append("""
                 async global::System.Threading.Tasks.ValueTask global::System.IAsyncDisposable.DisposeAsync()
                 {
                     if (__motion is null)
                         return;
                     try
                     {
+
+            """);
+        if (component.MovingElements.Count > 0)
+        {
+            output.Append("""
+                            if (__attached is not null)
+                                await __attached;
+                            foreach (var gesture in __gestures)
+                            {
+                                await global::Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeVoidAsync(gesture, "dispose");
+                                await gesture.DisposeAsync();
+                            }
+
+                """);
+        }
+        output.Append("""
                         if (await __motion is { } module)
                             await module.DisposeAsync();
                     }
@@ -200,9 +241,77 @@ internal sealed class ComponentWriter(
                         or global::Microsoft.JSInterop.JSDisconnectedException or global::System.OperationCanceledException)
                     {
                     }
+
+            """);
+        if (component.MovingElements.Any(element => element.Gesture!.Events.Count > 0))
+        {
+            output.Append("        __self?.Dispose();\n");
+        }
+        output.Append("    }\n");
+    }
+
+    private void WriteGestures(StringBuilder output, IReadOnlyList<ElementNode> elements)
+    {
+        var events = elements.SelectMany(element => element.Gesture!.Events).ToArray();
+        output.Append("""
+                private readonly global::System.Collections.Generic.List<global::Microsoft.JSInterop.IJSObjectReference> __gestures = [];
+                private global::System.Threading.Tasks.Task? __attached;
+
+                protected override global::System.Threading.Tasks.Task OnAfterRenderAsync(bool firstRender) =>
+                    firstRender ? __attached = __Attach() : global::System.Threading.Tasks.Task.CompletedTask;
+
+                private async global::System.Threading.Tasks.Task __Attach()
+                {
+                    __motion = __Import();
+                    if (await __motion is not { } module)
+                        return;
+                    try
+                    {
+
+            """);
+        if (events.Length > 0)
+        {
+            output.Append("            __self = global::Microsoft.JSInterop.DotNetObjectReference.Create(this);\n");
+        }
+        var index = 0;
+        foreach (var element in elements)
+        {
+            var gesture = element.Gesture!;
+            var calls = gesture.Events.ToDictionary(item => item.Name, _ => index++, StringComparer.Ordinal);
+            output.Append("            __gestures.Add(await global::Microsoft.JSInterop.JSObjectReferenceExtensions")
+                .Append(".InvokeAsync<global::Microsoft.JSInterop.IJSObjectReference>(\n                module, \"attach\", ")
+                .Append(animated[element.Id]).Append(", ").Append(JsonSerializer.Serialize(gesture.Configuration)).Append(", ")
+                .Append(gesture.ContainerElementId is { } container ? animated[container] : "null").Append(", ")
+                .Append(calls.Count > 0 ? "__self" : "null").Append(", ")
+                .Append(calls.Count > 0 ? JsonSerializer.Serialize(JsonSerializer.Serialize(calls)) : "null").Append("));\n");
+        }
+        output.Append("""
+                    }
+                    catch (global::System.Exception error) when (error is global::Microsoft.JSInterop.JSDisconnectedException
+                        or global::System.OperationCanceledException)
+                    {
+                    }
                 }
 
             """);
+        if (events.Length == 0)
+        {
+            return;
+        }
+        output.Append("""
+                private global::System.IDisposable? __self;
+
+                [global::Microsoft.JSInterop.JSInvokable]
+                public global::System.Threading.Tasks.Task __NotifyDrag(int index) => index switch
+                {
+
+            """);
+        for (var i = 0; i < events.Length; i++)
+        {
+            output.Append("        ").Append(i.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append(" => ")
+                .Append(parameters[events[i].HandlerParameter]).Append(".InvokeAsync(),\n");
+        }
+        output.Append("        _ => global::System.Threading.Tasks.Task.CompletedTask\n    };\n\n");
     }
 
     private static bool HasDefault(ComponentParameter parameter) =>
