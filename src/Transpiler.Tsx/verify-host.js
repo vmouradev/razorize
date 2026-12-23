@@ -18,6 +18,7 @@ ${hasStyle ? `    <link id="verify-library" rel="stylesheet" href="_content/${sc
         window.verifyHost = {
             connect(host) {
                 verify.update = (instance, values) => host.invokeMethodAsync("Update", instance, values);
+                verify.mount = () => host.invokeMethodAsync("Mount");
                 verify.unmount = () => host.invokeMethodAsync("Unmount");
                 verify.settle = () => host.invokeMethodAsync("Settle");
                 return { component: verify.component, instances: verify.instances };
@@ -43,6 +44,7 @@ ${hasStyle ? `    <link id="verify-library" rel="stylesheet" href="_content/${sc
 
     private Type? type;
     private List<Dictionary<string, object?>> instances = [];
+    private List<Dictionary<string, object?>> removed = [];
     private DotNetObjectReference<Showcase>? self;
     private bool isConnected;
     private bool isReady;
@@ -108,7 +110,14 @@ ${hasStyle ? `    <link id="verify-library" rel="stylesheet" href="_content/${sc
     [JSInvokable]
     public void Unmount()
     {
-        instances = [];
+        (removed, instances) = (instances, []);
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public void Mount()
+    {
+        instances = removed;
         StateHasChanged();
     }
 

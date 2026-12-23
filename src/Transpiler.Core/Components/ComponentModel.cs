@@ -16,6 +16,7 @@ public sealed record ComponentModel
     public IReadOnlyList<UiNode> Content { get; }
     public IReadOnlyList<UiDiagnostic> Diagnostics { get; }
     public IReadOnlyList<string> AnimatedElements { get; }
+    public IReadOnlyList<ElementNode> MovingElements { get; }
     public SourceSpan Span { get; }
 
     public ComponentModel(
@@ -47,6 +48,8 @@ public sealed record ComponentModel
             ComponentReferenceNode component => component.Events,
             _ => (IEnumerable<UiEvent>)[]
         }).SelectMany(item => item.Animations).Select(item => item.TargetElementId).Distinct(StringComparer.Ordinal), nameof(content));
+        MovingElements = CopyNonNull(ComponentValidator.Flatten(Content, true).OfType<ElementNode>()
+            .Where(element => element.Gesture is not null), nameof(content));
         Diagnostics = CopyNonNull(diagnostics, nameof(diagnostics));
         Span = span;
     }
@@ -233,8 +236,18 @@ internal static class ComponentValidator
             {
                 throw new UiModelException("unknown-reference", $"{basePath}.content.targetElementId");
             }
+
+            var steady = SteadyElements(component.Content).ToHashSet(StringComparer.Ordinal);
+            if (component.MovingElements.Any(element => !steady.Contains(element.Id)
+                || element.Gesture!.ContainerElementId is { } container && !steady.Contains(container)))
+            {
+                throw new UiModelException("unknown-reference", $"{basePath}.content.gesture");
+            }
         }
     }
+
+    private static IEnumerable<string> SteadyElements(IEnumerable<UiNode> nodes) =>
+        nodes.OfType<ElementNode>().SelectMany(element => SteadyElements(element.Children).Prepend(element.Id));
 
     internal static IEnumerable<UiNode> Flatten(IEnumerable<UiNode> nodes, bool includesLists) =>
         nodes.SelectMany(node => Flatten(node switch
@@ -308,6 +321,10 @@ internal static class ComponentValidator
                 case ElementNode elementNode:
                     ValidateElementAttributes(elementNode, parameters, $"{nodePath}.attributes");
                     ValidateEvents(elementNode.Events, parameters, null, states, $"{nodePath}.events");
+                    if (elementNode.Gesture is { } gesture)
+                    {
+                        ValidateEvents(gesture.Events, parameters, null, states, $"{nodePath}.gesture.events");
+                    }
                     ValidateNodes(
                         elementNode.Children,
                         $"{nodePath}.children",

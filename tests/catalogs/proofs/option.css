@@ -21,6 +21,11 @@
 .pulse em { margin-left: auto; font-style: normal; }
 .glow { animation: glow 1.2s ease-in-out .2s infinite alternate both; }
 
+.magnet { margin: 2rem; padding: 1rem 2rem; }
+.track { position: relative; width: 300px; height: 96px; border-radius: 1rem; background: var(--line); }
+.thumb { position: absolute; top: 8px; left: 0; width: 40px; height: 32px; border-radius: .5rem; background: var(--accent); cursor: grab; }
+.return { top: 56px; left: 130px; }
+
 @keyframes glow { from { opacity: .3; } to { opacity: 1; letter-spacing: .08em; } }
 @media (prefers-reduced-motion: reduce) {
   .pulse i { transition: none; }

@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { motionModule } from "./animation.js";
 import { inventory } from "./inventory.js";
 import { gallery, notices, project, readme } from "./library-files.js";
 import { digest, planPromotion, promote } from "./promotion.js";
@@ -74,7 +73,7 @@ function rewriteIds(value, prefix, target) {
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
     typeof item !== "string" ? rewriteIds(item, prefix, target)
-      : key === "id" || key === "targetElementId" ? prefix + item : key === "targetComponentId" ? target(item) : item]));
+      : ["id", "targetElementId", "containerElementId"].includes(key) ? prefix + item : key === "targetComponentId" ? target(item) : item]));
 }
 
 function childIds(value) {
@@ -218,7 +217,7 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   const converted = await convertResources(folder, { scope, isLinked: true });
   const report = withMarkup(inspected, converted);
   const diagnostics = converted.diagnostics.filter(item =>
-    !(item.code === "missing-import" && /^(?:react(?:-dom)?|vue)(?:\/|$)/.test(item.message)));
+    !(item.code === "missing-import" && /^(?:react(?:-dom)?|vue|motion|framer-motion|motion-v)(?:\/|$)/.test(item.message)));
   if (report.styles.length && !converted.style && diagnostics.some(item => item.code === "invalid-css")) {
     return { exitCode: 1, isPromoted: false, diagnostics };
   }
@@ -274,7 +273,9 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   const library = `src/${name}/`;
   for (const { relativePath, content } of emitted.files) write(`${library}Components/${relativePath}`, content);
   if (converted.style) write(`${library}wwwroot/${scope}.css`, converted.style.css);
-  if (emitted.files.some(({ content }) => content.includes(`/${motionFile}"`))) write(`${library}wwwroot/${motionFile}`, motionModule);
+  if (emitted.files.some(({ content }) => content.includes(`/${motionFile}"`))) {
+    write(`${library}wwwroot/${motionFile}`, readFileSync(new URL(motionFile, import.meta.url), "utf8"));
+  }
   for (const item of converted.resources) {
     const bytes = readFileSync(join(root, item.sources[0].path));
     if (createHash("sha256").update(bytes).digest("hex") !== item.sha256) {

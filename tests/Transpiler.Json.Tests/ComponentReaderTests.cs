@@ -104,6 +104,48 @@ public sealed class ComponentReaderTests
         Assert.Equal("unknown-reference", Assert.Throws<ComponentReadException>(() => Read(json)).Code);
     }
 
+    private static string GestureDocument() => $$$"""
+        {
+          "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],
+          "components":[{"id":"slider","exportName":"Slider","span":{{{SpanJson()}}},"diagnostics":[],
+            "parameters":[{"name":"onDrop","kind":"event","isRequired":false,"defaultValue":{"kind":"absent"},"span":{{{SpanJson()}}}}],
+            "content":[{"kind":"element","id":"track","tagName":"div","namespace":"html","attributes":[],"events":[],"span":{{{SpanJson()}}},
+              "children":[{"kind":"element","id":"thumb","tagName":"span","namespace":"html","attributes":[],"events":[],"span":{{{SpanJson()}}},"children":[],
+                "gesture":{"configuration":{"values":{},"style":{},"drag":{"elastic":0.2}},"containerElementId":"track",
+                  "events":[{"name":"end","handlerParameter":"onDrop","span":{{{SpanJson()}}}}],"span":{{{SpanJson()}}}}}]}]
+          }]
+        }
+        """;
+
+    [Fact]
+    public void ReadsGestureWithContainerAndDropEvent()
+    {
+        var element = Assert.Single(Assert.Single(Read(GestureDocument()).Module.Components).MovingElements);
+        Assert.Equal(("thumb", "track", "end"),
+            (element.Id, element.Gesture!.ContainerElementId, Assert.Single(element.Gesture.Events).Name));
+        Assert.Contains("\"elastic\":0.2", element.Gesture.Configuration);
+    }
+
+    [Theory]
+    [InlineData("\"containerElementId\":\"track\"", "\"containerElementId\":\"missing\"")]
+    [InlineData("\"name\":\"end\"", "\"name\":\"move\"")]
+    [InlineData("\"handlerParameter\":\"onDrop\"", "\"handlerParameter\":\"missing\"")]
+    [InlineData("{\"values\":{},\"style\":{},\"drag\":{\"elastic\":0.2}}", "\"drag\"")]
+    [InlineData("\"containerElementId\"", "\"container\"")]
+    public void RejectsInvalidGesture(string original, string replacement) =>
+        Assert.Throws<ComponentReadException>(() => Read(GestureDocument().Replace(original, replacement)));
+
+    [Theory]
+    [InlineData("\"attributes\":[],\"events\":[]", "\"attributes\":[],\"events\":[],")]
+    [InlineData("\"id\":\"button\",", "\"id\":\"button\",")]
+    public void RejectsGestureOfAnElementThatCanLeaveThePage(string original, string replacement)
+    {
+        var gesture = "\"gesture\":{\"configuration\":{},\"events\":[],\"span\":" + SpanJson() + "}";
+        var isRepeated = replacement.EndsWith("],", StringComparison.Ordinal);
+        var json = isRepeated ? RowsDocument().Replace(original, replacement + gesture) : ToggleDocument().Replace(original, replacement + gesture + ",");
+        Assert.Equal("unknown-reference", Assert.Throws<ComponentReadException>(() => Read(json)).Code);
+    }
+
     private static string RowsDocument() => $$$"""
         {
           "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],

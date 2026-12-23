@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { PNG } from "pngjs";
 
 export const limits = Object.freeze({
-  channel: 16, pixelFraction: 0.005, edge: 1, positionP95: 2, opacityP95: 0.03, matrix: 0.001, value: 0.02, time: 0.5
+  channel: 16, pixelFraction: 0.005, edge: 1, path: 0.5, positionP95: 2, opacityP95: 0.03, matrix: 0.001, value: 0.02, time: 0.5
 });
 
 export function crop(screen, [left, top, right, bottom]) {
@@ -81,6 +81,14 @@ function movement(a, b) {
     failed: positionP95 > limits.positionP95 || opacityP95 > limits.opacityP95 || matrix > limits.matrix || valuesP95 > 1 };
 }
 
+function trajectory(a, b) {
+  if (a.length !== b.length) return { failed: true, reason: "timeline" };
+  const position = Math.max(...a.map((frame, i) => distance(frame.position, b[i].position)));
+  const opacity = Math.max(...a.map((frame, i) => distance(frame.opacity, b[i].opacity)));
+  const travel = Math.max(...a.map(frame => distance(frame.position, a[0].position)));
+  return { position, opacity, travel, failed: position > limits.path || opacity > limits.opacityP95 };
+}
+
 export function compare(reference, candidate, saveDiff) {
   const failures = new Set();
   const states = [];
@@ -100,6 +108,10 @@ export function compare(reference, candidate, saveDiff) {
       const still = { period: null, frames: [] };
       state.motion = movement(expected.motion ?? still, actual.motion ?? still);
       if (state.motion.failed) state.differences.push("motion");
+    }
+    if (expected.trajectory || actual.trajectory) {
+      state.trajectory = trajectory(expected.trajectory ?? [], actual.trajectory ?? []);
+      if (state.trajectory.failed && !state.differences.includes("motion")) state.differences.push("motion");
     }
     for (const key of ["screen", "region"]) {
       state[key] = pixels(expected[key], actual[key],

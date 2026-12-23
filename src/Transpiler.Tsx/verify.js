@@ -13,7 +13,7 @@ import { readPlan } from "./verify-plan.js";
 
 const dimensions = {
   design: ["pixels", "geometry", "styles", "isolation"],
-  interaction: ["states", "events", "focus", "lifecycle"],
+  interaction: ["states", "events", "focus", "lifecycle", "resources"],
   accessibility: ["aria", "semantics", "issues"],
   motion: ["motion"],
   runtime: ["runtime"]
@@ -159,7 +159,8 @@ async function measure(items, plan, library, output, workers) {
         const path = `artifacts/${item.name}/${entry.name}/${scenario.id}`;
         const folder = join(output, path);
         const shared = { item: item.name, component: `${namespace}.${item.component}`, entry, scenario, stage: plan.stage };
-        const candidateTarget = { url, prefix: `${scope}-`, names: { ...item.parameters, children: "ChildContent" },
+        const motion = files.has(`src/${name}/wwwroot/motion.js`) ? `/_content/${scope}/motion.js` : null;
+        const candidateTarget = { url, motion, prefix: `${scope}-`, names: { ...item.parameters, children: "ChildContent" },
           events: Object.fromEntries(Object.entries(item.parameters).map(([key, value]) => [value, key])) };
         const [candidate, ...references] = await Promise.all([
           capture(browser, candidateTarget, { ...shared, folder: join(folder, "candidate") }),

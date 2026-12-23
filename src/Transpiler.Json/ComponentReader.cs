@@ -311,7 +311,7 @@ public static class ComponentReader
                 }
 
             case "element":
-                CheckFields(element, path, "kind", "id", "tagName", "namespace", "attributes", "events", "children", "span");
+                CheckFields(element, path, "kind", "id", "tagName", "namespace", "attributes", "events", "children", "gesture", "span");
                 return new ElementNode(
                     ReadNonBlankString(Required(element, "id", path), $"{path}.id"),
                     ReadNonBlankString(Required(element, "tagName", path), $"{path}.tagName"),
@@ -319,7 +319,8 @@ public static class ComponentReader
                     ReadAttributes(Required(element, "attributes", path), expressionParameters, $"{path}.attributes"),
                     ReadEvents(Required(element, "events", path), $"{path}.events"),
                     ReadNodes(Required(element, "children", path), expressionParameters, $"{path}.children"),
-                    ReadSpan(Required(element, "span", path), $"{path}.span"));
+                    ReadSpan(Required(element, "span", path), $"{path}.span"),
+                    element.TryGetProperty("gesture", out var gesture) ? ReadGesture(gesture, $"{path}.gesture") : null);
 
             case "component":
                 CheckFields(element, path, "kind", "id", "targetComponentId", "attributes", "events", "children", "span");
@@ -486,6 +487,29 @@ public static class ComponentReader
         }
 
         return events;
+    }
+
+    private static UiGesture ReadGesture(JsonElement element, string path)
+    {
+        CheckFields(element, path, "configuration", "containerElementId", "events", "span");
+        var configuration = Required(element, "configuration", path);
+        if (configuration.ValueKind != JsonValueKind.Object)
+        {
+            throw Structure($"{path}.configuration");
+        }
+
+        try
+        {
+            return new UiGesture(configuration.GetRawText(),
+                element.TryGetProperty("containerElementId", out var container)
+                    ? ReadNonBlankString(container, $"{path}.containerElementId") : null,
+                ReadEvents(Required(element, "events", path), $"{path}.events"),
+                ReadSpan(Required(element, "span", path), $"{path}.span"));
+        }
+        catch (UiModelException error)
+        {
+            throw new ComponentReadException(error.Code, $"{path}.events");
+        }
     }
 
     private static List<UiAnimation> ReadAnimations(JsonElement element, string path)

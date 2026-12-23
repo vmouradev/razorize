@@ -10,10 +10,74 @@ const contentTypes = { html: "text/html; charset=utf-8", js: "text/javascript", 
   json: "application/json", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf" };
 
 function install({ item, component, instances }) {
+  const native = { request: window.requestAnimationFrame.bind(window), now: performance.now.bind(performance) };
+  const queue = new Map();
+  let [count, offset, heldAt, isRequested] = [0, 0, null, false];
+  const run = () => {
+    const callbacks = [...queue.values()];
+    queue.clear();
+    for (const callback of callbacks) callback(performance.now());
+  };
+  const schedule = () => {
+    if (isRequested || heldAt !== null || !queue.size) return;
+    isRequested = true;
+    native.request(() => {
+      isRequested = false;
+      if (heldAt === null) run();
+      schedule();
+    });
+  };
+  performance.now = () => heldAt ?? native.now() - offset;
+  window.requestAnimationFrame = callback => {
+    queue.set(++count, callback);
+    schedule();
+    return count;
+  };
+  window.cancelAnimationFrame = id => queue.delete(id);
+  const clock = {
+    frame: () => new Promise(resolve => native.request(resolve)),
+    hold: () => { heldAt = performance.now(); },
+    advance(time) {
+      heldAt += time;
+      run();
+    },
+    resume() {
+      if (heldAt === null) return;
+      offset = native.now() - heldAt;
+      heldAt = null;
+      schedule();
+    }
+  };
+  const active = new Map();
+  const track = (type, id, change) => active.set(type, new Set(change ? [...active.get(type) ?? [], id] : [...active.get(type) ?? []].filter(item => item !== id)));
+  const ids = new WeakMap();
+  const idOf = value => ids.get(value) ?? (ids.set(value, ++count), count);
+  for (const target of [window, document]) {
+    for (const [method, isAdded] of [["addEventListener", true], ["removeEventListener", false]]) {
+      const original = target[method].bind(target);
+      target[method] = (type, listener, options) => {
+        const isCapture = typeof options === "object" ? Boolean(options?.capture) : Boolean(options);
+        if (listener) track("listeners", `${type} ${isCapture} ${idOf(listener)}`, isAdded);
+        return original(type, listener, options);
+      };
+    }
+  }
+  const Observer = window.ResizeObserver;
+  window.ResizeObserver = class extends Observer {
+    observe(...values) {
+      track("observers", idOf(this), true);
+      super.observe(...values);
+    }
+    disconnect() {
+      track("observers", idOf(this), false);
+      super.disconnect();
+    }
+  };
   let resolveReady;
   const isReady = new Promise(resolve => { resolveReady = resolve; });
   window.verify = {
-    item, component, instances, isReady, events: [],
+    item, component, instances, isReady, events: [], clock,
+    resources: () => queue.size + [...active.values()].reduce((sum, items) => sum + items.size, 0),
     ready: () => resolveReady(true),
     emit(instance, name, value) {
       this.events.push({ instance, name, value: typeof value === "boolean" ? value : null });
@@ -82,7 +146,7 @@ function rest() {
 
 async function settle(page) {
   await page.evaluate(async () => {
-    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const { frame } = window.verify.clock;
     await frame();
     await window.verify.settle();
     await frame();
@@ -97,7 +161,46 @@ function seek({ selector, time }) {
   }
 }
 
-async function act(page, { action, value, times, instance, at }, names, isTouch) {
+function advance({ selector, frames }) {
+  return Array.from({ length: frames }, () => {
+    window.verify.clock.advance(16);
+    const elements = Array.from(document.querySelectorAll(`${selector} *`));
+    return {
+      position: elements.flatMap(element => {
+        const { left, top, right, bottom } = element.getBoundingClientRect();
+        return [left, top, right, bottom];
+      }),
+      opacity: elements.map(element => Number(getComputedStyle(element).opacity))
+    };
+  });
+}
+
+async function trace(page, { action, value, path }) {
+  const target = page.locator(region).locator(value);
+  await target.scrollIntoViewIfNeeded();
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => window.verify.clock.hold());
+  const rest = () => page.evaluate(() => { for (let i = 0; i < 1250; i++) window.verify.clock.advance(16); });
+  await rest();
+  const box = await target.boundingBox();
+  if (!box) throw new Error(`'${value}' is not visible.`);
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  const sample = frames => page.evaluate(advance, { selector: region, frames });
+  await page.mouse.move(x, y);
+  if (action === "drag") await page.mouse.down();
+  const samples = await sample(1);
+  for (const [left, top] of path) {
+    await page.mouse.move(x + left, y + top);
+    samples.push(...await sample(1));
+  }
+  if (action === "drag") await page.mouse.up();
+  samples.push(...await sample(120));
+  await rest();
+  return samples;
+}
+
+async function act(page, { action, value, times, instance, at, path }, names, isTouch) {
+  if (path) return trace(page, { action, value, path });
   for (let i = 0; i < times; i++) {
     if (i && at !== undefined) {
       await settle(page);
@@ -118,9 +221,10 @@ async function act(page, { action, value, times, instance, at }, names, isTouch)
       await page.waitForFunction(selector => !document.querySelector(`${selector} :active`), region);
     }
   }
+  return null;
 }
 
-async function snapshot(page, name, prefix, folder, motion) {
+async function snapshot(page, name, prefix, folder, motion, trajectory) {
   await page.evaluate(rest);
   const boxes = await page.locator(region).evaluate(root => Array.from(root.querySelectorAll("*")).flatMap(element => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
@@ -136,13 +240,31 @@ async function snapshot(page, name, prefix, folder, motion) {
   if (folder) {
     await Promise.all([writeFile(join(folder, `${name}-screen.png`), screen), writeFile(join(folder, `${name}-region.png`), image)]);
   }
-  return { name, ...(motion ? { motion } : {}), boxes, focus, aria: tree, semantics, styles, events, screen, region: image };
+  return { name, ...(motion ? { motion } : {}), ...(trajectory ? { trajectory } : {}), boxes, focus, aria: tree, semantics, styles, events, screen, region: image };
 }
 
-async function checkRemoval(page) {
+async function attach(page) {
+  for (let i = 0; i < 3; i++) await settle(page);
+}
+
+async function checkRemoval(page, motion) {
   const failures = [];
   await page.evaluate(() => window.verify.unmount());
   await settle(page);
+  if (motion) {
+    await attach(page);
+    const count = () => page.evaluate(() => window.verify.resources());
+    const before = await count();
+    await page.evaluate(async () => {
+      for (let i = 0; i < 50; i++) {
+        await window.verify.mount();
+        if (i % 2) for (let j = 0; j < 3; j++) await window.verify.settle();
+        await window.verify.unmount();
+      }
+    });
+    await attach(page);
+    if (await count() !== before) failures.push("resources");
+  }
   const left = await page.evaluate(selector => [document.querySelector(selector).childElementCount, document.getAnimations().length], region);
   if (left.some(Boolean)) failures.push("lifecycle");
   const isIsolated = await page.evaluate(() => {
@@ -202,6 +324,10 @@ export async function capture(browser, target, { item, component, entry, scenari
     await page.waitForFunction(() => window.verify.isReady);
     await page.evaluate(() => document.fonts.ready.then(() => {}));
     await settle(page);
+    if (target.motion) {
+      await page.evaluate(path => import(path), target.motion);
+      await attach(page);
+    }
     const session = await context.newCDPSession(page);
     await session.send("Animation.enable");
     await session.send("Animation.setPlaybackRate", { playbackRate: 1e-6 });
@@ -211,12 +337,13 @@ export async function capture(browser, target, { item, component, entry, scenari
     const states = [await snapshot(page, "initial", prefix, folder)];
     const issues = await auditAccessibility(page, region);
     for (const step of entry.steps) {
-      await act(page, step, target.names, touch);
+      const trajectory = await act(page, step, target.names, touch);
       await settle(page);
-      states.push(await snapshot(page, step.name, prefix, folder, await page.evaluate(readMotion, { selector: region, count: 48 })));
+      states.push(await snapshot(page, step.name, prefix, folder, await page.evaluate(readMotion, { selector: region, count: 48 }), trajectory));
+      await page.evaluate(() => window.verify.clock.resume());
     }
     if (entry.steps.length) issues.push(...await auditAccessibility(page, region));
-    const failures = isReference ? [] : await checkRemoval(page);
+    const failures = isReference ? [] : await checkRemoval(page, target.motion);
     for (const state of states) for (const event of state.events) event.name = target.events?.[event.name] ?? event.name;
     if (folder) {
       const trace = states.map(({ screen, region: image, styles, ...state }) => state);

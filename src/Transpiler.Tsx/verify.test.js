@@ -38,7 +38,11 @@ test("an invalid plan is refused with the position of the problem", t => {
     [step({ name: "initial", press: "x" }), "$.items[0].cases[0].steps[1].name"], [step({ name: "a", set: { x: 1 } }), "$.items[0].cases[0].steps[0].set.x"],
     [step({ name: "a", press: "x", instance: 1 }), "$.items[0].cases[0].steps[0].instance"],
     [step({ name: "a", press: "x", at: 10 }), "$.items[0].cases[0].steps[0].at"],
-    [step({ name: "a", press: "x", times: 2, at: -1 }), "$.items[0].cases[0].steps[0].at"]
+    [step({ name: "a", press: "x", times: 2, at: -1 }), "$.items[0].cases[0].steps[0].at"],
+    [step({ name: "a", drag: "i" }), "$.items[0].cases[0].steps[0].path"],
+    [step({ name: "a", drag: "i", path: [[1, "2"]] }), "$.items[0].cases[0].steps[0].path"],
+    [step({ name: "a", click: "i", path: [[1, 2]] }), "$.items[0].cases[0].steps[0].path"],
+    [step({ name: "a", drag: "i", path: [[1, 2]], times: 2 }), "$.items[0].cases[0].steps[0].times"]
   ]) {
     assert.throws(() => readPlan(join(folder(t, plan), "plan.json")),
       error => error.code === "invalid-plan" && error.message.startsWith(expected + ":"), JSON.stringify(plan));

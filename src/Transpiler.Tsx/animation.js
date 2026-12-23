@@ -114,11 +114,3 @@ export function constantsOf(file) {
     return others.every(isRead) ? parent.initializer : undefined;
   };
 }
-
-export const motionModule = `export function animate(target, keyframes, timing, isMotionReducible) {
-  if (!target || (isMotionReducible && matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
-  const options = JSON.parse(timing);
-  if (options.iterations === null) options.iterations = Infinity;
-  target.animate(JSON.parse(keyframes), options);
-}
-`;

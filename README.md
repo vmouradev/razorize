@@ -156,7 +156,42 @@ Quadros e opções precisam ser valores fixos ou constantes. São aceitos `durat
 | `unsupported-animation` | Os quadros, as opções ou o elemento não podem ser lidos, ou o código controla a animação depois de iniciá-la |
 | `script-required` | O componente precisa de JavaScript e a conversão usou `--no-js` |
 
-Com `convert --no-js`, a biblioteca gerada não tem JavaScript próprio. Componentes que usam `animate` ficam bloqueados, e os demais são convertidos. Animações repetidas em uma lista, molas e arraste ainda não são convertidos.
+Com `convert --no-js`, a biblioteca gerada não tem JavaScript próprio. Componentes que usam `animate` ficam bloqueados, e os demais são convertidos. Animações repetidas em uma lista ainda não são convertidas.
+
+## Ponteiro, molas e arraste
+
+Os leitores React e Vue convertem elementos `motion` que usam `useMotionValue`, `useSpring` ou `drag`, importados de `motion/react`, `framer-motion` ou `motion-v`. A biblioteca gerada não depende desses pacotes. O mesmo `motion.js` local calcula o movimento a cada quadro, sem chamadas ao C#.
+
+```tsx
+const x = useMotionValue(0);
+const springX = useSpring(x, { stiffness: 150, damping: 15, mass: 0.1 });
+
+<motion.button
+  style={{ x: springX }}
+  onPointerMove={event => {
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    x.set((event.clientX - left - width / 2) * 0.4);
+  }}
+  onPointerLeave={() => x.set(0)}
+/>
+```
+
+| Recurso | O que é convertido |
+|---|---|
+| Molas | `stiffness`, `damping`, `mass`, `restSpeed` e `restDelta`, com a velocidade mantida quando o destino muda |
+| Ponteiro | Cálculos com a posição do ponteiro, a caixa do próprio elemento, constantes e `Math.min`, `Math.max` e `Math.abs` |
+| Arraste | `drag`, `dragConstraints`, `dragElastic`, `dragMomentum`, `dragSnapToOrigin` e `dragTransition` |
+| Eventos | `onDragStart` e `onDragEnd` sem argumentos chamam o C#; o movimento fica no navegador |
+
+O movimento começa depois da renderização interativa. O arraste continua quando o ponteiro sai do elemento. Cancelamento, redimensionamento e remoção do componente encerram ou ajustam o gesto.
+
+| Código | Motivo |
+|---|---|
+| `unsupported-spring` | A mola usa duração, `bounce` ou um valor que não pode ser lido, e não há equivalente exato |
+| `unsupported-gesture` | O gesto usa outro recurso da Motion, um valor vindo de parâmetro ou um elemento dentro de lista, condição ou outro componente |
+| `script-required` | A conversão usou `--no-js` |
+
+Animações `animate` e `while*` da Motion e código de ponteiro escrito à mão ainda não são convertidos.
 
 ## Imagens, fontes e licenças
 
@@ -433,7 +468,7 @@ O plano é um arquivo JSON escrito por quem conhece a biblioteca. Ele lista os i
 }
 ```
 
-Os passos aceitam `press`, `click`, `tap`, `hover` e `set`. Em um passo com `times`, `at` leva as animações até esse instante, em milissegundos, antes de cada repetição, para medir uma interrupção. `tap` usa toque nas telas com `touch` e mouse nas demais. `set` altera parâmetros pelo pai, e `instance` escolhe a instância. `stage` é um CSS aplicado às duas páginas para igualar o que pertence ao consumidor, como margens e fundo.
+Os passos aceitam `press`, `click`, `tap`, `hover`, `drag` e `set`. `drag` e `hover` aceitam `path`, uma lista de pontos `[x, y]` a partir do centro do elemento, um por quadro. O comando mede o caminho, a soltura e o repouso com um relógio controlado, igual nas duas páginas, e aceita até 0,5 px de diferença por quadro. Desvios menores não são detectados. Em um passo com `times`, `at` leva as animações até esse instante, em milissegundos, antes de cada repetição, para medir uma interrupção. `tap` usa toque nas telas com `touch` e mouse nas demais. `set` altera parâmetros pelo pai, e `instance` escolhe a instância. `stage` é um CSS aplicado às duas páginas para igualar o que pertence ao consumidor, como margens e fundo.
 
 A referência é uma pasta com `index.html` e um elemento `<main data-verify></main>`. O comando define `window.verify` antes de a página carregar.
 
@@ -449,9 +484,9 @@ O original roda três vezes em cada cenário. Se as três execuções diferirem 
 | Dimensão | Comparação |
 |---|---|
 | `design` | Imagem, posição, estilos computados e isolamento do CSS da biblioteca |
-| `interaction` | Eventos com ordem e valor, foco e remoção do componente |
+| `interaction` | Eventos com ordem e valor, foco, remoção do componente e recursos ativos após 50 montagens de componentes com `motion.js` |
 | `accessibility` | Nomes, papéis, estados e problemas novos encontrados pelo axe-core |
-| `motion` | Trajetória das animações por dois ciclos e das transições de cada passo, com posição, opacidade e demais propriedades animadas |
+| `motion` | Trajetória das animações por dois ciclos e das transições de cada passo e dos gestos quadro a quadro, com posição, opacidade e demais propriedades animadas |
 | `runtime` | Erros no console, recursos ausentes e requisições remotas |
 
 Os totais incluem todos os itens do plano e todos os exports da biblioteca. Um item sem casos fica como `omitted`, e um parâmetro ou evento que nenhum caso usa deixa o item `inconclusive`. A biblioteca só é aprovada quando todos os itens passam.

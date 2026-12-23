@@ -145,6 +145,26 @@ test("animations use a local module, keep their names isolated and are refused w
   assert.equal(existsSync(join(plain, "src/MinhaUI/wwwroot/motion.js")), false);
 });
 
+test("gestures compile, use the local module and are refused without JavaScript", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"gestures","main":"index.tsx","license":"MIT"}',
+    "index.tsx": `import { useRef } from "react"; import { motion, useSpring } from "motion/react";
+      export function Magnet() { const x = useSpring(0, { stiffness: 150, damping: 15 });
+        return <motion.b style={{ x }} onPointerMove={event => x.set(event.clientX)} onPointerLeave={() => x.set(0)}/>; }
+      export function Slider({ onGrab, onDrop }: { onGrab?: () => void; onDrop?: () => void }) { const area = useRef<HTMLDivElement>(null);
+        return <div ref={area}><motion.i drag dragConstraints={area} onDragStart={() => onGrab?.()} onDragEnd={() => onDrop?.()}/></div>; }`
+  });
+  const [output, plain] = [folder(t), folder(t)];
+  const full = await convertLibrary(source, { output, name: "MinhaUI" });
+  assert.deepEqual([full.exitCode, full.totals.complete, full.isPromoted], [0, 2, true], JSON.stringify(full));
+  const read = path => readFileSync(join(output, "src/MinhaUI", path), "utf8");
+  assert.match(read("Components/Slider.razor"), /0 => OnGrab\.InvokeAsync\(\)[\s\S]*1 => OnDrop\.InvokeAsync\(\)/);
+  assert.match(read("wwwroot/motion.js"), /export function attach/);
+  const restricted = await convertLibrary(source, { output: plain, name: "MinhaUI", isScriptAllowed: false, compile: approve });
+  assert.deepEqual(restricted.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code }) => code)]),
+    [["Magnet", "blocked", ["script-required"]], ["Slider", "blocked", ["script-required"]]]);
+});
+
 test("a failed build keeps the previous version", async t => {
   const source = folder(t, library);
   const output = folder(t);
