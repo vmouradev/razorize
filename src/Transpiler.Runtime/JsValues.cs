@@ -59,6 +59,9 @@ public sealed class JsArray(List<object?> items) : JsObject
 public sealed class JsFunction(string name, Func<object?[], object?> body) : JsObject
 {
     public Func<object?[], object?> Body { get; } = body;
+    public string? Method { get; init; }
+    public bool IsPreventing { get; init; }
+    public bool IsStopping { get; init; }
     public override object? Read(string key) => key == "name" && !Fields.ContainsKey(key) ? name : base.Read(key);
 }
 

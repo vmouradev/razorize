@@ -56,7 +56,7 @@ public abstract class JsComponent : ComponentBase
     {
         if (callback.HasDelegate)
         {
-            _ = props.P(name, Js.Fn(name, args => { JsEvents.Track(callback.InvokeAsync((Js.Arg(args, 0) as JsEvent)?.Args ?? EventArgs.Empty)); return Js.Undefined; }));
+            _ = props.P(name, Js.Fn(name, args => { JsEvents.Track(() => callback.InvokeAsync((Js.Arg(args, 0) as JsEvent)?.Args ?? EventArgs.Empty)); return Js.Undefined; }));
         }
     }
 
@@ -64,7 +64,7 @@ public abstract class JsComponent : ComponentBase
     {
         if (callback.HasDelegate)
         {
-            _ = props.P(name, Js.Fn(name, args => { JsEvents.Track(callback.InvokeAsync(read(Js.Arg(args, 0)))); return Js.Undefined; }));
+            _ = props.P(name, Js.Fn(name, args => { T value = read(Js.Arg(args, 0)); JsEvents.Track(() => callback.InvokeAsync(value)); return Js.Undefined; }));
         }
     }
 

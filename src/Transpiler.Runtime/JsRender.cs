@@ -14,11 +14,26 @@ public static class JsRender
     static readonly HashSet<string> empty = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
     static readonly string[] dashed = ["stroke", "fill", "clip", "font", "text", "stop", "color", "marker", "flood", "alignment", "baseline", "dominant", "vector", "pointer", "shape", "image", "letter", "word", "writing", "paint"];
 
+    [ThreadStatic] static string? path;
+    [ThreadStatic] static int position;
+
+    public static void Within(string level, Action body)
+    {
+        (string? outer, int count) = (path, position);
+        (path, position) = (level, 0);
+        try { body(); } finally { (path, position) = (outer, count); }
+    }
+
+    static string Next() => path + (char)++position;
+
+    static bool IsLive(string name, object? value) => value is JsFunction or JsObject && (name == "ref" || (value is JsFunction && name.StartsWith("on", StringComparison.Ordinal)));
+
     public static void Value(RenderTreeBuilder builder, object? value, JsScope? scope)
     {
         switch (value)
         {
             case null or JsUndefined or bool: return;
+            case string or double when JsScope.IsConcealing(scope): return;
             case string text: builder.AddContent(0, text); return;
             case double number: builder.AddContent(0, Js.Str(number)); return;
             case RenderFragment fragment:
@@ -37,6 +52,7 @@ public static class JsRender
     {
         object? children = element.Props.Read("children");
         if (ReferenceEquals(element.Type, JsReact.Fragment)) { builder.OpenRegion(3); Value(builder, children, scope); builder.CloseRegion(); return; }
+        if (ReferenceEquals(element.Type, JsReact.Activity)) { builder.OpenRegion(4); Value(builder, children, new(JsReact.Visibility, element.Props.Read("mode") is "hidden" ? "hidden" : "visible", scope)); builder.CloseRegion(); return; }
         if (element.Type is JsContext context) { builder.OpenRegion(4); Value(builder, children, new(context, element.Props.Read("value"), scope)); builder.CloseRegion(); return; }
         if (element.Type is JsFunction)
         {
@@ -49,6 +65,7 @@ public static class JsRender
             builder.AddComponentParameter(6, "Type", element.Type);
             builder.AddComponentParameter(7, "Props", element.Props);
             builder.AddComponentParameter(8, "Scope", scope);
+            builder.AddComponentParameter(9, "Path", Next());
             builder.CloseComponent();
             return;
         }
@@ -57,10 +74,40 @@ public static class JsRender
             throw Js.Error($"Element type is invalid: {Js.Str(element.Type)}");
         }
 
+        if (element.Props.Fields.Any(item => IsLive(item.Key, item.Value)))
+        {
+            builder.OpenComponent<JsTag>(20);
+            if (element.Key is not null)
+            {
+                builder.SetKey((tag, element.Key));
+            }
+
+            builder.AddComponentParameter(21, "Element", element);
+            builder.AddComponentParameter(22, "Scope", scope);
+            builder.AddComponentParameter(23, "Path", Next());
+            builder.CloseComponent();
+            return;
+        }
+
+        Tag(builder, element, scope, null);
+    }
+
+    internal static void Tag(RenderTreeBuilder builder, JsElement element, JsScope? scope, JsTag? owner)
+    {
+        string tag = (string)element.Type!;
+        object? children = element.Props.Read("children");
         builder.OpenElement(9, tag);
-        if (element.Key is not null)
+        if (element.Key is not null && owner is null)
         {
             builder.SetKey(element.Key);
+        }
+
+        bool isConcealing = JsScope.IsConcealing(scope);
+        if (isConcealing)
+        {
+            string css = Style(element.Props.Read("style"));
+            builder.AddAttribute(10, "style", css + (css.Length > 0 ? ";" : "") + "display:none !important");
+            scope = new(JsReact.Visibility, "concealed", scope);
         }
 
         object? markup = null;
@@ -90,18 +137,23 @@ public static class JsRender
 
             if (name == "dangerouslySetInnerHTML") { if (!Js.Nullish(value)) { markup = Js.Get(value, "__html"); } continue; }
             if (tag == "textarea" && name is "value" or "defaultValue" && tag == "textarea") { children = value; continue; }
-            if (name.Length > 2 && name.StartsWith("on", StringComparison.Ordinal) && char.IsUpper(name[2])) { JsEvents.Add(builder, tag, element, name, value); continue; }
+            if (name.Length > 2 && name.StartsWith("on", StringComparison.Ordinal) && char.IsUpper(name[2])) { JsEvents.Add(builder, tag, element, owner, name, value); continue; }
+            if (name == "style" && isConcealing) { continue; }
             if (name == "style") { string css = Style(value); if (css.Length > 0) { builder.AddAttribute(10, "style", css); } continue; }
             if ((name is "checked" or "defaultChecked") && tag != "input")
             {
                 continue;
             }
 
-            Attribute(builder, name, value);
+            Attribute(builder, name, owner is null ? value : owner.Current(name, value));
         }
         if (element.Props.Read("ref") is JsNative { Value: Action<ElementReference> capture })
         {
             builder.AddElementReferenceCapture(14, capture);
+        }
+        else if (owner is not null)
+        {
+            builder.AddElementReferenceCapture(14, owner.Capture);
         }
 
         if (!Js.Nullish(markup))
@@ -196,11 +248,11 @@ public static class JsRender
         return style;
     }
 
-    public static string PropertyName(string attribute) => properties.GetValueOrDefault(attribute, attribute);
+    public static string PropertyName(string attribute) => properties.GetValueOrDefault(attribute, char.ToLowerInvariant(attribute[0]) + attribute[1..]);
     static readonly Dictionary<string, string> properties = CreateProperties();
     static Dictionary<string, string> CreateProperties()
     {
-        Dictionary<string, string> found = new(StringComparer.OrdinalIgnoreCase) { ["tabindex"] = "tabIndex", ["maxlength"] = "maxLength", ["minlength"] = "minLength", ["autocomplete"] = "autoComplete", ["inputmode"] = "inputMode" };
+        Dictionary<string, string> found = new(StringComparer.OrdinalIgnoreCase) { ["tabindex"] = "tabIndex", ["maxlength"] = "maxLength", ["minlength"] = "minLength", ["autocomplete"] = "autoComplete", ["inputmode"] = "inputMode", ["defaultvalue"] = "defaultValue", ["defaultchecked"] = "defaultChecked" };
         foreach (string name in flags.Concat(camel).Concat(JsEvents.Names))
         {
             found[name] = name;

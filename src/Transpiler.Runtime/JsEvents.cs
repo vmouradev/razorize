@@ -6,12 +6,15 @@ namespace Transpiler.Runtime;
 
 public sealed class JsEvent : JsObject
 {
+    static readonly string[] facts = ["id", "name", "type"];
+    readonly string type;
     public EventArgs Args { get; }
 
-    public JsEvent(string type, EventArgs args, JsObject element)
+    public JsEvent(string type, EventArgs args, JsObject element, JsRemote? node)
     {
+        this.type = type;
         Args = args;
-        JsObject target = new JsObject().S(element);
+        JsObject target = node is null ? new JsObject().S(element) : new JsObject();
         if (args is ChangeEventArgs { Value: bool isChecked })
         {
             _ = target.P("checked", isChecked);
@@ -21,10 +24,24 @@ public sealed class JsEvent : JsObject
             _ = target.P("value", change.Value is string[] list ? Js.Arr(list) : (object)Js.Str(change.Value ?? ""));
         }
 
-        _ = P("type", type).P("target", target).P("currentTarget", target).P("nativeEvent", this).P("defaultPrevented", false);
+        if (node is not null)
+        {
+            node.Cache.Clear();
+            foreach (string name in target.Names().Concat(facts.Where(element.Fields.ContainsKey)))
+            {
+                node.Cache[name] = target.Fields.TryGetValue(name, out object? value) ? value : element.Read(name);
+            }
+        }
+
+        _ = P("type", type).P("currentTarget", node ?? target).P("defaultPrevented", false);
+        if (node is null || args is ChangeEventArgs)
+        {
+            _ = P("target", node ?? target);
+        }
         _ = P("preventDefault", Js.Fn("preventDefault", _ => { Write("defaultPrevented", true); return Js.Undefined; }));
         _ = P("isDefaultPrevented", Js.Fn("isDefaultPrevented", _ => Read("defaultPrevented")));
-        _ = P("stopPropagation", Js.Fn("stopPropagation", _ => Js.Undefined)).P("persist", Js.Fn("persist", _ => Js.Undefined));
+        _ = P("isPropagationStopped", Js.Fn("isPropagationStopped", _ => Fields.ContainsKey("cancelBubble")));
+        _ = P("stopPropagation", Js.Fn("stopPropagation", _ => P("cancelBubble", true))).P("persist", Js.Fn("persist", _ => Js.Undefined));
         if (args is KeyboardEventArgs key)
         {
             _ = P("key", key.Key).P("code", key.Code).P("repeat", key.Repeat);
@@ -37,6 +54,19 @@ public sealed class JsEvent : JsObject
         }
     }
 
+    public override object? Read(string key)
+    {
+        if (key is not ("target" or "nativeEvent" or "relatedTarget") || Fields.ContainsKey(key))
+        {
+            return base.Read(key);
+        }
+
+        JsRemote? native = JsHost.Current?.LastEvent(type);
+        object? value = key == "nativeEvent" ? native ?? (object)this : native?.Read(key) ?? (key == "target" ? base.Read("currentTarget") : null);
+        _ = P(key, value);
+        return value;
+    }
+
     void Modifiers(bool ctrl, bool shift, bool alt, bool meta) => P("ctrlKey", ctrl).P("shiftKey", shift).P("altKey", alt).P("metaKey", meta);
 }
 
@@ -47,7 +77,17 @@ public static class JsEvents
         "onPointerDown", "onPointerUp", "onPointerMove", "onPointerEnter", "onPointerLeave", "onPointerOver", "onPointerOut", "onPointerCancel", "onScroll", "onLoad", "onError", "onToggle", "onTransitionEnd", "onAnimationEnd"];
     [ThreadStatic] static List<Task>? pending;
 
-    public static void Track(Task task) => pending?.Add(task);
+    public static void Track(Func<Task> callback)
+    {
+        if (JsHost.Current is { } host)
+        {
+            host.Defer(callback);
+        }
+        else
+        {
+            pending?.Add(callback());
+        }
+    }
 
     static Task Run(Action body)
     {
@@ -57,9 +97,19 @@ public static class JsEvents
         return Task.WhenAll(own);
     }
 
-    public static void Add(RenderTreeBuilder builder, string tag, JsElement element, string name, object? handler)
+    public static bool IsCapture(string name) => name.EndsWith("Capture", StringComparison.Ordinal) && !name.EndsWith("PointerCapture", StringComparison.Ordinal);
+    public static string NativeName(string name) => name[2..^7] switch
     {
-        if (handler is not JsFunction function || name.EndsWith("Capture", StringComparison.Ordinal))
+        "DoubleClick" => "dblclick",
+        "Focus" => "focusin",
+        "Blur" => "focusout",
+        "Change" => "input",
+        string other => other.ToLowerInvariant()
+    };
+
+    public static void Add(RenderTreeBuilder builder, string tag, JsElement element, JsTag? owner, string name, object? handler)
+    {
+        if (handler is not JsFunction function || IsCapture(name))
         {
             return;
         }
@@ -74,7 +124,33 @@ public static class JsEvents
             "onBlur" => "onfocusout",
             _ => "on" + type
         };
-        builder.AddAttribute(13, attribute, EventCallback.Factory.Create<EventArgs>(element, args => Run(() => function.Body([new JsEvent(type, args, element.Props)]))));
+        string source = attribute == "ondblclick" ? "dblclick" : type;
+        string? controlled = name is not ("onChange" or "onInput") ? null : Js.Nullish(element.Props.Read("checked")) ? "value" : "checked";
+        bool isControlled = controlled is not null && !Js.Nullish(element.Props.Read(controlled));
+        builder.AddAttribute(13, attribute, EventCallback.Factory.Create<EventArgs>(element, args =>
+        {
+            if (owner?.Host is not { } host)
+            {
+                return Run(() => function.Body([new JsEvent(type, args, element.Props, null)]));
+            }
+
+            Task Send() => host.RunAsync(() => function.Body([new JsEvent(source, args, element.Props, owner.Node)]));
+            return isControlled && args is ChangeEventArgs change ? owner.ChangeAsync(controlled!, change.Value, Send) : Send();
+        }));
+        if (isControlled)
+        {
+            builder.SetUpdatesAttributeName(controlled!);
+        }
+
+        if (function.IsPreventing)
+        {
+            builder.AddEventPreventDefaultAttribute(15, attribute, true);
+        }
+
+        if (function.IsStopping)
+        {
+            builder.AddEventStopPropagationAttribute(16, attribute, true);
+        }
     }
 
     public static JsFunction? Handler(object value)
@@ -88,7 +164,7 @@ public static class JsEvents
         return (JsFunction)Js.Fn("handler", args =>
         {
             EventArgs source = (Js.Arg(args, 0) as JsEvent)?.Args ?? EventArgs.Empty;
-            Track(value is EventCallback callback ? callback.InvokeAsync(source)
+            Track(() => value is EventCallback callback ? callback.InvokeAsync(source)
                 : (Task)invoke!.Invoke(value, [invoke.GetParameters()[0].ParameterType.IsInstanceOfType(source) ? source : null])!);
             return Js.Undefined;
         })!;

@@ -1,0 +1,131 @@
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Rendering;
+
+namespace Transpiler.Runtime;
+
+public sealed class JsTag : ComponentBase, IDisposable
+{
+    ElementReference reference;
+    string? attachedId;
+    object? attached;
+    JsFunction? detach;
+    readonly HashSet<string> captured = [];
+    string? typedName;
+    object? typed;
+    int typing;
+
+    [Inject] private IServiceProvider Services { get; set; } = default!;
+    [Parameter] public JsElement? Element { get; set; }
+    [Parameter] public JsScope? Scope { get; set; }
+    [Parameter] public string Path { get; set; } = "";
+
+    internal JsHost? Host { get; private set; }
+    internal JsRemote? Node => reference.Id is null ? null : Host?.Remote("b" + reference.Id, ["HTMLElement", "Element", "Node", "EventTarget"]);
+    internal object? Current(string name, object? value) => typing > 0 && name == typedName ? typed : value;
+
+    internal async Task ChangeAsync(string name, object? value, Func<Task> send)
+    {
+        (typedName, typed, typing) = (name, JsComponent.From(value), typing + 1);
+        try
+        {
+            await send();
+            await Task.Yield();
+        }
+        finally
+        {
+            typing--;
+            StateHasChanged();
+        }
+
+        if (typing == 0 && IsRadio)
+        {
+            await Task.Yield();
+            await Host!.RestoreAsync(Js.Str(Element!.Props.Read("name")));
+        }
+    }
+
+    bool IsRadio => Element!.Props.Read("type") is "radio" && Element.Props.Read("checked") is bool;
+
+    internal void Capture(ElementReference value) => reference = value;
+
+    protected override void OnInitialized() => Host = JsHost.For(Services);
+
+    protected override void BuildRenderTree(RenderTreeBuilder builder) => JsRender.Within(Path, () => JsRender.Tag(builder, Element!, Scope, this));
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Host is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (firstRender && IsRadio)
+        {
+            Host.Track(this);
+        }
+
+        if (reference.Id != attachedId)
+        {
+            captured.Clear();
+        }
+
+        string[] captures = Element!.Props.Names().Where(name => JsEvents.IsCapture(name) && Element.Props.Read(name) is JsFunction && captured.Add(name)).ToArray();
+        Task listening = captures.Length == 0 ? Task.CompletedTask : Host.Schedule(3, Path, () => Array.ForEach(captures, Listen));
+        Task attaching = AttachAsync(Element.Props.Read("ref"));
+        return listening.IsCompleted ? attaching : listening;
+    }
+
+    void Listen(string name) => _ = Host!.Call(Node!, "addEventListener", [JsEvents.NativeName(name), Js.Fn(name, args =>
+    {
+        if (args[0] is JsRemote native && Element!.Props.Read(name) is JsFunction function)
+        {
+            _ = native.P("nativeEvent", native).P("isPropagationStopped", Js.Fn("isPropagationStopped", _ => false));
+            _ = function.Body([native]);
+        }
+
+        return Js.Undefined;
+    }), new JsObject().P("capture", true)]);
+
+    Task AttachAsync(object? target)
+    {
+        if (Js.IsSame(target, attached) && reference.Id == attachedId)
+        {
+            return Task.CompletedTask;
+        }
+
+        JsFunction? clean = detach;
+        object? before = attached;
+        (attached, attachedId, detach) = (target, reference.Id, null);
+        JsRemote? node = Node;
+        if (before is not JsFunction && target is not JsFunction)
+        {
+            Assign(before, null);
+            Assign(target, node);
+            return Task.CompletedTask;
+        }
+
+        return Host!.Schedule(4, Path, () => { Clear(before, clean); detach = Assign(target, node) as JsFunction; });
+    }
+
+    static object? Assign(object? target, object? node) => target switch
+    {
+        JsFunction function => function.Body([node]),
+        JsObject item => item.P("current", node),
+        _ => null
+    };
+
+    static void Clear(object? target, JsFunction? clean) => _ = clean is null ? Assign(target, null) : clean.Body(Js.None);
+
+    public void Dispose()
+    {
+        Host?.Forget(this);
+        if (Host is null)
+        {
+            Assign(attached, null);
+        }
+        else if (attached is not null and not JsUndefined)
+        {
+            _ = Host.Schedule(3, Path, () => Clear(attached, detach));
+        }
+    }
+}
