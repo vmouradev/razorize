@@ -22,6 +22,8 @@ function sampleValue({ kind }, target) {
   switch (kind) {
     case "text": return `"${target}"`;
     case "flag": return '"false"';
+    case "number": return '"1"';
+    case "data": return '"@(global::System.Text.Json.JsonSerializer.SerializeToElement(new { }))"';
     case "text-list": return `'@(new[] { "One", "Two" })'`;
     case "event": return '"@(() => { })"';
     case "flag-event": return '"@((bool _) => { })"';

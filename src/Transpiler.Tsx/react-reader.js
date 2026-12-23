@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { displayValue } from "./value-access.js";
 import { constantsOf, isAnimateCall, readAnimation, unwrapMotionCheck } from "./animation.js";
 import { createGestures, isMotionProp, linkGestures, motionPackages, pointerEvents } from "./gesture.js";
 import { pascal } from "./markup.js";
@@ -460,10 +461,12 @@ export function classifyPropType(typeNode, typeDeclarations, visiting = new Set(
     return classifyPropType(typeNode.type, typeDeclarations, visiting);
   }
   if (typeNode.kind === ts.SyntaxKind.StringKeyword) return { kind: "text" };
+  if (typeNode.kind === ts.SyntaxKind.NumberKeyword) return { kind: "number" };
   if (typeNode.kind === ts.SyntaxKind.BooleanKeyword) return { kind: "flag" };
   if (ts.isArrayTypeNode(typeNode) && typeNode.elementType.kind === ts.SyntaxKind.StringKeyword) {
     return { kind: "text-list" };
   }
+  if (ts.isTypeLiteralNode(typeNode) || ts.isArrayTypeNode(typeNode)) return { kind: "data" };
   if (ts.isTypeReferenceNode(typeNode) && ts.isIdentifier(typeNode.typeName) &&
       typeNode.typeName.text === "Array" && !typeDeclarations.has("Array") &&
       typeNode.typeArguments?.length === 1 && typeNode.typeArguments[0].kind === ts.SyntaxKind.StringKeyword) {
@@ -509,12 +512,11 @@ export function classifyPropType(typeNode, typeDeclarations, visiting = new Set(
         : "";
     if (ts.isIdentifier(typeNode.typeName) && typeDeclarations.has(name) && !visiting.has(name)) {
       const target = typeDeclarations.get(name);
-      if (!ts.isInterfaceDeclaration(target)) {
-        visiting.add(name);
-        const resolved = classifyPropType(target, typeDeclarations, visiting);
-        visiting.delete(name);
-        return resolved;
-      }
+      if (ts.isInterfaceDeclaration(target)) return { kind: "data" };
+      visiting.add(name);
+      const resolved = classifyPropType(target, typeDeclarations, visiting);
+      visiting.delete(name);
+      return resolved;
     }
     if (/(?:EventHandler|MouseEventHandler|KeyboardEventHandler|ChangeEventHandler|FocusEventHandler|FormEventHandler)$/.test(name)) {
       return { kind: "event" };
@@ -1399,12 +1401,12 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
       if (node.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isIdentifier(node) && node.text === "undefined")) {
         return { kind: "absent" };
       }
-      if (paramKind === "text-list") {
+      if (["text-list", "number", "data"].includes(paramKind)) {
         scanOpaqueSubtreeHandlers(node);
         unsupportedListDefaults.add(paramName);
         diagnostics.push({
           code: "opaque-default",
-          message: `List default for '${paramName}' cannot be statically propagated.`,
+          message: `Default for '${paramName}' cannot be statically propagated.`,
           span: spanOf(file, sourceName, node),
         });
         return { kind: "absent" };
@@ -1491,7 +1493,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
             });
             continue;
           }
-          if (["text", "flag", "event", "flag-event", "text-list"].includes(info.kind)) {
+          if (["text", "flag", "event", "flag-event", "text-list", "number", "data"].includes(info.kind)) {
             paramMeta.set(propName, {
               name: propName,
               kind: info.kind,
@@ -1565,7 +1567,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
             }
             continue;
           }
-          if (!["text", "flag", "event", "flag-event", "text-list"].includes(info.kind)) {
+          if (!["text", "flag", "event", "flag-event", "text-list", "number", "data"].includes(info.kind)) {
             diagnostics.push({
               code: "unsupported-prop-type",
               message: `Prop '${propName}' has an unsupported TypeScript type.`,
@@ -2536,7 +2538,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
           };
         }
 
-        const lowered = lowerExpression(expr);
+        const lowered = displayValue(expr, ctx, typeDeclarations) ?? lowerExpression(expr);
         if (lowered.isOk) {
           if (lowered.type === "string") {
             if (isHtml && HTML_BOOLEAN_ATTRIBUTE_MAP.has(attrName)) {
@@ -2906,8 +2908,8 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
 
           if (restInfo && !restInfo.isOpen && ts.isIdentifier(expr) && expr.text === restInfo.localName) {
             for (const meta of restInfo.remainingProps) {
-              if (meta.kind === "text-list") {
-                pushUnknownSpread(attributes, events, isHtml, spreadSpan, "List property in rest spread preserved as opaque.");
+              if (["text-list", "data", "number"].includes(meta.kind)) {
+                pushUnknownSpread(attributes, events, isHtml, spreadSpan, "Non-scalar rest property preserved as opaque.");
                 continue;
               }
               if (meta.kind === "event" || meta.kind === "flag-event") {
@@ -3275,7 +3277,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
             continue;
           }
 
-          const lowered = lowerExpression(expr);
+          const lowered = displayValue(expr, ctx, typeDeclarations) ?? lowerExpression(expr);
           if (lowered.isOk && lowered.type === "string") {
             result.push({
               kind: "expression",
