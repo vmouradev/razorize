@@ -386,7 +386,7 @@ Em caso de falha, `ExpressionReadException` fornece `Code` e `Path`. Os códigos
 
 ## Converter uma biblioteca
 
-O comando `convert` gera uma Razor Class Library a partir de uma biblioteca local em React, em Vue ou em HTML, CSS e JavaScript. Compile o emissor uma vez antes de usar.
+O comando `convert` gera uma Razor Class Library a partir de uma biblioteca local em React, Vue, Svelte ou HTML com CSS e JavaScript. Compile o emissor uma vez antes de usar.
 
 ```powershell
 dotnet build tools/Transpiler.Inspect -c Release
@@ -407,7 +407,7 @@ Sem filtro, todos os exports são convertidos. `--select` pode ser repetido e li
 node src/Transpiler.Tsx/cli.js convert ./minha-biblioteca --out ./saida --name MinhaUI --select Button --select Card --strict
 ```
 
-Uma coleção pode misturar React, Vue e HTML. A saída do comando e `reports/conversion.json` trazem os campos abaixo.
+Uma coleção pode misturar React, Vue, Svelte e HTML. A saída do comando e `reports/conversion.json` trazem os campos abaixo.
 
 | Campo | Conteúdo |
 |---|---|
@@ -472,6 +472,28 @@ button.addEventListener("click", () => {
 O leitor reconhece um conjunto fechado de instruções, sem executar a biblioteca. São aceitos `cloneNode`, `append`, `addEventListener`, `if`, funções locais, `classList`, `textContent`, `hidden`, `disabled` e leitura ou troca de atributos. Ele simula o primeiro e o segundo clique. Se o segundo voltar ao estado inicial, as diferenças viram estado booleano do componente. Um `CustomEvent` vira um `EventCallback`, como `OnPanelToggle`, e informa o novo valor quando `detail` acompanha o estado.
 
 Qualquer outra instrução, como `innerHTML`, laços, temporizadores, `fetch` ou inclusão de elementos durante um clique, bloqueia os componentes alcançados pelo script e indica a linha em `unsupported-script`, `dom-mutation` ou `unsupported-state-change`. Atributos como `onclick` geram `inline-handler`, e blocos `<style>` geram `unsupported-style`.
+
+## Bibliotecas Svelte
+
+O leitor usa o parser do Svelte 5 para inspecionar arquivos `.svelte`. Exporte cada componente pela entrada da biblioteca, por exemplo `export { default as ActionButton } from "./ActionButton.svelte"`.
+
+```svelte
+<script lang="ts">
+  let { open, onToggle }: { open: boolean; onToggle: () => void } = $props();
+</script>
+<button type="button" aria-expanded={open} onclick={onToggle}>
+  {open ? "Fechar" : "Abrir"}
+</button>
+```
+
+O subconjunto inclui propriedades de texto e booleanas com tipos inline, valores padrão literais, callbacks, estado booleano com `$state`, condicionais, composição por importação padrão e CSS externo. Estilos locais com escopo, slots, efeitos, HTML bruto e handlers arbitrários geram diagnósticos. O [catálogo Svelte](tests/catalogs/proofs/svelte) exercita essas primitivas em cinco componentes.
+
+### Como acrescentar um leitor
+
+1. Declare nome, versão, evidência de extensão, capacidades, dependências e esquema compatível em [reader-registry.js](src/Transpiler.Tsx/reader-registry.js). Maior prioridade vence. Duas declarações com a mesma evidência e prioridade são rejeitadas.
+2. Ligue a descoberta de imports e exports ao inventário e inclua a extensão na resolução local. Registre o leitor confiável em `componentReaders` de [resources.js](src/Transpiler.Tsx/resources.js). O pacote inspecionado não pode registrar extensões.
+3. Retorne `document` no esquema v1 e `targets` com o identificador e os parâmetros de cada componente. Para uma regra nova, use nós tipados e informe o trecho de origem quando a tradução falhar. O campo `readers` de `source.lock.json` identifica os leitores utilizados. As versões de suas dependências ficam em `tools`.
+4. Teste entradas positivas, referências entre arquivos e recusas sem executar o código de entrada. Para uma prova de equivalência, adicione controles próprios em `tests/catalogs/proofs`, empacote a referência e compare os mesmos parâmetros, eventos e cenários com a saída Blazor.
 
 ## Bibliotecas Vue
 

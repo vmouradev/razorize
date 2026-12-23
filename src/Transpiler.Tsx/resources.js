@@ -5,9 +5,16 @@ import ts from "typescript";
 import { readHtmlComponents } from "./html-reader.js";
 import { inventory } from "./inventory.js";
 import { localFiles } from "./local-files.js";
+import { isComponentReader } from "./reader-registry.js";
+import { readSvelteComponent } from "./svelte-reader.js";
 import { readLinkedComponents } from "./react-reader.js";
 import { checkScope, collectClasses, convertStyles } from "./styles.js";
 import { readVueComponent, readVueStyles } from "./vue-reader.js";
+
+const componentReaders = new Map([
+  ["tsx", readLinkedComponents], ["jsx", readLinkedComponents],
+  ["vue", readVueComponent], ["svelte", readSvelteComponent]
+]);
 
 const media = new Set([".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".cur",
   ".woff2", ".woff", ".ttf", ".otf", ".eot"]);
@@ -158,7 +165,7 @@ export async function convertResources(folder, { scope, isLinked = false, report
     }
   }
   for (const { id, reader } of report.modules) {
-    if (["tsx", "jsx", "html", "vue", "css"].includes(reader)) {
+    if (isComponentReader(reader) || reader === "html" || reader === "css") {
       const { source, noticeDirectory } = provenance(root, id);
       sources.push(source);
       addNotices(source, noticeDirectory);
@@ -205,8 +212,8 @@ export async function convertResources(folder, { scope, isLinked = false, report
   function read(id) {
     if (linked.has(id)) return linked.get(id);
     linked.set(id, null);
-    if (!["tsx", "jsx", "vue"].includes(readers.get(id))) return null;
-    const readComponents = readers.get(id) === "vue" ? readVueComponent : readLinkedComponents;
+    const readComponents = componentReaders.get(readers.get(id));
+    if (!readComponents) return null;
     try {
       linked.set(id, readComponents(files.read(join(root, id)).toString("utf8"), id, {
         resolveComponent(local) {
