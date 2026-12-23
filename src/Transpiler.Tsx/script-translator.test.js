@@ -71,7 +71,8 @@ test("translated scripts give the same values as Node", async t => {
   writeFileSync(join(app, "Library.g.cs"), translator.emit("Generated", "Library"));
   writeFileSync(join(app, "Program.cs"), `using Generated; using Transpiler.Runtime;
 Console.OutputEncoding = System.Text.Encoding.UTF8;
-foreach (string name in Js.Keys(Library.${entry.id})) Console.WriteLine(name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [Js.Invoke(Library.${entry.id}, name, [])])));`);
+Library library = new();
+foreach (string name in Js.Keys(library.${entry.id})) Console.WriteLine(name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [Js.Invoke(library.${entry.id}, name, [])])));`);
   writeFileSync(join(app, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType>
 <ImplicitUsings>enable</ImplicitUsings><NoWarn>CS0162;CS0168;CS0219</NoWarn></PropertyGroup><ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
   const run = spawnSync("dotnet", ["run", "-c", "Release", "--project", app], { encoding: "utf8", windowsHide: true });

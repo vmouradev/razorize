@@ -10,6 +10,8 @@ public abstract class JsComponent : ComponentBase
     [CascadingParameter] public JsScope? ScriptScope { get; set; }
     [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
 
+    [Inject] protected internal IServiceProvider ScriptServices { get; set; } = default!;
+
     protected abstract object? ScriptType { get; }
     protected abstract void WriteProps(JsObject props);
 
@@ -20,7 +22,7 @@ public abstract class JsComponent : ComponentBase
         JsObject props = new();
         foreach ((string name, object value) in AdditionalAttributes ?? new Dictionary<string, object>())
         {
-            _ = props.P(JsRender.PropertyName(name), JsEvents.Handler(value) ?? From(value));
+            _ = props.P(JsRender.PropertyName(name), JsEvents.Handler(value) ?? From(value, ScriptServices));
         }
 
         object? attributeClass = props.Read("className");
@@ -33,15 +35,15 @@ public abstract class JsComponent : ComponentBase
         return new JsElement(ScriptType, key, props);
     }
 
-    protected static void Set(JsObject props, string name, object? value)
+    protected void Set(JsObject props, string name, object? value)
     {
         if (value is not null)
         {
-            _ = props.P(name, From(value));
+            _ = props.P(name, From(value, ScriptServices));
         }
     }
 
-    protected static void SetText(JsObject props, string name, string? value, bool isNumeric) =>
+    protected void SetText(JsObject props, string name, string? value, bool isNumeric) =>
         Set(props, name, isNumeric && double.TryParse(value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double number) && Js.Str(number) == value ? number : value);
 
     protected static void SetStyle(JsObject props, string? value)
@@ -80,14 +82,14 @@ public abstract class JsComponent : ComponentBase
         _ => value
     };
 
-    public static object? From(object? value) => value switch
+    public static object? From(object? value, IServiceProvider services) => value switch
     {
         null or string or bool or double or JsObject or JsUndefined => value,
-        RenderFragment fragment => JsContent.Read(fragment),
+        RenderFragment fragment => JsContent.Read(fragment, services),
         IConvertible number when Type.GetTypeCode(value.GetType()) is >= TypeCode.SByte and <= TypeCode.Decimal => number.ToDouble(CultureInfo.InvariantCulture),
-        IDictionary map => map.Keys.Cast<object>().Aggregate(new JsObject(), (item, key) => item.P(key, From(map[key]))),
-        IEnumerable list => Js.Arr(list.Cast<object?>().Select(From).ToArray()),
+        IDictionary map => map.Keys.Cast<object>().Aggregate(new JsObject(), (item, key) => item.P(key, From(map[key], services))),
+        IEnumerable list => Js.Arr(list.Cast<object?>().Select(item => From(item, services)).ToArray()),
         Delegate => throw new ArgumentException("Use Js.Fn to pass a function to a translated component."),
-        _ => value.GetType().GetProperties().Where(item => item.GetIndexParameters().Length == 0).Aggregate(new JsObject(), (item, property) => item.P(property.Name, From(property.GetValue(value))))
+        _ => value.GetType().GetProperties().Where(item => item.GetIndexParameters().Length == 0).Aggregate(new JsObject(), (item, property) => item.P(property.Name, From(property.GetValue(value), services)))
     };
 }

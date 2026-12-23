@@ -4,7 +4,6 @@ namespace Transpiler.Runtime;
 
 public static partial class Js
 {
-    public static readonly object Gate = new();
     public static readonly object Undefined = new JsUndefined();
     public static object? Null => null;
     public static readonly object? T = true;
