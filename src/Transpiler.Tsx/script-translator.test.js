@@ -20,6 +20,12 @@ function outer(value) { return inner(value) + 1; function inner(item) { return i
 function Panel() {}
 Panel.title = "painel";
 Panel.nested = { deep: true };
+var Source;
+(function (Source) { Source["event"] = "evento"; Source["props"] = "prop"; })(Source || (Source = {}));
+const registry = [];
+registry.push("um");
+for (const item of ["dois", "tres"]) registry.push(item);
+if (registry.length > 2) { registry.push("fim"); }
 export const cases = {
   numbers: () => [0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, -0, 5 % 3, -5 % 3, 7 / 0, 0 / 0, 2 ** 10, 1.5e300, 100, 0.000001, 1 / 3].map(String),
   conversions: () => [+"12px", +" 7 ", +"", +"0x1f", +true, +null, +undefined, "5" * "2", "5" + 2, 1 + null, [] + {}, [1, [2, 3]] + ""].map(String),
@@ -34,7 +40,7 @@ export const cases = {
   parameters: () => { const add = ({ a = 1, b } = {}, ...rest) => [a, b, rest]; return [add(), add({ a: null, b: 2 }, 3, 4), (function () { return arguments.length; })(1, 2)]; },
   spread: () => [Math.max(...[1, 5, 3]), [...[1, 2], ..."ab"], [...new Set([1, 1, 2])], { ...null, ..."hi" }],
   closures: () => { const list = []; for (const item of [1, 2, 3]) list.push(() => item * 2); return list.map(run => run()); },
-  hoisting: () => [outer(4), Panel.title, Panel.nested.deep, Panel.name],
+  hoisting: () => [outer(4), Panel.title, Panel.nested.deep, Panel.name, Source, registry],
   loops: () => { const out = []; for (let i = 0, n = 5; i < n; i++) { if (i === 1) continue; if (i === 4) break; out.push(i); } let k = 3; while (k--) out.push(k); do out.push("d"); while (false); for (const key in { p: 1, q: 2 }) out.push(key); return out; },
   switches: () => ["a", "b", "c", "z"].map(item => { let out = ""; switch (item) { case "a": out += "A"; case "b": out += "B"; break; case "c": return "C"; default: out = "?"; } return out; }),
   updates: () => { const item = { n: 1, list: [1] }; const before = item.n++; ++item.n; item.n *= 4; item.list[2] = 9; item.s ??= "novo"; item.s ||= "outro"; delete item.n; let i = 5; return [before, item, i-- + --i, i]; },
@@ -47,7 +53,27 @@ export const cases = {
   prototypes: () => { const isPlain = item => { const prototype = Object.getPrototypeOf(item); return prototype === null || Object.hasOwn(prototype, "constructor") && typeof prototype.constructor === "function" && Function.prototype.toString.call(prototype.constructor) === Function.prototype.toString.call(Object); }; return [{}, [], new Map(), () => 1, /a/].map(isPlain); },
   borrowed: () => { const own = Object.prototype.hasOwnProperty, tag = Object.prototype.toString; const rest = (source, names) => { const left = {}; for (const key in source) if (Object.prototype.hasOwnProperty.call(source, key) && names.indexOf(key) < 0) left[key] = source[key]; return left; };
     return [rest({ a: 1, b: 2, c: 3 }, ["b"]), own.call({ x: 1 }, "x"), own.call({ x: 1 }, "y"), own.call([5], 0), [5].hasOwnProperty("length"), ({ z: 1 }).propertyIsEnumerable("z"), [[], {}, "t", 1, null, undefined, true, () => 1, /a/, new Map(), new Set()].map(item => tag.call(item)), Array.prototype.slice.call([1, 2, 3], 1), Array.prototype.concat.apply([1], [[2], 3])]; },
-  json: () => [JSON.stringify({ a: [1, undefined, () => 1], b: undefined, c: "á\\"\\n", d: NaN }), JSON.parse('{"x":[1,{"y":null}]}')]
+  json: () => [JSON.stringify({ a: [1, undefined, () => 1], b: undefined, c: "á\\"\\n", d: NaN }), JSON.parse('{"x":[1,{"y":null}]}')],
+  receivers: () => { const item = { n: 2, twice() { return this.n * 2; }, later: function () { return [1, 2].map(x => x * this.n); }, bare: function () { return this === undefined; } }; const { bare } = item; const other = { n: 5, twice: item.twice }; return [item.twice(), item.later(), bare(), other.twice(), item.twice.call({ n: 7 }), item.twice.apply({ n: 8 }, []), item.twice.bind({ n: 9 })()]; },
+  names: () => { const pick = value => value + 1; const item = { pick: function (value) { return pick(value) * 2; }, nested: { pick: value => pick(value) } }; const count = function down(n) { return n < 1 ? ["fim"] : [n, ...down(n - 1)]; }; return [item.pick(1), item.nested.pick(1), count(2), item.pick.name, count.name]; },
+  accessors: () => { const seen = []; const item = { base: 1, get value() { return this.base + 1; }, set value(next) { seen.push(next); this.base = next; } }; const first = item.value; item.value = 10; item.value += 5; const copy = { ...item }; item.base = 0; return [first, item.value, copy.value, seen, Object.keys(item)]; },
+  swaps: () => { let a = 1, b = 2, c, d; const box = {}; [a, b] = [b, a]; ({ a: c, x: d = 9, ...box.rest } = { a: 5, y: 6 }); [box.first, , ...box.others] = [1, 2, 3, 4]; return [a, b, c, d, box]; },
+  counters: () => { const out = []; for (let i = 0; i < 3; i++) { if (i === 1) continue; out.push(() => i); } return out.map(run => run()); },
+  bigints: () => { const big = BigInt("9007199254740993"); return [String(big + BigInt(2)), String(big * 2n), typeof big, big > 5, big === BigInt("9007199254740993"), String(-7n / 2n), String(-7n % 3n), Number(12n), Boolean(0n), big.toString()]; },
+  dates: () => { const date = new Date("2026-01-02T03:04:05.678Z"); return [date.getTime(), date.toISOString(), new Date(date).getTime(), new Date("2026-01-02").getTime(), new Date("nada").getTime(), new Date(5) - new Date(2), typeof Date.now(), JSON.stringify({ date }), date instanceof Date]; },
+  formatting: () => { const plain = new Intl.NumberFormat("en-US", { useGrouping: false, maximumFractionDigits: 20 }), fixed = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return [plain.format(1e21), plain.format(1.5e-7), fixed.format(1234567.005), fixed.format(-0.5), new Intl.NumberFormat("en-US").format(1234.5678)]; },
+  failures: () => { const kinds = []; for (const make of [() => new Error("a"), () => new RangeError("b"), () => new TypeError("c")]) { const error = make(); kinds.push([error instanceof Error, error instanceof RangeError, String(error), error.name]); } try { null.x; } catch (error) { kinds.push(error instanceof Error); } return kinds; },
+  encoding: () => [encodeURI("a b/é?x=1&y"), encodeURIComponent("a b/é?x=1&y'(z)!*")]
+};
+const wait = (value, times = 1) => times ? Promise.resolve().then(() => wait(value, times - 1)) : value;
+export const later = {
+  order: async out => { out.push(1); const task = (async () => { out.push(2); await null; out.push(5); return 6; })(); Promise.resolve().then(() => out.push("t1")).then(() => out.push("t2")); out.push(3); const value = await task; out.push(value); },
+  nested: async out => { const inner = async () => wait("a", 2); Promise.resolve().then(() => out.push(1)).then(() => out.push(2)).then(() => out.push(3)).then(() => out.push(4)).then(() => out.push(5)).then(() => out.push(6)); out.push(await inner()); },
+  errors: async out => { const fail = async () => { throw new Error("ops"); }; try { await fail(); } catch (error) { out.push(error.message); } finally { await null; out.push("fim"); } await fail().catch(error => out.push("c:" + error.message)); await Promise.reject(3).finally(() => out.push("f")).then(null, value => out.push(value)); },
+  returns: async out => { const early = async flag => { try { if (flag) return "cedo"; await null; } finally { out.push("fecha"); } return "tarde"; }; out.push(await early(true), await early(false)); },
+  groups: async out => { out.push(await Promise.all([1, wait(2, 3), Promise.resolve(3)]), await Promise.race([wait("lento", 5), wait("rapido", 1)]), await Promise.allSettled([wait(1), Promise.reject("r")])); try { await Promise.all([wait(1, 4), Promise.reject("x")]); } catch (error) { out.push(error); } },
+  loops: async out => { for (const item of [1, 2]) out.push(await wait(item, item)); for (let i = 0; i < 3; i++) { if (i === 1) continue; out.push(await i); } let { a, b = await wait(4) } = await { a: 3 }; ({ a } = await wait({ a: a + 1 })); out.push(a, b, [await 1, await 2], \`\${await wait("m")}\`, (await wait({ x: () => 9 })).x()); },
+  custom: async out => { out.push(await { then(done) { done("proprio"); } }); out.push(await new Promise((done, fail) => { done(1); fail(2); })); await new Promise(() => { throw new Error("no executor"); }).catch(error => out.push(error.message)); const item = { n: 4, async read() { await null; return this.n; } }; out.push(await item.read()); await new Promise(done => queueMicrotask(done)); out.push("fila"); }
 };`;
 const parts = `export function half(value) { return value / 2; }
 export const list = Object.freeze(["l"]);
@@ -65,21 +91,25 @@ test("translated scripts give the same values as Node", async t => {
   writeFileSync(join(root, "parts.mjs"), parts);
   const translator = createTranslator();
   const entry = translator.add(join(root, "values.mjs"), "cases");
-  assert.deepEqual(translator.reach(entry).flatMap(item => item.issues.map(issue => issue.message)), []);
+  const later = translator.add(join(root, "values.mjs"), "later");
+  assert.deepEqual([entry, later].flatMap(item => translator.reach(item)).flatMap(item => item.issues.map(issue => issue.message)), []);
   const app = join(root, "app");
   mkdirSync(app);
   writeFileSync(join(app, "Library.g.cs"), translator.emit("Generated", "Library"));
   writeFileSync(join(app, "Program.cs"), `using Generated; using Transpiler.Runtime;
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 Library library = new();
-foreach (string name in Js.Keys(library.${entry.id})) Console.WriteLine(name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [Js.Invoke(library.${entry.id}, name, [])])));`);
+foreach (string name in Js.Keys(library.${entry.id})) Console.WriteLine(name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [Js.Invoke(library.${entry.id}, name, [])])));
+foreach (string name in Js.Keys(library.${later.id})) { var seen = Js.Arr([]); JsTasks.Run(() => Js.Invoke(library.${later.id}, name, [seen])); Console.WriteLine("later." + name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [seen]))); }`);
   writeFileSync(join(app, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType>
-<ImplicitUsings>enable</ImplicitUsings><NoWarn>CS0162;CS0168;CS0219</NoWarn></PropertyGroup><ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
+<ImplicitUsings>enable</ImplicitUsings><NoWarn>CS0162;CS0168;CS0219;CS1998</NoWarn></PropertyGroup><ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
   const run = spawnSync("dotnet", ["run", "-c", "Release", "--project", app], { encoding: "utf8", windowsHide: true });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const actual = Object.fromEntries(run.stdout.trim().split(/\r?\n/).map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
-  const { cases } = await import(pathToFileURL(join(root, "values.mjs")));
-  assert.deepEqual(actual, Object.fromEntries(Object.entries(cases).map(([name, body]) => [name, JSON.stringify(body())])));
+  const { cases, later: tasks } = await import(pathToFileURL(join(root, "values.mjs")));
+  const expected = Object.fromEntries(Object.entries(cases).map(([name, body]) => [name, JSON.stringify(body())]));
+  for (const [name, body] of Object.entries(tasks)) { const seen = []; await body(seen); expected["later." + name] = JSON.stringify(seen); }
+  assert.deepEqual(actual, expected);
 });
 
 test("constructs without a translation are reported with file and line", t => {
@@ -87,22 +117,23 @@ test("constructs without a translation are reported with file and line", t => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, "index.mjs");
   writeFileSync(file, `import { gone } from "absent";
-export const load = async () => 1;
+export async function* load() { yield 1; }
 export function* steps() { yield 1; }
-export const self = function () { return this; };
+export const self = () => { class Own {} return 1; };
 export const made = () => new Widget();
 export const used = () => gone();
-export const late = () => { const out = []; for (let i = 0; i < 2; i++) out.push(() => i); return out; };
-export const swap = (a, b) => { [a, b] = [b, a]; return a; };
+export const late = () => { const out = []; for (let i = 0; i < 2; i++) { out.push(() => i); i += 0; } return out; };
+export const swap = () => new Date().getDay();
+export const probe = () => typeof ausente !== "undefined" ? ausente : 1;
 export const fine = () => self;
 export const { a: [deep], ...others } = { a: [1], b: 2 };`);
   const translator = createTranslator();
   const issues = name => translator.reach(translator.add(file, name)).flatMap(item => item.issues.map(({ line, message }) => `${line} ${message}`));
-  assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "fine", "deep", "others"].map(issues), [
-    ["2 Asynchronous and generator functions cannot be translated."], ["3 Asynchronous and generator functions cannot be translated."],
-    ["4 ThisKeyword cannot be translated."], ["5 NewExpression cannot be translated."], ["6 Package 'absent' is not available."],
-    ["7 A function inside this loop captures its counter."], ["8 Destructuring assignment cannot be translated."], ["4 ThisKeyword cannot be translated."],
-    ["10 This module-level destructuring cannot be translated."], ["10 This module-level destructuring cannot be translated."]
+  assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "probe", "fine", "deep", "others"].map(issues), [
+    ["2 Generator functions cannot be translated."], ["3 Generator functions cannot be translated."],
+    ["4 ClassDeclaration cannot be translated."], ["5 NewExpression cannot be translated."], ["6 Package 'absent' is not available."],
+    ["7 A function inside this loop captures its counter."], [], [], ["4 ClassDeclaration cannot be translated."],
+    ["11 This module-level destructuring cannot be translated."], ["11 This module-level destructuring cannot be translated."]
   ]);
   assert.equal(translator.add(file, "nothing"), null);
 });
