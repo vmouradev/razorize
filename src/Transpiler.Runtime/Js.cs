@@ -14,6 +14,7 @@ public static partial class Js
     public static JsObject Obj() => new();
     public static object? Arr(object?[] items) => new JsArray([.. items]);
     public static object? Fn(string name, Func<object?[], object?> body) => new JsFunction(name, body);
+    public static object? Fn(string name, bool isPreventing, bool isStopping, Func<object?[], object?> body) => new JsFunction(name, body) { IsPreventing = isPreventing, IsStopping = isStopping };
     public static object? Seq(params object?[] values) => values[^1];
     public static object? Regex(string source, string flags) => new JsRegex(source, flags);
     public static object? Spread(object? value) => new JsSpread(value);
@@ -196,9 +197,10 @@ public static partial class Js
     public static object? NotSame(object? left, object? right) => !IsSame(left, right);
     public static object? Equal(object? left, object? right) => IsEqual(left, right);
     public static object? NotEqual(object? left, object? right) => !IsEqual(left, right);
-    public static object? In(object? key, object? target) => target is JsObject item ? item.Names().Contains(Str(key)) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
+    public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
     public static object? InstanceOf(object? value, object? type) => type is JsFunction && Str(Get(type, "name")) switch
     {
+        string name when value is JsRemote remote => remote.IsKind(name),
         "Array" => value is JsArray,
         "Map" => value is JsMap { IsSet: false },
         "Set" => value is JsMap { IsSet: true },
@@ -244,7 +246,7 @@ public static partial class Js
         return Method(target, Str(key));
     }
 
-    static object? Method(object? target, string name) => IsMethod(target, name) ? Fn(name, args => Builtin(target, name, args)) : Undefined;
+    static object? Method(object? target, string name) => IsMethod(target, name) ? new JsFunction(name, args => Builtin(target, name, args)) { Method = name } : Undefined;
     public static object? Set(object? target, object? key, object? value)
     {
         if (target is not JsObject item)
@@ -260,6 +262,11 @@ public static partial class Js
     public static object? Call(object? function, object?[] args) => function is JsFunction own ? own.Body(args) : throw Error($"{Str(function)} is not a function");
     public static object? Invoke(object? target, object? key, object?[] args)
     {
+        if (target is JsRemote remote)
+        {
+            return remote.Call(Str(key), args);
+        }
+
         if (target is JsObject item && item.Read(Str(key)) is JsFunction own)
         {
             return own.Body(args);

@@ -21,7 +21,7 @@ export interface Context<T> { Provider: any; (props: { value: T }): ReactElement
 type Space = "sm" | "md" | (string & {}) | number;
 export interface ProviderProps { tone?: string; children?: ReactNode }
 export declare function Provider(props: ProviderProps): ReactElement;
-export interface TabsProps extends HTMLAttributes { value?: string; gap?: Space | { base?: Space }; size?: number; loop?: boolean; items?: string[]; legend?: ReactNode; style?: { [name: string]: any };
+export interface TabsProps<Value extends string | number = string> extends HTMLAttributes { value?: Value | null; gap?: Space | { base?: Space }; size?: number; loop?: boolean; items?: string[]; legend?: ReactNode; style?: { [name: string]: any };
   className?: string; __size?: string; tabs?: string; onPick?: (value: string) => void; onOpen?: (value: boolean) => void; onPress?: (event: MouseEvent) => void; component?: any }
 export declare function Tabs(props: TabsProps): ReactElement;
 export interface TabProps { name: string; isActive?: boolean; onPick?: () => void; children?: ReactNode }
@@ -94,9 +94,9 @@ test("a published package becomes a typed library that reads Blazor content", as
   const result = await convertPackage(input, options);
   assert.equal(result.exitCode, 2, JSON.stringify(result.diagnostics));
   assert.equal(result.isPromoted, true, JSON.stringify(result.diagnostics));
-  assert.deepEqual(result.totals, { exports: 5, complete: 2, limited: 1, blocked: 2 });
+  assert.deepEqual(result.totals, { exports: 5, complete: 3, limited: 0, blocked: 2 });
   assert.deepEqual(result.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code, line }) => `${code}:${line}`)]), [
-    ["Loader", "blocked", ["unsupported-script:16"]], ["Portal", "blocked", ["unsupported-react:15"]], ["Provider", "limited", ["unsupported-react:7"]], ["Tab", "complete", []], ["Tabs", "complete", []]]);
+    ["Loader", "blocked", ["unsupported-script:16"]], ["Portal", "blocked", ["unsupported-react:15"]], ["Provider", "complete", []], ["Tab", "complete", []], ["Tabs", "complete", []]]);
   const tabs = readFileSync(join(root, "out/src/Demo.Ui/Components/Tabs.cs"), "utf8");
   assert.deepEqual([...tabs.matchAll(/\[Parameter\] public (\S+) (\w+) /g)].map(match => match.slice(1).join(" ")), ["string? Value", "string? Gap", "object? GapObject", "double? Size", "bool? Loop", "object? Items",
     "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component"]);

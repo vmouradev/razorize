@@ -11,7 +11,7 @@ public static partial class Js
     static readonly HashSet<string> texts = ["split", "replace", "replaceAll", "includes", "startsWith", "endsWith", "indexOf", "lastIndexOf", "slice", "substring", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "codePointAt", "match", "padStart", "padEnd", "repeat", "normalize", "concat", "localeCompare", "at", "search"];
     static readonly HashSet<string> maps = ["get", "set", "has", "delete", "add", "clear", "forEach", "keys", "values", "entries"];
 
-    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || target switch
+    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (target is JsObject && name is "hasOwnProperty" or "propertyIsEnumerable") || target switch
     {
         JsArray => arrays.Contains(name),
         string => texts.Contains(name),
@@ -19,7 +19,6 @@ public static partial class Js
         JsRegex => name is "test" or "exec",
         double => name is "toFixed" or "toLocaleString",
         JsFunction => name is "call" or "apply" or "bind",
-        JsObject => name is "hasOwnProperty",
         _ => false
     };
 
@@ -47,6 +46,11 @@ public static partial class Js
             return target is double number && args.Length > 0 && ToNumber(args[0]) != 10 ? Radix(number, (int)ToNumber(args[0])) : Str(target);
         }
 
+        if (name is "hasOwnProperty" or "propertyIsEnumerable" && target is JsObject owner)
+        {
+            return owner.Names().Contains(Str(args[0])) || (name == "hasOwnProperty" && owner is JsArray && args[0] is "length");
+        }
+
         return target switch
         {
             JsArray list => ArrayMethod(list, name, args),
@@ -54,13 +58,13 @@ public static partial class Js
             JsMap map => MapMethod(map, name, args),
             JsRegex regex => name == "test" ? regex.Value.IsMatch(Str(args[0])) : MatchResult(regex.Value.Match(Str(args[0]))),
             double value => name == "toFixed" ? Fixed(value, (int)ToNumber(args.Length > 0 ? args[0] : 0d)) : Str(value),
+            JsFunction { Method: string method } when name is "call" or "apply" => Invoke(args[0], method, name == "call" ? args.Skip(1).ToArray() : args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
             JsFunction function => name switch
             {
                 "call" => function.Body(args.Skip(1).ToArray()),
                 "apply" => function.Body(args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
                 _ => Fn("bound", rest => function.Body([.. args.Skip(1), .. rest]))
             },
-            JsObject item => item.Fields.ContainsKey(Str(args[0])),
             _ => Fail(name)
         };
     }
@@ -242,9 +246,11 @@ public static partial class Js
     {
         switch (type)
         {
+            case "Array": return Call(Global(type), args);
             case "Map": case "WeakMap": { JsMap map = new(false); if (args.Length > 0 && !Nullish(args[0])) { foreach (object? item in Each(args[0])) { MapMethod(map, "set", [Get(item, "0"), Get(item, "1")]); } } return map; }
             case "Set": { JsMap set = new(true); if (args.Length > 0 && !Nullish(args[0])) { foreach (object? item in Each(args[0])) { MapMethod(set, "add", [item]); } } return set; }
             case "RegExp": return Regex(args[0] is JsRegex own ? own.Source : Str(args[0]), args.Length > 1 ? Str(args[1]) : "");
+            case "ResizeObserver" or "MutationObserver" or "IntersectionObserver": return JsHost.Current is { } host ? host.New(type, args) : throw Error($"{type} is not defined");
             default: return Obj().P("name", type).P("message", args.Length > 0 ? Str(args[0]) : "");
         }
     }
@@ -259,6 +265,21 @@ public static partial class Js
 
         return table;
     }
+    static string Tag(object? value) => value switch
+    {
+        null => "Null",
+        JsUndefined => "Undefined",
+        string => "String",
+        double => "Number",
+        bool => "Boolean",
+        JsSymbol => "Symbol",
+        JsArray => "Array",
+        JsFunction => "Function",
+        JsRegex => "RegExp",
+        JsMap map => map.IsSet ? "Set" : "Map",
+        _ => "Object"
+    };
+
     static JsObject Typed(string name, Func<object?[], object?> body, object? members)
     {
         JsObject function = (JsObject)Fn(name, body)!;
@@ -267,7 +288,13 @@ public static partial class Js
             function.S(members);
         }
 
-        return function.P("prototype", new JsObject().P("constructor", function));
+        JsObject prototype = name == "Array" ? new JsArray([]) : new JsObject();
+        if (name == "Object")
+        {
+            _ = prototype.P("toString", ((JsObject)Fn("toString", _ => "[object Object]")!).P("call", Fn("call", args => $"[object {Tag(Arg(args, 0))}]")));
+        }
+
+        return function.P("prototype", prototype.P("constructor", function));
     }
     static object? Whole(object?[] args)
     {
@@ -328,7 +355,8 @@ public static partial class Js
         ["RegExp"] = Typed("RegExp", args => New("RegExp", args), null),
         ["Error"] = Typed("Error", args => New("Error", args), null)
     };
-    public static object? Global(string name) => globals.TryGetValue(name, out object? value) ? value : Undefined;
+    public static object? Global(string name) => globals.TryGetValue(name, out object? value) ? value : JsHost.Current is { } host ? host.Global(name)
+        : name is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? Fn(name, _ => 0d) : Undefined;
 
     static readonly JsonSerializerOptions relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     static string? Write(object? value) => value switch

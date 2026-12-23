@@ -184,7 +184,8 @@ export async function convertPackage(folder, { packageName, provider = null, out
   const library = `src/${name}/`;
   for (const { model, id } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, id));
   write(`${library}Scripts/Library.cs`, translator.emit(name + ".Scripts", "Library", [...kept]).replace("using Transpiler.Runtime;", `using ${name}.Runtime;`).replace("public static class Library", "internal static class Library"));
-  for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("Transpiler.Runtime", name + ".Runtime"));
+  for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("_content/Transpiler.Runtime/", `_content/${scope}/`).replaceAll("Transpiler.Runtime", name + ".Runtime"));
+  write(`${library}wwwroot/script-bridge.js`, readFileSync(join(runtime, "wwwroot/script-bridge.js"), "utf8"));
   if (css) write(`${library}wwwroot/${scope}.css`, css);
   write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;BL0006</NoWarn>\n  </PropertyGroup>"));
   const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };

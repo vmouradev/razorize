@@ -4,14 +4,15 @@ import ts from "typescript";
 
 const boundNames = element => ts.isOmittedExpression(element) ? [] : ts.isIdentifier(element.name) ? [element.name.text] : element.name.elements.flatMap(boundNames);
 
-const ignored = /"(useEffect|useLayoutEffect|useInsertionEffect|useImperativeHandle|useSyncExternalStore|createPortal)"/g;
+const ignored = /"(createPortal)"/g;
 
 export function createTranslator() {
   const K = ts.SyntaxKind;
   const provided = new Set(["react", "react/jsx-runtime", "react-dom"]);
   const globals = new Set(["Object", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "console",
-    "window", "document", "navigator", "globalThis", "NaN", "Infinity", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "process", "localStorage", "Date", "Intl", "HTMLElement", "Element", "Node"]);
-  const constructible = new Set(["Error", "TypeError", "Map", "Set", "WeakMap", "RegExp"]);
+    "window", "document", "navigator", "globalThis", "NaN", "Infinity", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "process", "localStorage", "Date", "Intl", "HTMLElement", "Element", "Node",
+    "HTMLInputElement", "HTMLAnchorElement", "ShadowRoot", "MouseEvent", "TouchEvent", "KeyboardEvent", "PointerEvent", "CSS", "performance", "getComputedStyle"]);
+  const constructible = new Set(["Array", "Error", "TypeError", "Map", "Set", "WeakMap", "RegExp", "ResizeObserver", "MutationObserver", "IntersectionObserver"]);
   const modules = new Map();
   const entries = new Map();
   const isFile = path => existsSync(path) && statSync(path).isFile();
@@ -339,7 +340,23 @@ export function createTranslator() {
       } else lines.push(`return ${expression(node.body, inner)};`);
       const own = temps.length ? [`object? ${temps.map(item => `${item} = null`).join(", ")};`] : [];
       temps = outer;
-      return `Js.Fn(${text(name)}, a => { ${[...own, ...lines].join("\n")} })`;
+      const isPreventing = always(node, "preventDefault"), isStopping = always(node, "stopPropagation");
+      return `Js.Fn(${text(name)}, ${isPreventing || isStopping ? `${isPreventing}, ${isStopping}, ` : ""}a => { ${[...own, ...lines].join("\n")} })`;
+    }
+
+    function always(node, method) {
+      const event = node.parameters[0]?.name;
+      if (!event || !ts.isIdentifier(event)) return false;
+      const isOwn = (item, field) => ts.isPropertyAccessExpression(item) && ts.isIdentifier(item.expression) && item.expression.text === event.text && item.name.text === field;
+      const calls = item => ts.isCallExpression(item) && isOwn(item.expression, method);
+      const leaves = item => ts.isReturnStatement(item) || ts.isThrowStatement(item) || !ts.isFunctionLike(item) && ts.forEachChild(item, leaves) === true;
+      if (!ts.isBlock(node.body)) return calls(node.body);
+      for (const item of node.body.statements) {
+        const [only] = ts.isIfStatement(item) && isOwn(item.expression, "cancelable") ? ts.isBlock(item.thenStatement) ? item.thenStatement.statements : [item.thenStatement] : [item];
+        if (only && ts.isExpressionStatement(only) && calls(only.expression)) return true;
+        if (leaves(item)) return false;
+      }
+      return false;
     }
 
     function hoisted(body) {

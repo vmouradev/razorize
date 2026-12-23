@@ -11,12 +11,48 @@ public sealed class JsElement : JsObject
 }
 
 public sealed class JsContext(object? initial) : JsObject { public object? Initial { get; } = initial; }
-public sealed record JsScope(JsContext Context, object? Value, JsScope? Parent);
+public sealed record JsScope(JsContext Context, object? Value, JsScope? Parent)
+{
+    public static bool IsHidden(JsScope? scope) => scope is not null && ((ReferenceEquals(scope.Context, JsReact.Visibility) && scope.Value is not "visible") || IsHidden(scope.Parent));
+    public static bool IsConcealing(JsScope? scope) => scope is not null && (ReferenceEquals(scope.Context, JsReact.Visibility) ? scope.Value is "hidden" : IsConcealing(scope.Parent));
+}
+
+public sealed class JsEffect(int phase) : JsObject
+{
+    JsFunction? cleanup;
+    public object? Body { get; set; }
+    public object? Deps { get; set; }
+    public bool IsPending { get; set; }
+    public bool IsInsertion => phase == 1;
+
+    public Task Start(JsHost host, string path)
+    {
+        IsPending = false;
+        Task cleaning = Stop(host, path);
+        Task running = host.Schedule(phase, path, () => cleanup = Js.Call(Body, Js.None) as JsFunction);
+        return cleaning.IsCompleted ? running : cleaning;
+    }
+
+    public Task Pause(JsHost host, string path)
+    {
+        IsPending = true;
+        return Stop(host, path);
+    }
+
+    public Task Stop(JsHost host, string path) => cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, () =>
+    {
+        JsFunction? own = cleanup;
+        cleanup = null;
+        _ = own?.Body(Js.None);
+    });
+}
 
 public static class JsReact
 {
     [ThreadStatic] static JsNode? current;
     public static readonly object Fragment = new JsSymbol("react.fragment");
+    public static readonly object Activity = new JsSymbol("react.activity");
+    public static readonly JsContext Visibility = new(null);
     static int serial;
 
     public static object? Run(JsNode node, Func<object?> body)
@@ -88,14 +124,64 @@ public static class JsReact
     }
     static object? Context(object?[] args) => Node.Find((JsContext)args[0]!);
     static IEnumerable<object?> Children(object? value) => value is JsArray list ? list.Items.SelectMany(Children) : [Js.Nullish(value) || value is bool ? null : value];
-    static object? Skip(object?[] args) { Node.Slot(() => new JsObject()); return Js.Undefined; }
+    static object? Effect(int phase, object? body, object? deps)
+    {
+        JsEffect slot = (JsEffect)Node.Slot(() => new JsEffect(phase));
+        if (slot.Body is null || !IsStable(slot.Deps, deps))
+        {
+            (slot.Body, slot.Deps, slot.IsPending) = (body, deps, true);
+        }
+
+        return Js.Undefined;
+    }
+
+    static object? Store(object?[] args)
+    {
+        JsNode node = Node;
+        JsObject slot = node.Slot(() => new JsObject());
+        object? value = Js.Call(node.IsInteractive || args.Length < 3 ? args[1] : args[2], Js.None);
+        _ = slot.P("value", value).P("read", args[1]);
+        void Check()
+        {
+            if (!Js.IsSame(Js.Call(slot.Read("read"), Js.None), slot.Read("value")))
+            {
+                node.Refresh();
+            }
+        }
+
+        _ = Effect(6, Js.Fn("subscribe", _ => { Check(); return Js.Call(args[0], [Js.Fn("change", _ => { Check(); return Js.Undefined; })]); }), Js.Arr([args[0]]));
+        return value;
+    }
+
+    static object? Handle(object?[] args) => Effect(4, Js.Fn("handle", none =>
+    {
+        object? value = Js.Call(args[1], Js.None);
+        if (args[0] is JsFunction function)
+        {
+            _ = function.Body([value]);
+            return Js.Fn("clear", rest => function.Body([null]));
+        }
+
+        if (args[0] is JsObject target)
+        {
+            _ = target.P("current", value);
+        }
+
+        return Js.Undefined;
+    }), args.Length > 2 && args[2] is JsArray deps ? Js.Arr([.. deps.Items, args[0]]) : Js.Undefined);
+
+    static object? Latest(object?[] args)
+    {
+        JsObject slot = Node.Slot(() => { JsObject created = new(); return created.P("call", Js.Fn("event", input => Js.Call(created.Read("body"), input))); });
+        return slot.P("body", args[0]).Read("call");
+    }
 
     public static readonly JsObject Module = Build();
     static JsObject Build()
     {
         JsObject module = new();
         void Add(string name, Func<object?[], object?> body) => module.P(name, Js.Fn(name, body));
-        module.P("Fragment", Fragment).P("Activity", Fragment).P("StrictMode", Fragment).P("Suspense", Fragment).P("version", "19.0.0");
+        module.P("Fragment", Fragment).P("Activity", Activity).P("StrictMode", Fragment).P("Suspense", Fragment).P("version", "19.0.0");
         Add("jsx", Element); Add("jsxs", Element); Add("createElement", Create);
         Add("createContext", args => { JsContext context = new(Js.Arg(args, 0)); context.P("Provider", context); return context; });
         Add("use", Context); Add("useContext", Context); Add("useState", State); Add("useReducer", Reduce);
@@ -103,9 +189,10 @@ public static class JsReact
         Add("createRef", _ => new JsObject().P("current", null));
         Add("useMemo", args => Memo(args, () => Js.Call(args[0], Js.None))); Add("useCallback", args => Memo(args, () => args[0]));
         Add("useId", _ => Node.Slot(() => new JsObject().P("value", "_r_" + Interlocked.Increment(ref serial).ToString(CultureInfo.InvariantCulture) + "_")).Read("value"));
-        Add("useEffect", Skip); Add("useLayoutEffect", Skip); Add("useInsertionEffect", Skip); Add("useImperativeHandle", Skip); Add("useDebugValue", Skip);
-        Add("useEffectEvent", args => { Node.Slot(() => new JsObject()); return args[0]; });
-        Add("useSyncExternalStore", args => Js.Call(args.Length > 2 ? args[2] : args[1], Js.None));
+        Add("useEffect", args => Effect(6, args[0], Js.Arg(args, 1))); Add("useLayoutEffect", args => Effect(4, args[0], Js.Arg(args, 1))); Add("useInsertionEffect", args => Effect(1, args[0], Js.Arg(args, 1)));
+        Add("useImperativeHandle", Handle); Add("useDebugValue", _ => Js.Undefined);
+        Add("useEffectEvent", Latest);
+        Add("useSyncExternalStore", Store);
         Add("forwardRef", args => Js.Fn("forwardRef", input => Js.Call(args[0], [input[0], Js.Get(input[0], "ref") is JsUndefined ? null : Js.Get(input[0], "ref")])));
         Add("memo", args => args[0]);
         Add("isValidElement", args => args[0] is JsElement);

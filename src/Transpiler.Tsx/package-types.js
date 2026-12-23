@@ -16,8 +16,9 @@ export function readPackageTypes(file) {
   const exports = new Map(checker.getExportsOfModule(module).map(item => [item.name, item]));
   const target = symbol => symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
   const has = (type, flags) => (type.flags & flags) !== 0;
-  const constraint = type => has(type, ts.TypeFlags.TypeParameter) ? checker.getBaseConstraintOfType(type) ?? type : type;
-  const parts = type => (constraint(type).isUnion() ? constraint(type).types : [constraint(type)]).filter(item => !has(item, ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void));
+  const concrete = type => has(type, ts.TypeFlags.TypeParameter) ? checker.getDefaultFromTypeParameter(type) ?? checker.getBaseConstraintOfType(type) ?? type : type;
+  const members = type => { const own = concrete(type); return own.isUnion() ? own.types.flatMap(members) : [own]; };
+  const parts = type => members(type).filter(item => !has(item, ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void));
   const isText = type => has(type, ts.TypeFlags.StringLike) || type.isIntersection() && type.types.some(isText);
   const isReact = (type, name) => [type.aliasSymbol, type.symbol].some(item => name.test(item?.name ?? "") && item.declarations?.some(isForeign));
 
