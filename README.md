@@ -485,15 +485,26 @@ const code = translator.emit("MinhaUi", "Library");
 
 O componente fica em `Library.<entry.id>` e é usado com `<JsNode Type="..." Props="..." />`. `issues` traz arquivo, linha e motivo de cada construção sem tradução. O trecho correspondente lança uma exceção quando é executado.
 
-Ainda não há tradução para funções assíncronas, geradores, `this`, classes e APIs do navegador. Efeitos são ignorados, `createPortal` não renderiza, `preventDefault` e `stopPropagation` não têm ação no navegador e `ref` não recebe o elemento.
+Ainda não há tradução para funções assíncronas, geradores, `this` e classes. `createPortal` não renderiza e aparece em `limits`.
+
+#### Efeitos e navegador
+
+Depois da renderização, `JsHost` executa em C# os efeitos, os `ref` e os handlers. O acesso a `document`, `window` e aos elementos passa pelo módulo `script-bridge.js`: cada leitura espera a resposta do navegador, e as escritas seguidas são enviadas juntas. A execução só começa com a página interativa. Na pré-renderização, nenhum efeito é executado.
+
+- Efeitos, limpezas e `ref` seguem a ordem do React. A limpeza de um componente removido pode ocorrer antes das limpezas dos componentes que continuam na página.
+- `addEventListener`, temporizadores, observadores, `useSyncExternalStore`, `useImperativeHandle`, `Activity` e handlers de captura funcionam. Campos com `value` ou `checked` mantêm o que foi digitado enquanto o evento é processado.
+- `preventDefault` e `stopPropagation` só têm ação no navegador quando o próprio handler os chama sempre, sem condição. Chamadas condicionais, como as que tratam uma tecla específica, chegam depois que o navegador já executou a ação padrão. Por isso, uma seta usada em um controle também pode rolar a página.
+- Movimentos do ponteiro e medidas dependem da latência da conexão com o servidor.
+- Variáveis de módulo do pacote original são estáticas em C#. No Blazor Server, o valor delas é compartilhado entre os usuários da aplicação. Não use a tradução em componentes que guardam dados de usuário nessas variáveis.
 
 ```powershell
 node --test src/Transpiler.Tsx/script-translator.test.js
 npm.cmd --prefix tests/catalogs ci --ignore-scripts
 node --test tests/catalogs/script.test.js
+node --test tests/catalogs/effects.test.js
 ```
 
-O primeiro teste compara os valores calculados pelo Node e pelo C#. O segundo compara o HTML do React e do Blazor, incluindo a atualização de estado após cliques.
+O primeiro teste compara os valores calculados pelo Node e pelo C#. O segundo compara o HTML do React e do Blazor, incluindo a atualização de estado após cliques. O terceiro abre os dois no Chromium e compara efeitos, `ref`, foco, digitação e eventos.
 
 ### Converter um pacote npm
 
@@ -515,7 +526,9 @@ node src/Transpiler.Tsx/cli.js convert ./meu-projeto --package @mantine/core --p
 - Atributos HTML e eventos como `@onclick` são repassados ao componente.
 - O conteúdo Blazor é convertido em elementos. Assim, componentes que contam ou alteram os filhos continuam funcionando.
 
-Um componente só é convertido quando nada do que ele alcança depende de efeitos, `createPortal` ou construções sem tradução. Os demais ficam bloqueados em `reports/conversion.json`. A exceção é o componente informado em `--provider`, que é incluído com o estado `limited` quando só os seus efeitos são ignorados. O `MantineProvider`, por exemplo, não marca o tema na página. Declare `<html data-mantine-color-scheme="light">`.
+Um componente só é convertido quando nada do que ele alcança depende de `createPortal` ou construções sem tradução. Os demais ficam bloqueados em `reports/conversion.json`. A exceção é o componente informado em `--provider`, que é incluído com o estado `limited` quando só `createPortal` falta. O estado `complete` indica que tudo foi traduzido. Ele não comprova que o comportamento foi comparado com o original.
+
+O `MantineProvider` marca o tema quando a página fica interativa. Para evitar uma troca visível na pré-renderização, declare `<html data-mantine-color-scheme="light">`.
 
 O pacote precisa publicar módulos ESM, declarações de tipos e, se tiver estilos, `./styles.css` em `exports`. A opção não aceita `--no-js`.
 
