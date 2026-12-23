@@ -318,6 +318,9 @@ export async function convertResources(folder, { scope, isLinked = false }) {
       for (const name of result.inventory.ids.filter(item => identifiers.has(item))) {
         warn("svg-id-selector", sheets[0].source, `Selector '#${name}' depends on a renamed SVG identifier.`);
       }
+      for (const component of components.flatMap(item => item.document.components)) visitElements(component.content, node => {
+        for (const attribute of node.attributes) if (attribute.name === "style") attribute.value = mapText(attribute.value, result.scopeInline);
+      });
       style = { sources: report.styles, css: result.css, inventory: result.inventory };
     } catch (error) {
       warn(error.code ?? "invalid-input", error.source ?? sheets[0].source, error.message, error.line, error.column);

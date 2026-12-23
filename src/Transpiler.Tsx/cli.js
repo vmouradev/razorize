@@ -52,12 +52,14 @@ async function run([mode, folder, ...args]) {
     }
   }
   if (mode === "convert") {
-    const options = Object.fromEntries([args.slice(0, 2), args.slice(2, 4)]);
-    if (!folder || args.length !== 4 || !options["--out"] || !options["--name"]) {
-      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name>"), { code: "option", line: 1, column: 1 });
+    const isScriptAllowed = !args.includes("--no-js");
+    const rest = args.filter(arg => arg !== "--no-js");
+    const options = Object.fromEntries([rest.slice(0, 2), rest.slice(2, 4)]);
+    if (!folder || rest.length !== 4 || !options["--out"] || !options["--name"]) {
+      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--no-js]"), { code: "option", line: 1, column: 1 });
     }
     try {
-      const { exitCode, ...result } = await convertLibrary(folder, { output: options["--out"], name: options["--name"] });
+      const { exitCode, ...result } = await convertLibrary(folder, { output: options["--out"], name: options["--name"], isScriptAllowed });
       process.exitCode = exitCode;
       return result;
     } catch (error) {
