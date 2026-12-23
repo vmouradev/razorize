@@ -4,10 +4,12 @@ import ts from "typescript";
 
 const boundNames = element => ts.isOmittedExpression(element) ? [] : ts.isIdentifier(element.name) ? [element.name.text] : element.name.elements.flatMap(boundNames);
 
+const ignored = /"(useEffect|useLayoutEffect|useInsertionEffect|useImperativeHandle|useSyncExternalStore|createPortal)"/g;
+
 export function createTranslator() {
   const K = ts.SyntaxKind;
   const provided = new Set(["react", "react/jsx-runtime", "react-dom"]);
-  const globals = new Set(["Object", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "parseInt", "parseFloat", "isNaN", "isFinite", "console",
+  const globals = new Set(["Object", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "console",
     "window", "document", "navigator", "globalThis", "NaN", "Infinity", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "process", "localStorage", "Date", "Intl", "HTMLElement", "Element", "Node"]);
   const constructible = new Set(["Error", "TypeError", "Map", "Set", "WeakMap", "RegExp"]);
   const modules = new Map();
@@ -129,11 +131,18 @@ export function createTranslator() {
   function request(module, name) {
     const key = module.file + "#" + name;
     if (!entries.has(key)) {
-      const entry = { key, name, module, id: `V${entries.size}_${name.replace(/\W/g, "_")}`, uses: new Set(), issues: [] };
+      const entry = { key, name, module, id: `V${entries.size}_${name.replace(/\W/g, "_")}`, uses: new Set(), issues: [], limits: [] };
       entries.set(key, entry);
       entry.code = compile(entry);
+      const line = declarationLine(module, name);
+      entry.limits = [...new Set([...entry.code.matchAll(ignored)].map(match => match[1]))].map(feature => ({ file: module.file, line, feature }));
     }
     return entries.get(key);
+  }
+
+  function declarationLine(module, name) {
+    const { node } = module.declarations.get(name);
+    return node ? module.source.getLineAndCharacterOfPosition(node.getStart(module.source)).line + 1 : 1;
   }
 
   function compile(entry) {
@@ -489,7 +498,8 @@ export function createTranslator() {
       for (const item of byKey) entries.get(item).uses.forEach(use => byKey.add(use));
       return [...byKey].map(item => entries.get(item));
     },
-    emit: (namespace, name) => `#nullable enable\nusing Transpiler.Runtime;\nnamespace ${namespace};\npublic static class ${name}\n{\n${[...entries.values()].map(item => item.code).join("\n")}\n}\n`,
+    resolve: (from, spec) => resolve(from, spec).file,
+    emit: (namespace, name, kept = entries.values()) => `#nullable enable\nusing Transpiler.Runtime;\nnamespace ${namespace};\npublic static class ${name}\n{\n${[...kept].map(item => item.code).join("\n")}\n}\n`,
     entries
   };
 }

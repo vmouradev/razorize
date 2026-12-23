@@ -21,7 +21,12 @@ public static class JsRender
             case null or JsUndefined or bool: return;
             case string text: builder.AddContent(0, text); return;
             case double number: builder.AddContent(0, Js.Str(number)); return;
-            case RenderFragment fragment: builder.AddContent(1, fragment); return;
+            case RenderFragment fragment:
+                builder.OpenComponent<CascadingValue<JsScope?>>(1);
+                builder.AddComponentParameter(2, "Value", scope);
+                builder.AddComponentParameter(3, "ChildContent", fragment);
+                builder.CloseComponent();
+                return;
             case JsArray or JsMap: foreach (object? item in Js.Each(value)) { builder.OpenRegion(2); Value(builder, item, scope); builder.CloseRegion(); } return;
             case JsElement element: Element(builder, element, scope); return;
             default: throw Js.Error("Objects are not valid as a React child");
@@ -67,6 +72,17 @@ public static class JsRender
         foreach (string name in element.Props.Names())
         {
             object? value = element.Props.Read(name);
+            if (value is JsNative native && name != "ref")
+            {
+                builder.AddAttribute(12, name, native.Value);
+                if (native.Updates is not null)
+                {
+                    builder.SetUpdatesAttributeName(native.Updates);
+                }
+
+                continue;
+            }
+
             if (name is "children" or "ref" or "key" or "suppressHydrationWarning" or "suppressContentEditableWarning")
             {
                 continue;
@@ -74,7 +90,7 @@ public static class JsRender
 
             if (name == "dangerouslySetInnerHTML") { if (!Js.Nullish(value)) { markup = Js.Get(value, "__html"); } continue; }
             if (tag == "textarea" && name is "value" or "defaultValue" && tag == "textarea") { children = value; continue; }
-            if (name.Length > 2 && name.StartsWith("on", StringComparison.Ordinal) && char.IsUpper(name[2])) { Event(builder, element, name, value); continue; }
+            if (name.Length > 2 && name.StartsWith("on", StringComparison.Ordinal) && char.IsUpper(name[2])) { JsEvents.Add(builder, tag, element, name, value); continue; }
             if (name == "style") { string css = Style(value); if (css.Length > 0) { builder.AddAttribute(10, "style", css); } continue; }
             if ((name is "checked" or "defaultChecked") && tag != "input")
             {
@@ -83,6 +99,11 @@ public static class JsRender
 
             Attribute(builder, name, value);
         }
+        if (element.Props.Read("ref") is JsNative { Value: Action<ElementReference> capture })
+        {
+            builder.AddElementReferenceCapture(14, capture);
+        }
+
         if (!Js.Nullish(markup))
         {
             builder.AddMarkupContent(11, Js.Str(markup));
@@ -163,11 +184,34 @@ public static class JsRender
         return css.ToString();
     }
 
-    static void Event(RenderTreeBuilder builder, object receiver, string name, object? handler)
+    public static JsObject ParseStyle(string css)
     {
-        if (handler is JsFunction function)
+        JsObject style = new();
+        foreach (Match item in Regex.Matches(css, """([\w-]+)\s*:\s*((?:"[^"]*"|'[^']*'|\([^)]*\)|[^;"'(])+)"""))
         {
-            builder.AddAttribute(13, name.ToLowerInvariant(), EventCallback.Factory.Create<EventArgs>(receiver, _ => { function.Body([new JsObject().P("preventDefault", Js.Fn("", _ => Js.Undefined)).P("stopPropagation", Js.Fn("", _ => Js.Undefined))]); }));
+            string name = item.Groups[1].Value;
+            _ = style.P(name.StartsWith("--", StringComparison.Ordinal) ? name : Regex.Replace(name.StartsWith("-ms-", StringComparison.Ordinal) ? name[1..] : name, "-([a-z])", match => match.Groups[1].Value.ToUpperInvariant()), item.Groups[2].Value.Trim());
         }
+
+        return style;
+    }
+
+    public static string PropertyName(string attribute) => properties.GetValueOrDefault(attribute, attribute);
+    static readonly Dictionary<string, string> properties = CreateProperties();
+    static Dictionary<string, string> CreateProperties()
+    {
+        Dictionary<string, string> found = new(StringComparer.OrdinalIgnoreCase) { ["tabindex"] = "tabIndex", ["maxlength"] = "maxLength", ["minlength"] = "minLength", ["autocomplete"] = "autoComplete", ["inputmode"] = "inputMode" };
+        foreach (string name in flags.Concat(camel).Concat(JsEvents.Names))
+        {
+            found[name] = name;
+        }
+
+        foreach ((string name, string attribute) in names.Where(item => !item.Key.StartsWith("default", StringComparison.Ordinal)))
+        {
+            found[attribute] = name;
+        }
+
+        found["ondblclick"] = "onDoubleClick";
+        return found;
     }
 }
