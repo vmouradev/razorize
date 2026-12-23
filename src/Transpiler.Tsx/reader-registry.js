@@ -1,4 +1,4 @@
-import { extname } from "node:path";
+import { basename } from "node:path";
 
 export function createRegistry(readers) {
   const extensions = new Map();
@@ -19,7 +19,7 @@ export function createRegistry(readers) {
     });
     names.set(name, descriptor);
     for (const suffix of evidence) {
-      if (typeof suffix !== "string" || !/^\.[a-z0-9]+$/.test(suffix)) throw new Error("invalid-reader-evidence");
+      if (typeof suffix !== "string" || !/^(?:\.[a-z0-9]+)+$/.test(suffix)) throw new Error("invalid-reader-evidence");
       const candidates = extensions.get(suffix) ?? [];
       if (candidates.some(other => other.priority === priority)) throw new Error("ambiguous-reader");
       candidates.push(descriptor);
@@ -27,7 +27,11 @@ export function createRegistry(readers) {
     }
   }
   return Object.freeze({
-    select: file => extensions.get(extname(file).toLowerCase())?.[0],
+    select(file) {
+      const [, ...parts] = basename(file).toLowerCase().split(".");
+      const suffix = parts.map((_, index) => "." + parts.slice(index).join(".")).find(item => extensions.has(item));
+      return extensions.get(suffix)?.[0];
+    },
     has: name => names.has(name),
     supports: (name, capability) => names.get(name)?.capabilities.includes(capability) ?? false,
     manifest(modules) {
@@ -38,7 +42,7 @@ export function createRegistry(readers) {
 }
 
 function define(name, dependencies, ...capabilities) {
-  return { name, version: "1.0.0", schema: 1, evidence: ["." + name], capabilities, dependencies };
+  return { name, version: "1.0.0", schema: 1, evidence: [name === "angular" ? ".component.ts" : "." + name], capabilities, dependencies };
 }
 
 export const readers = createRegistry([
@@ -46,7 +50,8 @@ export const readers = createRegistry([
   define("jsx", ["typescript"], "components", "slots", "events", "motion"),
   define("vue", ["@vue/compiler-sfc", "typescript"], "components", "slots", "events", "styles"),
   define("html", ["parse5"], "markup", "events"),
-  define("svelte", ["svelte", "typescript"], "components", "events")
+  define("svelte", ["svelte", "typescript"], "components", "events"),
+  define("angular", ["@angular/compiler", "typescript"], "components", "slots", "events")
 ]);
 
 export const isComponentReader = name => readers.supports(name, "components");

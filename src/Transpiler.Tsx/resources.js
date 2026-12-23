@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, relative } from "node:path";
 import ts from "typescript";
+import { readAngularComponent } from "./angular-reader.js";
 import { readHtmlComponents } from "./html-reader.js";
 import { inventory } from "./inventory.js";
 import { localFiles } from "./local-files.js";
@@ -13,7 +14,7 @@ import { readVueComponent, readVueStyles } from "./vue-reader.js";
 
 const componentReaders = new Map([
   ["tsx", readLinkedComponents], ["jsx", readLinkedComponents],
-  ["vue", readVueComponent], ["svelte", readSvelteComponent]
+  ["vue", readVueComponent], ["svelte", readSvelteComponent], ["angular", readAngularComponent]
 ]);
 
 const media = new Set([".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".cur",

@@ -63,6 +63,8 @@ Abra `artifacts/<execução>/report.json` para ver ambiente, hashes, limites, ca
 
 `node proofs/run.js --svelte-only` testa os cinco controles Svelte em `artifacts/svelte-proof`. A referência usa a versão do compilador instalada na ferramenta. O teste cobre composição, estado, teclado, eventos, foco, estilos e variantes. Os controles de mola, ponteiro e arraste das outras tecnologias ficam fora dessa prova.
 
+`npm run test:angular` converte seis componentes Angular e compara as duas páginas no Chromium. O teste cobre conteúdo projetado, estado, eventos, foco, teclado, árvore de acessibilidade e estilos em duas larguras e dois temas. Antes da primeira execução, instale as dependências da referência com `npm ci --prefix angular --ignore-scripts`.
+
 ## Custos da galeria
 
 Depois de instalar as dependências e compilar o emissor, execute na pasta `tests/catalogs`

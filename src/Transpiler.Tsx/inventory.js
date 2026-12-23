@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { extname } from "node:path";
 import ts from "typescript";
+import { isAngularSource, scanAngularComponent } from "./angular-reader.js";
 import { localFiles } from "./local-files.js";
 
 import { readers, isComponentReader } from "./reader-registry.js";
@@ -86,8 +87,10 @@ function scriptEdges(path, text, edges, names, warn, isEmbedded = false) {
 
 function scan(id, bytes, warn) {
   const ext = extname(id).toLowerCase();
-  const selected = readers.select(id);
+  const found = readers.select(id);
+  const selected = found?.name === "angular" && !isAngularSource(bytes.toString(), id) ? undefined : found;
   if (selected?.name === "svelte") return scanSvelteComponent(bytes.toString(), id, warn);
+  if (selected?.name === "angular") return scanAngularComponent(bytes.toString(), id, warn);
   const edges = [];
   const names = new Set();
   let reader = "asset";
