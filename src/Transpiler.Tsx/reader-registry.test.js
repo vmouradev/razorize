@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRegistry, readers } from "./reader-registry.js";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { inventory } from "./inventory.js";
+
+test("the inspected package cannot install or override readers", t => {
+  const root = mkdtempSync(join(tmpdir(), "reader-source-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({
+    main: "Badge.svelte", readers: [{ name: "svelte", module: "./override.js" }]
+  }));
+  writeFileSync(join(root, "override.js"), "throw new Error('unexpected execution')");
+  writeFileSync(join(root, "Badge.svelte"), "<b>Badge</b>");
+  const report = inventory(root);
+  assert.deepEqual(report.modules.map(m => m.reader), ["svelte"]);
+  assert.deepEqual(report.exports, ["default"]);
+});
 
 test("reader selection rejects ambiguous evidence regardless of declaration order", () => {
   const base = { name: "example", version: "1.0.0", priority: 1, schema: 1, capabilities: ["components"],

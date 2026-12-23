@@ -3,7 +3,8 @@ import { extname } from "node:path";
 import ts from "typescript";
 import { localFiles } from "./local-files.js";
 
-const shareable = new Set(["tsx", "jsx", "vue", "css"]);
+import { readers, isComponentReader } from "./reader-registry.js";
+import { scanSvelteComponent } from "./svelte-reader.js";
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const sorted = values => [...new Set(values)].sort();
@@ -85,6 +86,8 @@ function scriptEdges(path, text, edges, names, warn, isEmbedded = false) {
 
 function scan(id, bytes, warn) {
   const ext = extname(id).toLowerCase();
+  const selected = readers.select(id);
+  if (selected?.name === "svelte") return scanSvelteComponent(bytes.toString(), id, warn);
   const edges = [];
   const names = new Set();
   let reader = "asset";
@@ -103,13 +106,13 @@ function scan(id, bytes, warn) {
     for (const match of css.matchAll(/(?:@import\s+(?=["'])|url\(\s*)["']?([^"')\s;]+)/gi)) asset(match[1]);
   }
   if ([".tsx", ".jsx", ".ts", ".js", ".mjs", ".cjs"].includes(ext)) {
-    reader = ext.slice(1);
+    reader = selected?.name ?? ext.slice(1);
     scriptEdges(id, bytes.toString(), edges, names, warn);
   } else if (ext === ".css") {
     reader = "css";
     styles(bytes.toString());
   } else if (ext === ".html" || ext === ".vue") {
-    reader = ext.slice(1);
+    reader = selected?.name ?? ext.slice(1);
     if (ext === ".vue") names.add("default");
     const markup = bytes.toString().replace(/<!--[\s\S]*?-->/g, "")
       .replace(/<(script|style)\b([^>]*)>([\s\S]*?)<\/\1>/gi, (_, tag, attrs, body) => {
@@ -168,7 +171,7 @@ export function inventory(folder, selection = [], { hasEffectsOnly = false } = {
   // The same package version can be installed in more than one folder.
   const installed = new Map();
   function share(path, item) {
-    const owner = shareable.has(item.reader) && item.edges.every(edge => !edge.error) && files.owner(path);
+    const owner = (isComponentReader(item.reader) || item.reader === "css") && item.edges.every(edge => !edge.error) && files.owner(path);
     if (!owner) return item;
     const targets = item.edges.map(({ target }) => target.reader === "asset" ? target.revision : target.id);
     const key = JSON.stringify([owner.name, owner.version, owner.path, item.revision, targets]);
@@ -305,7 +308,7 @@ export function inventory(folder, selection = [], { hasEffectsOnly = false } = {
     [name, [...new Set(origins(entry, name))].map(item => JSON.parse(item))]));
   report.bindings = {};
   for (const { id, reader } of modules) {
-    if (!["tsx", "jsx", "vue"].includes(reader)) continue;
+    if (!isComponentReader(reader)) continue;
     const links = graph.get(id).edges.filter(edge => edge.local && edge.target && !edge.error)
       .map(edge => [edge.local, [...new Set(origins(edge.target, edge.original))]])
       .filter(([, found]) => found.length === 1).map(([local, [found]]) => [local, JSON.parse(found)]);

@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 
-const extensions = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".html", ".css"];
+const extensions = [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css"];
 
 function fail(code) {
   throw Object.assign(new Error(code), { code });

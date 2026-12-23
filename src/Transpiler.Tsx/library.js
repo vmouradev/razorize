@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { contractOf, describeChanges } from "./changes.js";
+import { isComponentReader, readers as registry } from "./reader-registry.js";
 import { inventory } from "./inventory.js";
 import { gallery, hasSlot, notices, project, readme } from "./library-files.js";
 import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
@@ -240,7 +241,7 @@ function build(files) {
   }
 }
 
-const isComponentModule = ({ reader }) => ["tsx", "jsx", "vue"].includes(reader);
+const isComponentModule = ({ reader }) => isComponentReader(reader);
 
 function sourcesOf(report, sources) {
   const modules = new Map(report.modules.map(item => [item.id, item]));
@@ -335,7 +336,7 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
     if (!item) {
       issues = (moduleDiagnostics.get(source) ?? []).filter(({ message }) => message.includes(`'${exportName}'`)).map(describe);
       const isAmbiguous = report.origins[exportName].length !== 1;
-      const isSupported = ["tsx", "jsx", "html", "vue"].includes(readers.get(source));
+      const isSupported = registry.has(readers.get(source));
       if (!issues.length) issues.push({
         code: isAmbiguous ? "unresolved-export" : isSupported ? "not-a-component" : "unsupported-reader",
         origin: source, line: 1, column: 1,
@@ -412,6 +413,7 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
     source: { name: report.name, version: report.version, revision: report.revision,
       modules: report.modules.map(({ id, revision }) => ({ path: id, sha256: revision })) },
     tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies },
+    readers: registry.manifest(report.modules),
     rules: rulesHash(),
     files: [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1),
     contract: contractOf(emitted.components.filter(item => item.status === "complete").map(item => {

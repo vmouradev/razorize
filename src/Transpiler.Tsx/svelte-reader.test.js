@@ -6,6 +6,17 @@ function read(source, name = "Test", options) {
   return readSvelteComponent(source, name + ".svelte", options);
 }
 
+test("a controlled variant maps the equality and emits one proposed boolean", () => {
+  const [model] = read(`<script lang="ts">
+    let {selected, variant="plain", onChange}: {selected:boolean;variant?:string;onChange:(next:boolean)=>void}=$props()
+  </script><button class={variant === "strong" ? "strong" : "plain"} onclick={()=>onChange(!selected)}>Choose</button>`).document.components;
+  assert.deepEqual(model.diagnostics, []);
+  const [button] = model.content;
+  assert.equal(button.attributes[0].value.expression.condition.kind, "equals");
+  assert.deepEqual(button.events.map(({ name, handlerParameter, toggle }) => [name, handlerParameter, toggle]),
+    [["click", "onChange", "selected"]]);
+});
+
 test("Svelte properties, control state and a dispatched value use the shared component contract", () => {
   const button = read(`<script lang="ts">
     let {open, toggle, disabled=false}: {open:boolean;toggle:()=>void;disabled?:boolean}=$props();
