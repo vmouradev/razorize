@@ -110,7 +110,7 @@ public sealed class JsTag : ComponentBase, IDisposable
     static object? Assign(object? target, object? node) => target switch
     {
         JsFunction function => function.Body([node]),
-        JsObject item => item.P("current", node),
+        JsObject item => Js.Set(item, "current", node),
         _ => null
     };
 
@@ -125,7 +125,14 @@ public sealed class JsTag : ComponentBase, IDisposable
         }
         else if (attached is not null and not JsUndefined)
         {
-            _ = Host.Schedule(3, Path, () => Clear(attached, detach));
+            JsRemote? node = Node;
+            _ = Host.Schedule(3, Path, () =>
+            {
+                if (attached is JsFunction || ReferenceEquals(Js.Get(attached, "current"), node))
+                {
+                    Clear(attached, detach);
+                }
+            });
         }
     }
 }

@@ -85,6 +85,8 @@ public abstract class JsComponent : ComponentBase
     public static object? From(object? value, IServiceProvider services) => value switch
     {
         null or string or bool or double or JsObject or JsUndefined => value,
+        DateTime date => JsDate.From(date),
+        DateTimeOffset date => JsDate.From(date),
         RenderFragment fragment => JsContent.Read(fragment, services),
         IConvertible number when Type.GetTypeCode(value.GetType()) is >= TypeCode.SByte and <= TypeCode.Decimal => number.ToDouble(CultureInfo.InvariantCulture),
         IDictionary map => map.Keys.Cast<object>().Aggregate(new JsObject(), (item, key) => item.P(key, From(map[key], services))),

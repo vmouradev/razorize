@@ -21,6 +21,11 @@ public sealed class JsHost
     readonly ConcurrentDictionary<int, JsFunction> functions = new();
     readonly ConditionalWeakTable<JsFunction, object> functionIds = [];
     readonly Dictionary<string, object?> globals = [];
+    readonly JsReads reads = new();
+    (string Type, string Path, string Args, bool IsStopped)? settled;
+    readonly HashSet<JsNode> rendering = [];
+    TaskCompletionSource rendered = new();
+    Task events = Task.CompletedTask;
     readonly HashSet<JsTag> radios = [];
     readonly Dictionary<double, CancellationTokenSource> timers = [];
     readonly SynchronizationContext? context = SynchronizationContext.Current;
@@ -54,7 +59,14 @@ public sealed class JsHost
         await Task.Yield();
         List<(int Phase, string Path, Action Body)> items = queue;
         queue = [];
-        await RunAsync(() => items.OrderBy(item => item.Phase).ThenBy(item => item.Path + "\uffff", StringComparer.Ordinal).ToList().ForEach(item => item.Body()));
+        await RunAsync(() =>
+        {
+            foreach (IGrouping<bool, (int Phase, string Path, Action Body)> group in items.OrderBy(item => item.Phase).ThenBy(item => item.Path + "\uffff", StringComparer.Ordinal).GroupBy(item => item.Phase > 4))
+            {
+                group.ToList().ForEach(item => item.Body());
+                JsTasks.Drain();
+            }
+        });
     }
 
     public async Task RunAsync(Action body)
@@ -72,7 +84,7 @@ public sealed class JsHost
             }
 
             await ConnectAsync();
-            using JsWorker own = JsWorker.Start(() => { current = this; try { body(); } finally { current = null; } });
+            using JsWorker own = JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(body); } finally { current = null; } });
             worker = own;
             while (own.Step())
             {
@@ -102,6 +114,67 @@ public sealed class JsHost
         foreach (Func<Task> callback in callbacks)
         {
             await callback();
+        }
+    }
+
+    public async Task HandleAsync(Action body)
+    {
+        Task previous = events;
+        TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        events = turn.Task;
+        await previous;
+        try
+        {
+            await RunAsync(body);
+            await SettleAsync(Environment.TickCount64 + 1000);
+        }
+        finally
+        {
+            turn.SetResult();
+        }
+    }
+
+    async Task SettleAsync(long limit)
+    {
+        while (!isClosed)
+        {
+            await Task.Yield();
+            if (Environment.TickCount64 > limit)
+            {
+                rendering.Clear();
+                return;
+            }
+
+            if (queue.Count > 0 || !tail.IsCompleted)
+            {
+                await tail;
+            }
+            else if (rendering.Count == 0)
+            {
+                return;
+            }
+            else
+            {
+                await rendered.Task.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+    }
+
+    public void Rendering(JsNode node)
+    {
+        if (rendering.Count == 0)
+        {
+            rendered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        _ = rendering.Add(node);
+    }
+
+    public void Rendered(JsNode node)
+    {
+        if (rendering.Remove(node) && rendering.Count == 0)
+        {
+            _ = rendered.TrySetResult();
         }
     }
 
@@ -153,19 +226,91 @@ public sealed class JsHost
 
     object? Request(JsOperation operation)
     {
+        reads.Track(operation.Kind, operation.Name);
         operations.Add(operation);
         JsonElement response = worker!.Pause();
         return response.ValueKind == JsonValueKind.Object && response.TryGetProperty("e", out JsonElement message) ? throw Js.Error(message.GetString()!) : Unpack(response, operation);
     }
 
-    void Queue(JsOperation operation) => operations.Add(operation);
+    void Queue(JsOperation operation)
+    {
+        reads.Track(operation.Kind, operation.Name);
+        operations.Add(operation);
+    }
+
+    public object? Fetch(JsRemote target, string key)
+    {
+        if (reads.TryGet(target, key, out object? known))
+        {
+            return known;
+        }
+
+        if (current is null)
+        {
+            return JsReact.IsInteractive ? throw new JsPending() : Js.Undefined;
+        }
+
+        operations.Add(new("scan", target.Id, key, [reads.Plan(target, key)], true));
+        JsonElement response = worker!.Pause();
+        if (response.TryGetProperty("e", out JsonElement message))
+        {
+            throw Js.Error(message.GetString()!);
+        }
+
+        foreach (JsonElement item in response.GetProperty("s").EnumerateArray())
+        {
+            JsRemote owner = Remote(item[0].GetString()!, item[1].EnumerateArray().Select(kind => kind.GetString()!).ToArray());
+            foreach (JsonProperty field in item[2].EnumerateObject())
+            {
+                Save(owner, field.Name, field.Value);
+            }
+        }
+
+        return Save(target, key, response.GetProperty("r"));
+    }
+
+    object? Save(JsRemote target, string key, JsonElement value)
+    {
+        object? result = Unpack(value, new("get", target.Id, key.Split('\0')[1], [], true));
+        reads.Store(target, key, result);
+        return result;
+    }
     static object?[] PackAll(JsHost host, object?[] args) => args.Select(host.Pack).ToArray();
 
     public object? Read(JsRemote target, string name) => name is "style" or "classList" or "dataset" && target.IsKind("Element")
-        ? Remote($"{target.Id}/{name}", []) : Request(new("get", target.Id, name, [], true));
-    public object? Has(JsRemote target, string name) => Request(new("has", target.Id, name, [], true));
+        ? Remote($"{target.Id}/{name}", []) : (target.Id, name) switch
+        {
+            ("window", "window" or "self") or ("document", "defaultView") => Remote("window", []),
+            ("window", "ownerDocument") => Js.Undefined,
+            ("window", "document") => Remote("document", []),
+            (_, "ownerDocument") when target.IsKind("Element") => Remote("document", []),
+            _ => Fetch(target, "get\0" + name)
+        };
+    public object? Has(JsRemote target, string name) => Fetch(target, "has\0" + name);
     public void Write(JsRemote target, string name, object? value) => Queue(new("set", target.Id, name, [Pack(value)], false));
+    public void Open(string slot, JsRemote target) => Queue(new("open", target.Id, slot, [], false));
+    public void Close(string slot) => Queue(new("close", "", slot, [], false));
+    public void Report(string message) => Queue(new("call", "window/console", "error", [message], false));
     public object? New(string type, object?[] args) => Request(new("new", "", type, PackAll(this, args), true));
+    public void Dispatch(string type, string path, JsFunction handler, JsEvent item)
+    {
+        string args = JsonSerializer.Serialize(item.Args, item.Args.GetType());
+        if (settled is { } last && last.Type == type && last.Args == args && last.Path.Length > path.Length && last.Path.StartsWith(path, StringComparison.Ordinal))
+        {
+            if (last.IsStopped)
+            {
+                settled = last with { Path = path };
+                return;
+            }
+
+            _ = item.P("defaultPrevented", true);
+        }
+
+        _ = handler.Body([item]);
+        bool isStopped = item.Fields.ContainsKey("cancelBubble");
+        settled = !handler.IsStopping && (isStopped || item.Read("defaultPrevented") is true) ? (type, path, args, isStopped) : null;
+    }
+
     public JsRemote? LastEvent(string type) => Request(new("event", "", type, [], true)) as JsRemote;
 
     public object? Call(JsRemote target, string name, object?[] args)
@@ -173,6 +318,16 @@ public sealed class JsHost
         if (target.IsKind("Event") && name is "preventDefault" or "stopPropagation" or "stopImmediatePropagation" or "persist")
         {
             return Js.Undefined;
+        }
+
+        if (target.Id == "window" && name == "getComputedStyle" && args[0] is JsRemote element)
+        {
+            return new JsStyle(this, element, Js.Nullish(Js.Arg(args, 1)) ? "" : Js.Str(args[1]));
+        }
+
+        if (JsReads.IsPure(name))
+        {
+            return Fetch(target, JsReads.CallKey(name, PackAll(this, args)));
         }
 
         if (!silent.Contains(name))
@@ -210,7 +365,8 @@ public sealed class JsHost
             "setTimeout" => Js.Fn(name, args => Delay(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
             "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], 16, [Environment.TickCount64 * 1d])),
             "clearTimeout" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
-            _ when char.IsUpper(name[0]) && name != "CSS" => Js.Fn(name, _ => throw Js.Error($"Class constructor {name} cannot be invoked without 'new'")),
+            _ when char.IsUpper(name[0]) && name is not ("CSS" or "URL") => Js.Fn(name, _ => throw Js.Error($"Class constructor {name} cannot be invoked without 'new'")),
+            "URL" => Remote("window/URL", []),
             _ => Read(Remote("window", []), name)
         };
     }
@@ -229,7 +385,7 @@ public sealed class JsHost
             try
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, time)), source.Token);
-                await RunAsync(() => { if (Cancel(id) is true) { _ = Js.Call(body, args); } });
+                await HandleAsync(() => { if (Cancel(id) is true) { _ = Js.Call(body, args); } });
             }
             catch (OperationCanceledException)
             {
@@ -280,7 +436,7 @@ public sealed class JsHost
         {
             try
             {
-                await RunAsync(() => function.Body(args.Select(item => Unpack(item, null)).ToArray()));
+                await HandleAsync(() => function.Body(args.Select(item => Unpack(item, null)).ToArray()));
                 done.SetResult();
             }
             catch (Exception error)
@@ -356,10 +512,16 @@ public sealed class JsHost
     }
 }
 
+public sealed class JsPending() : OperationCanceledException("The browser is needed to render this component.");
+
 public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
 {
     public string Id { get; } = id;
     public Dictionary<string, object?> Cache { get; } = [];
+    public Dictionary<string, object?> Stable { get; } = [];
+    public Dictionary<string, object?> Fresh { get; } = [];
+    public int Epoch { get; set; } = -1;
+    public string Group => Id is "window" or "document" ? Id : Id.Contains('/') ? "Element/" + Id.Split('/')[1] : IsKind("Element") ? "Element" : kinds.FirstOrDefault("");
     public bool IsKind(string name) => kinds.Contains(name);
 
     public override object? Read(string key)
@@ -371,7 +533,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
 
         if (JsHost.Current is null)
         {
-            return Js.Undefined;
+            return JsReact.IsInteractive ? throw new JsPending() : Js.Undefined;
         }
 
         return Id == "window" && key is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? host.Global(key) : host.Read(this, key);
@@ -390,12 +552,12 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     }
 
     public override IEnumerable<string> Names() => Fields.Keys;
-    public object? Has(string key) => Fields.ContainsKey(key) || Cache.ContainsKey(key) || (JsHost.Current is not null && host.Has(this, key) is true);
+    public object? Has(string key) => Fields.ContainsKey(key) || Cache.ContainsKey(key) || (JsHost.Current is null ? JsReact.IsInteractive ? throw new JsPending() : false : host.Has(this, key) is true);
 
-    public object? Call(string key, object?[] args) => Fields.TryGetValue(key, out object? own) ? Js.Call(own, args)
+    public object? Call(string key, object?[] args) => Fields.TryGetValue(key, out object? own) ? own is JsFunction function ? function.Run(this, args) : throw Js.Error($"{key} is not a function")
         : key == "composedPath" && Cache.TryGetValue("path", out object? path) ? path
         : Id == "window" && key is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? Js.Call(host.Global(key), args)
-        : JsHost.Current is null ? throw Js.Error($"'{key}' needs the browser.") : host.Call(this, key, args);
+        : JsHost.Current is null ? throw (JsReact.IsInteractive ? new JsPending() : Js.Error($"'{key}' needs the browser.")) : host.Call(this, key, args);
 }
 
 sealed class JsWorker : IDisposable

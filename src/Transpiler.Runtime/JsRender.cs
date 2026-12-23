@@ -54,6 +54,18 @@ public static class JsRender
         if (ReferenceEquals(element.Type, JsReact.Fragment)) { builder.OpenRegion(3); Value(builder, children, scope); builder.CloseRegion(); return; }
         if (ReferenceEquals(element.Type, JsReact.Activity)) { builder.OpenRegion(4); Value(builder, children, new(JsReact.Visibility, element.Props.Read("mode") is "hidden" ? "hidden" : "visible", scope)); builder.CloseRegion(); return; }
         if (element.Type is JsContext context) { builder.OpenRegion(4); Value(builder, children, new(context, element.Props.Read("value"), scope)); builder.CloseRegion(); return; }
+        if (ReferenceEquals(element.Type, JsReact.Portal))
+        {
+            builder.OpenComponent<JsPortal>(24);
+            builder.SetKey(element.Key);
+            builder.AddComponentParameter(25, "Content", children);
+            builder.AddComponentParameter(26, "Target", element.Props.Read("target"));
+            builder.AddComponentParameter(27, "Scope", scope);
+            builder.AddComponentParameter(28, "Path", Next());
+            builder.CloseComponent();
+            return;
+        }
+
         if (element.Type is JsFunction)
         {
             builder.OpenComponent<JsNode>(5);

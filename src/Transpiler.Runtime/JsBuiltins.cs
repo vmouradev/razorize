@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -18,6 +19,8 @@ public static partial class Js
         JsMap => maps.Contains(name),
         JsRegex => name is "test" or "exec",
         double => name is "toFixed" or "toLocaleString",
+        JsPromise => name is "then" or "catch" or "finally",
+        JsDate => JsDate.IsMethod(name),
         JsFunction => name is "call" or "apply" or "bind",
         _ => false
     };
@@ -38,7 +41,7 @@ public static partial class Js
     {
         if (name == "valueOf")
         {
-            return target;
+            return target is JsDate own ? own.Value : target;
         }
 
         if (name == "toString")
@@ -58,12 +61,14 @@ public static partial class Js
             JsMap map => MapMethod(map, name, args),
             JsRegex regex => name == "test" ? regex.Value.IsMatch(Str(args[0])) : MatchResult(regex.Value.Match(Str(args[0]))),
             double value => name == "toFixed" ? Fixed(value, (int)ToNumber(args.Length > 0 ? args[0] : 0d)) : Str(value),
+            JsPromise promise => name == "then" ? promise.Then(Arg(args, 0), Arg(args, 1)) : name == "catch" ? promise.Then(null, Arg(args, 0)) : promise.Finally(Arg(args, 0)),
+            JsDate date => date.Call(name),
             JsFunction { Method: string method } when name is "call" or "apply" => Invoke(args[0], method, name == "call" ? args.Skip(1).ToArray() : args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
             JsFunction function => name switch
             {
-                "call" => function.Body(args.Skip(1).ToArray()),
-                "apply" => function.Body(args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
-                _ => Fn("bound", rest => function.Body([.. args.Skip(1), .. rest]))
+                "call" => function.Run(Arg(args, 0), args.Skip(1).ToArray()),
+                "apply" => function.Run(Arg(args, 0), args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
+                _ => Fn("bound", rest => function.Run(Arg(args, 0), [.. args.Skip(1), .. rest]))
             },
             _ => Fail(name)
         };
@@ -248,12 +253,20 @@ public static partial class Js
         {
             case "Array": return Call(Global(type), args);
             case "Map": case "WeakMap": { JsMap map = new(false); if (args.Length > 0 && !Nullish(args[0])) { foreach (object? item in Each(args[0])) { MapMethod(map, "set", [Get(item, "0"), Get(item, "1")]); } } return map; }
-            case "Set": { JsMap set = new(true); if (args.Length > 0 && !Nullish(args[0])) { foreach (object? item in Each(args[0])) { MapMethod(set, "add", [item]); } } return set; }
+            case "Set": case "WeakSet": { JsMap set = new(true); if (args.Length > 0 && !Nullish(args[0])) { foreach (object? item in Each(args[0])) { MapMethod(set, "add", [item]); } } return set; }
             case "RegExp": return Regex(args[0] is JsRegex own ? own.Source : Str(args[0]), args.Length > 1 ? Str(args[1]) : "");
-            case "ResizeObserver" or "MutationObserver" or "IntersectionObserver": return JsHost.Current is { } host ? host.New(type, args) : throw Error($"{type} is not defined");
-            default: return Obj().P("name", type).P("message", args.Length > 0 ? Str(args[0]) : "");
+            case "Promise": { JsPromise promise = new(); promise.Start((done, failed) => Call(args[0], [done, failed])); return promise; }
+            case "Date": return JsDate.Create(args);
+            case "Intl.NumberFormat": return new JsNumberFormat(args);
+            case string when type.EndsWith("Error", StringComparison.Ordinal): return NewError(type, args.Length > 0 ? Str(args[0]) : "");
+            default: return JsHost.Current is { } host ? host.New(type, args) : throw Error($"{type} is not defined");
         }
     }
+
+    static object? Describe(object? target, string key) => Nullish(target)
+        ? Obj().P("set", Fn("set", false, false, (self, args) => Set(self, key, Arg(args, 0)))).P("get", Fn("get", false, false, (self, _) => Get(self, key)))
+        : target is not JsObject item || !item.Fields.TryGetValue(key, out object? value) ? Undefined
+        : value is JsAccessor own ? Obj().P("get", own.Getter ?? Undefined).P("set", own.Setter ?? Undefined) : Obj().P("value", value).P("writable", true).P("enumerable", true).P("configurable", true);
 
     static JsObject Table(params (string Name, Func<object?[], object?> Body)[] functions)
     {
@@ -311,6 +324,9 @@ public static partial class Js
     }
     static object? Decimal(object?[] args) => System.Text.RegularExpressions.Regex.Match(Str(args[0]).TrimStart(), @"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?") is { Success: true } match ? ToNumber(match.Value) : double.NaN;
 
+    static string Encode(string value, string kept) => string.Concat(value.EnumerateRunes().Select(rune => rune.IsAscii && (char.IsAsciiLetterOrDigit((char)rune.Value) || kept.Contains((char)rune.Value)) ? rune.ToString()
+        : string.Concat(Encoding.UTF8.GetBytes(rune.ToString()).Select(item => "%" + item.ToString("X2", CultureInfo.InvariantCulture)))));
+
     static readonly object? console = Table(("error", _ => Undefined), ("warn", _ => Undefined), ("log", _ => Undefined));
     static readonly Dictionary<string, object?> globals = new()
     {
@@ -321,6 +337,7 @@ public static partial class Js
         ),
             ("fromEntries", args => { JsObject result = new(); foreach (object? item in Each(args[0])) { result.P(Get(item, "0"), Get(item, "1")); } return result; }
         ),
+            ("getOwnPropertyDescriptor", args => Describe(Arg(args, 0), Str(Arg(args, 1)))),
             ("hasOwn", args => Keys(args[0]).Contains(Str(args[1]))), ("freeze", args => args[0]), ("is", args => args[0] is double a && args[1] is double b ? a.Equals(b) : IsSame(args[0], args[1])),
             ("getPrototypeOf", args => Get(Global(args[0] switch { JsArray => "Array", JsFunction => "Function", JsMap map => map.IsSet ? "Set" : "Map", JsRegex => "RegExp", _ => "Object" }), "prototype")))),
         ["Array"] = Typed("Array", args => args.Length == 1 && args[0] is double size ? Arr(Enumerable.Repeat<object?>(Undefined, (int)size).ToArray()) : Arr(args), Table(
@@ -352,11 +369,37 @@ public static partial class Js
         ["process"] = Obj().P("env", Obj().P("NODE_ENV", "production")),
         ["Map"] = Typed("Map", _ => Fail("Map"), null),
         ["Set"] = Typed("Set", _ => Fail("Set"), null),
+        ["Promise"] = Typed("Promise", _ => throw Error("Promise constructor cannot be invoked without 'new'"), Table(("resolve", args => JsPromise.Of(Arg(args, 0))), ("reject", args => { JsPromise promise = new(); promise.Reject(Arg(args, 0)); return promise; }
+        ),
+            ("all", args => JsPromise.All(Each(args[0]).ToArray(), false)), ("allSettled", args => JsPromise.All(Each(args[0]).ToArray(), true)), ("race", args => JsPromise.Race(Each(args[0]).ToArray())))),
+        ["Date"] = Typed("Date", _ => Fail("Date text needs the time zone of the browser."), Table(("now", _ => JsDate.Now))),
+        ["BigInt"] = Typed("BigInt", args => args[0] switch
+        {
+            BigInteger => args[0],
+            double number when double.IsInteger(number) => new BigInteger(number),
+            string text when text.Trim().Length == 0 => BigInteger.Zero,
+            string text when BigInteger.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out BigInteger big) => big,
+            _ => throw new JsException(NewError(args[0] is double ? "RangeError" : "SyntaxError", $"Cannot convert {Str(args[0])} to a BigInt"))
+        }, null),
+        ["queueMicrotask"] = Fn("queueMicrotask", args => { JsTasks.Add(() => Call(args[0], None)); return Undefined; }),
+        ["encodeURIComponent"] = Fn("encodeURIComponent", args => Encode(Str(Arg(args, 0)), "-_.!~*'()")),
+        ["encodeURI"] = Fn("encodeURI", args => Encode(Str(Arg(args, 0)), "-_.!~*'();/?:@&=+$,#")),
+        ["TypeError"] = Typed("TypeError", args => New("TypeError", args), null),
+        ["RangeError"] = Typed("RangeError", args => New("RangeError", args), null),
         ["RegExp"] = Typed("RegExp", args => New("RegExp", args), null),
         ["Error"] = Typed("Error", args => New("Error", args), null)
     };
-    public static object? Global(string name) => globals.TryGetValue(name, out object? value) ? value : JsHost.Current is { } host ? host.Global(name)
+    public static object? Global(string name) => !globals.ContainsKey(name) && JsHost.Current is null && JsReact.IsInteractive ? throw new JsPending() : globals.TryGetValue(name, out object? value) ? value : JsHost.Current is { } host ? host.Global(name)
         : name is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? Fn(name, _ => 0d) : Undefined;
+
+    public static object? Self(Func<object?[], object?> create)
+    {
+        object?[] own = [Undefined];
+        return own[0] = create(own);
+    }
+
+    public static object? TypeOfGlobal(string name) => !globals.ContainsKey(name) && JsHost.Current is null && JsReact.IsInteractive
+        ? name is "window" or "document" or "globalThis" or "navigator" or "localStorage" or "performance" or "Intl" ? "object" : "function" : TypeOf(Global(name));
 
     static readonly JsonSerializerOptions relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     static string? Write(object? value) => value switch
@@ -366,6 +409,7 @@ public static partial class Js
         bool => Str(value),
         double number => double.IsFinite(number) ? Str(value) : "null",
         JsUndefined or JsFunction => null,
+        JsDate date => Write(date.Call("toJSON")),
         JsArray list => "[" + string.Join(",", list.Items.Select(item => Write(item) ?? "null")) + "]",
         JsObject item => "{" + string.Join(",", item.Names().Select(key => (key, text: Write(item.Read(key)))).Where(pair => pair.text is not null).Select(pair => Write(pair.key) + ":" + pair.text)) + "}",
         _ => "null"
