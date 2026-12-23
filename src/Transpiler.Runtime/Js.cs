@@ -1,0 +1,292 @@
+using System.Globalization;
+
+namespace Transpiler.Runtime;
+
+public static partial class Js
+{
+    public static readonly object Gate = new();
+    public static readonly object Undefined = new JsUndefined();
+    public static object? Null => null;
+    public static readonly object? T = true;
+    public static readonly object? F = false;
+    public static readonly object?[] None = [];
+
+    public static JsObject Obj() => new();
+    public static object? Arr(object?[] items) => new JsArray([.. items]);
+    public static object? Fn(string name, Func<object?[], object?> body) => new JsFunction(name, body);
+    public static object? Seq(params object?[] values) => values[^1];
+    public static object? Regex(string source, string flags) => new JsRegex(source, flags);
+    public static object? Spread(object? value) => new JsSpread(value);
+    public static object?[] Args(object?[] values) => values.SelectMany(item => item is JsSpread spread ? Each(spread.Value) : [item]).ToArray();
+    public static object? Arg(object?[] values, int index) => index < values.Length ? values[index] : Undefined;
+    public static object? Rest(object? source, int index) => new JsArray((source is object?[] values ? values : Each(source)).Skip(index).ToList());
+    public static object? Omit(object? source, object?[] names)
+    {
+        HashSet<string> excluded = names.Select(Str).ToHashSet();
+        JsObject copy = new();
+        foreach (string key in Keys(source))
+        {
+            if (!excluded.Contains(key))
+            {
+                copy.Fields[key] = Get(source, key);
+            }
+        }
+
+        return copy;
+    }
+
+    public static object? Fail(string message) => throw new NotSupportedException(message);
+    public static Exception Error(string message) => new JsException(Obj().P("name", "Error").P("message", message));
+    public static Exception Thrown(object? value) => new JsException(value);
+    public static object? Caught(Exception error) => error is JsException own ? own.Value : Obj().P("name", "Error").P("message", error.Message);
+
+    public static bool Nullish(object? value) => value is null || ReferenceEquals(value, Undefined);
+    public static bool True(object? value) => value switch
+    {
+        null or JsUndefined => false,
+        bool flag => flag,
+        string text => text.Length > 0,
+        double number => number != 0 && !double.IsNaN(number),
+        _ => true
+    };
+
+    public static string Str(object? value) => value switch
+    {
+        null => "null",
+        string text => text,
+        bool flag => flag ? "true" : "false",
+        double number => NumberText(number),
+        JsUndefined => "undefined",
+        JsArray list => string.Join(",", list.Items.Select(item => Nullish(item) ? "" : Str(item))),
+        JsFunction => "function",
+        JsRegex regex => $"/{regex.Source}/",
+        JsObject => "[object Object]",
+        _ => value.ToString() ?? ""
+    };
+
+    static string NumberText(double number)
+    {
+        if (double.IsNaN(number))
+        {
+            return "NaN";
+        }
+
+        if (double.IsInfinity(number))
+        {
+            return number > 0 ? "Infinity" : "-Infinity";
+        }
+
+        if (number == 0)
+        {
+            return "0";
+        }
+
+        string shortest = Math.Abs(number).ToString("R", CultureInfo.InvariantCulture);
+        int marker = shortest.IndexOf('E');
+        string mantissa = marker < 0 ? shortest : shortest[..marker];
+        int point = mantissa.IndexOf('.');
+        string digits = mantissa.Replace(".", "");
+        int position = (point < 0 ? mantissa.Length : point) + (marker < 0 ? 0 : int.Parse(shortest[(marker + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture));
+        int zeros = digits.Length - digits.TrimStart('0').Length;
+        digits = digits[zeros..].TrimEnd('0');
+        position -= zeros;
+        string result = position is > 0 and <= 21 ? (digits.Length <= position ? digits.PadRight(position, '0') : digits[..position] + "." + digits[position..])
+            : position is > -6 and <= 0 ? "0." + new string('0', -position) + digits
+            : digits[..1] + (digits.Length > 1 ? "." + digits[1..] : "") + "e" + (position > 0 ? "+" : "-") + Math.Abs(position - 1);
+        return number < 0 ? "-" + result : result;
+    }
+
+    public static double ToNumber(object? value)
+    {
+        switch (value)
+        {
+            case double number: return number;
+            case null: return 0;
+            case bool flag: return flag ? 1 : 0;
+            case JsUndefined: return double.NaN;
+            case string text:
+                text = text.Trim();
+                if (text.Length == 0)
+                {
+                    return 0;
+                }
+
+                if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                {
+                    return long.TryParse(text.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long hex) ? hex : double.NaN;
+                }
+
+                if (text is "Infinity" or "+Infinity")
+                {
+                    return double.PositiveInfinity;
+                }
+
+                if (text == "-Infinity")
+                {
+                    return double.NegativeInfinity;
+                }
+
+                return char.IsAsciiLetter(text[^1]) || !double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) ? double.NaN : parsed;
+            case JsObject item: return ToNumber(Str(item));
+            default: return double.NaN;
+        }
+    }
+
+    static int Int(object? value)
+    {
+        double number = ToNumber(value);
+        return double.IsFinite(number) ? unchecked((int)(long)(Math.Truncate(number) % 4294967296)) : 0;
+    }
+
+    static object? Primitive(object? value) => value is JsObject ? Str(value) : value;
+    public static object? Text(object?[] parts) => string.Concat(parts.Select(Str));
+    public static object? Add(object? left, object? right)
+    {
+        (left, right) = (Primitive(left), Primitive(right));
+        return left is string || right is string ? Str(left) + Str(right) : ToNumber(left) + ToNumber(right);
+    }
+    public static object? Sub(object? left, object? right) => ToNumber(left) - ToNumber(right);
+    public static object? Mul(object? left, object? right) => ToNumber(left) * ToNumber(right);
+    public static object? Div(object? left, object? right) => ToNumber(left) / ToNumber(right);
+    public static object? Mod(object? left, object? right) => ToNumber(left) % ToNumber(right);
+    public static object? Pow(object? left, object? right) => Math.Pow(ToNumber(left), ToNumber(right));
+    public static object? BitAnd(object? left, object? right) => (double)(Int(left) & Int(right));
+    public static object? BitOr(object? left, object? right) => (double)(Int(left) | Int(right));
+    public static object? BitXor(object? left, object? right) => (double)(Int(left) ^ Int(right));
+    public static object? Shl(object? left, object? right) => (double)(Int(left) << (Int(right) & 31));
+    public static object? Shr(object? left, object? right) => (double)(Int(left) >> (Int(right) & 31));
+    public static object? UShr(object? left, object? right) => (double)((uint)Int(left) >> (Int(right) & 31));
+    public static object? BitNot(object? value) => (double)~Int(value);
+    public static object? Not(object? value) => !True(value);
+    public static object? Neg(object? value) => -ToNumber(value);
+    public static object? Num(object? value) => ToNumber(value);
+    public static object? Inc(object? value) => ToNumber(value) + 1;
+    public static object? Dec(object? value) => ToNumber(value) - 1;
+
+    static bool Order(object? left, object? right, Func<double, double, bool> numbers, Func<int, bool> texts) =>
+        Primitive(left) is string first && Primitive(right) is string second ? texts(string.CompareOrdinal(first, second)) : numbers(ToNumber(Primitive(left)), ToNumber(Primitive(right)));
+    public static object? Lt(object? left, object? right) => Order(left, right, (a, b) => a < b, order => order < 0);
+    public static object? Gt(object? left, object? right) => Order(left, right, (a, b) => a > b, order => order > 0);
+    public static object? Le(object? left, object? right) => Order(left, right, (a, b) => a <= b, order => order <= 0);
+    public static object? Ge(object? left, object? right) => Order(left, right, (a, b) => a >= b, order => order >= 0);
+
+    public static bool IsSame(object? left, object? right) => (left, right) switch
+    {
+        (double a, double b) => a == b,
+        (string a, string b) => a == b,
+        (bool a, bool b) => a == b,
+        _ => ReferenceEquals(left, right)
+    };
+    static bool IsEqual(object? left, object? right)
+    {
+        if (Nullish(left) || Nullish(right))
+        {
+            return Nullish(left) && Nullish(right);
+        }
+
+        if (left is JsObject && right is JsObject || left!.GetType() == right!.GetType())
+        {
+            return IsSame(left, right);
+        }
+
+        (left, right) = (Primitive(left), Primitive(right));
+        return left is string && right is string ? IsSame(left, right) : ToNumber(left) == ToNumber(right);
+    }
+    public static object? Same(object? left, object? right) => IsSame(left, right);
+    public static object? NotSame(object? left, object? right) => !IsSame(left, right);
+    public static object? Equal(object? left, object? right) => IsEqual(left, right);
+    public static object? NotEqual(object? left, object? right) => !IsEqual(left, right);
+    public static object? In(object? key, object? target) => target is JsObject item ? item.Names().Contains(Str(key)) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
+    public static object? InstanceOf(object? value, object? type) => type is JsFunction && Str(Get(type, "name")) switch
+    {
+        "Array" => value is JsArray,
+        "Map" => value is JsMap { IsSet: false },
+        "Set" => value is JsMap { IsSet: true },
+        "RegExp" => value is JsRegex,
+        "Object" => value is JsObject,
+        _ => false
+    };
+    public static object? TypeOf(object? value) => value switch
+    {
+        JsUndefined => "undefined",
+        string => "string",
+        double => "number",
+        bool => "boolean",
+        JsFunction => "function",
+        JsSymbol => "symbol",
+        _ => "object"
+    };
+
+    public static object? Get(object? target, object? key)
+    {
+        if (Nullish(target))
+        {
+            throw Error($"Cannot read properties of {Str(target)} (reading '{Str(key)}')");
+        }
+
+        if (target is JsObject item)
+        {
+            object? value = item.Read(Str(key));
+            return ReferenceEquals(value, Undefined) && !item.Fields.ContainsKey(Str(key)) ? Method(target, Str(key)) : value;
+        }
+        if (target is string text)
+        {
+            if (Str(key) == "length")
+            {
+                return (double)text.Length;
+            }
+
+            if (int.TryParse(Str(key), NumberStyles.None, CultureInfo.InvariantCulture, out int index))
+            {
+                return index < text.Length ? text[index].ToString() : Undefined;
+            }
+        }
+        return Method(target, Str(key));
+    }
+
+    static object? Method(object? target, string name) => IsMethod(target, name) ? Fn(name, args => Builtin(target, name, args)) : Undefined;
+    public static object? Set(object? target, object? key, object? value)
+    {
+        if (target is not JsObject item)
+        {
+            throw Error($"Cannot set properties of {Str(target)} (setting '{Str(key)}')");
+        }
+
+        item.Write(Str(key), value);
+        return value;
+    }
+    public static object? Delete(object? target, object? key) { if (target is JsObject item) { item.Fields.Remove(Str(key)); } return T; }
+
+    public static object? Call(object? function, object?[] args) => function is JsFunction own ? own.Body(args) : throw Error($"{Str(function)} is not a function");
+    public static object? Invoke(object? target, object? key, object?[] args)
+    {
+        if (target is JsObject item && item.Read(Str(key)) is JsFunction own)
+        {
+            return own.Body(args);
+        }
+
+        if (Nullish(target))
+        {
+            throw Error($"Cannot read properties of {Str(target)} (reading '{Str(key)}')");
+        }
+
+        return IsMethod(target, Str(key)) ? Builtin(target, Str(key), args) : throw Error($"{Str(key)} is not a function");
+    }
+
+    public static IEnumerable<string> Keys(object? target) => target is JsObject item ? item.Names()
+        : target is string text ? Enumerable.Range(0, text.Length).Select(index => index.ToString(CultureInfo.InvariantCulture)).ToList() : [];
+
+    public static IEnumerable<object?> Each(object? target) => target switch
+    {
+        JsArray list => EachItem(list),
+        string text => text.EnumerateRunes().Select(rune => (object?)rune.ToString()),
+        JsMap { IsSet: true } set => set.Entries.Select(item => item.Key).ToList(),
+        JsMap map => map.Entries.Select(item => Arr([item.Key, item.Value])).ToList(),
+        _ => throw Error($"{Str(target)} is not iterable")
+    };
+    static IEnumerable<object?> EachItem(JsArray list) { for (int index = 0; index < list.Items.Count; index++)
+        {
+            yield return list.Items[index];
+        }
+    }
+}

@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import test from "node:test";
+import { createTranslator } from "./script-translator.js";
+
+const runtime = resolve(import.meta.dirname, "../Transpiler.Runtime/Transpiler.Runtime.csproj");
+
+const values = `
+import tag, { half as divide, list as shared } from "./parts.mjs";
+import * as parts from "./parts.mjs";
+import { size } from "pack";
+const table = { b: 1, 2: "dois", a: [1, , 3], 1: "um" };
+const [first, , third = "padrão"] = ["x", "y"];
+let total = 0;
+function outer(value) { return inner(value) + 1; function inner(item) { return item * 2; } }
+function Panel() {}
+Panel.title = "painel";
+Panel.nested = { deep: true };
+export const cases = {
+  numbers: () => [0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, -0, 5 % 3, -5 % 3, 7 / 0, 0 / 0, 2 ** 10, 1.5e300, 100, 0.000001, 1 / 3].map(String),
+  conversions: () => [+"12px", +" 7 ", +"", +"0x1f", +true, +null, +undefined, "5" * "2", "5" + 2, 1 + null, [] + {}, [1, [2, 3]] + ""].map(String),
+  bits: () => [5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 31, -8 >> 1, -8 >>> 28, 2 ** 32 | 0],
+  comparisons: () => [1 == "1", null == undefined, null == 0, "" == 0, NaN === NaN, "b" > "a", "10" < "9", 10 < "9", null >= 0, undefined == 0, [1] == 1],
+  truth: () => [0, "", null, undefined, NaN, [], {}, "0", -1].map(Boolean),
+  types: () => [1, "", true, null, undefined, () => 1, [], {}].map(item => typeof item).concat(typeof missing, typeof window),
+  logic: () => [0 || "a", 0 ?? "a", null ?? "b", "x" && "y", "" && "y", !1],
+  order: () => [Object.keys(table), Object.entries({ ...table, c: 2, b: 3 }), "b" in table, "z" in table, 0 in [1]],
+  chains: () => { const item = { a: { b: () => 7 }, n: null }; return [item?.a?.b?.(), item.n?.a.b.c(), item.x?.[1], item.a.c?.(1), item.a?.b()]; },
+  destructuring: () => { const { a: { b = 2, ...rest }, c: [d, ...e], ["k" + 1]: f = "?" } = { a: { x: 1, y: 2 }, c: [1, 2, 3] }; return [b, rest, d, e, f, first, third]; },
+  parameters: () => { const add = ({ a = 1, b } = {}, ...rest) => [a, b, rest]; return [add(), add({ a: null, b: 2 }, 3, 4), (function () { return arguments.length; })(1, 2)]; },
+  spread: () => [Math.max(...[1, 5, 3]), [...[1, 2], ..."ab"], [...new Set([1, 1, 2])], { ...null, ..."hi" }],
+  closures: () => { const list = []; for (const item of [1, 2, 3]) list.push(() => item * 2); return list.map(run => run()); },
+  hoisting: () => [outer(4), Panel.title, Panel.nested.deep, Panel.name],
+  loops: () => { const out = []; for (let i = 0, n = 5; i < n; i++) { if (i === 1) continue; if (i === 4) break; out.push(i); } let k = 3; while (k--) out.push(k); do out.push("d"); while (false); for (const key in { p: 1, q: 2 }) out.push(key); return out; },
+  switches: () => ["a", "b", "c", "z"].map(item => { let out = ""; switch (item) { case "a": out += "A"; case "b": out += "B"; break; case "c": return "C"; default: out = "?"; } return out; }),
+  updates: () => { const item = { n: 1, list: [1] }; const before = item.n++; ++item.n; item.n *= 4; item.list[2] = 9; item.s ??= "novo"; item.s ||= "outro"; delete item.n; let i = 5; return [before, item, i-- + --i, i]; },
+  shared: () => [(total += 2, total), divide(9), shared, parts.half(4), tag, size],
+  errors: () => { const out = []; try { null.x; } catch (error) { out.push(error.message); } finally { out.push("fim"); } try { throw new Error("ops"); } catch ({ message }) { out.push(message); } try { ({}).run(); } catch { out.push("sem função"); } return out; },
+  arrays: () => { const list = [3, 1, 10, 2]; return [[...list].sort(), [...list].sort((a, b) => a - b), list.slice(-2), list.slice(1, -1), list.indexOf(10), list.find(x => x > 3), list.reduce((a, b) => a + b), [[1, [2]], 3].flat(), list.splice(1, 2, "n"), list, Array.from({ length: 3 }, (_, i) => i * i), Array(2).fill(0), list.concat([1], 2), [null, undefined, 1].join("-"), [1, 2, 3].reverse(), list.length]; },
+  texts: () => ["a-b-c".split("-"), "abc".slice(-2), "abc".substring(2, 0), "aXbX".replace("X", "$&!"), "a1b22".replace(/\\d+/g, m => "<" + m + ">"), "camelCaseText".replace(/([A-Z])/g, "-$1").toLowerCase(), "é".normalize("NFD").length, "7".padStart(3, "0"), "ab".repeat(2), "x".charCodeAt(0), "abc"[1], "abc".at(-1), " a ".trim(), "a,b".split(/,/), "k:v".match(/(\\w):(\\w)/).slice(1), "aba".match(/a/g), "abc".match(/z/), \`\${1}\${null}\${[1, 2]}\`],
+  formats: () => [(255).toString(16), (0.5).toString(2), (1.005).toFixed(2), (1.45).toFixed(1), (-2.5).toFixed(0), (10).toFixed(2), parseInt("12.7px", 10), parseInt("ff", 16), parseInt("x"), parseFloat("1.5rem"), Math.round(-2.5), Math.round(2.5), Number.isInteger(5), Number("1e3")].map(String),
+  collections: () => { const map = new Map([["a", 1]]); map.set("b", 2).set("a", 3); const keys = []; map.forEach((value, key) => keys.push(key + value)); return [map.get("a"), map.size, map.has("z"), keys, [...map].length, new Set("aab").size]; },
+  json: () => [JSON.stringify({ a: [1, undefined, () => 1], b: undefined, c: "á\\"\\n", d: NaN }), JSON.parse('{"x":[1,{"y":null}]}')]
+};`;
+const parts = `export function half(value) { return value / 2; }
+export const list = Object.freeze(["l"]);
+const label = "tag";
+export default label;`;
+
+test("translated scripts give the same values as Node", async t => {
+  const root = mkdtempSync(join(tmpdir(), "script-translator-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  mkdirSync(join(root, "node_modules/pack/dist"), { recursive: true });
+  writeFileSync(join(root, "node_modules/pack/package.json"), '{"name":"pack","type":"module","exports":{".":{"require":"./no.cjs","import":"./dist/index.js"}}}');
+  writeFileSync(join(root, "node_modules/pack/dist/index.js"), 'export { size } from "./size.js";');
+  writeFileSync(join(root, "node_modules/pack/dist/size.js"), "export const size = 12;");
+  writeFileSync(join(root, "values.mjs"), values);
+  writeFileSync(join(root, "parts.mjs"), parts);
+  const translator = createTranslator();
+  const entry = translator.add(join(root, "values.mjs"), "cases");
+  assert.deepEqual(translator.reach(entry).flatMap(item => item.issues.map(issue => issue.message)), []);
+  const app = join(root, "app");
+  mkdirSync(app);
+  writeFileSync(join(app, "Library.g.cs"), translator.emit("Generated", "Library"));
+  writeFileSync(join(app, "Program.cs"), `using Generated; using Transpiler.Runtime;
+Console.OutputEncoding = System.Text.Encoding.UTF8;
+foreach (string name in Js.Keys(Library.${entry.id})) Console.WriteLine(name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [Js.Invoke(Library.${entry.id}, name, [])])));`);
+  writeFileSync(join(app, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType>
+<ImplicitUsings>enable</ImplicitUsings><NoWarn>CS0162;CS0168;CS0219</NoWarn></PropertyGroup><ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
+  const run = spawnSync("dotnet", ["run", "-c", "Release", "--project", app], { encoding: "utf8", windowsHide: true });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const actual = Object.fromEntries(run.stdout.trim().split(/\r?\n/).map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+  const { cases } = await import(pathToFileURL(join(root, "values.mjs")));
+  assert.deepEqual(actual, Object.fromEntries(Object.entries(cases).map(([name, body]) => [name, JSON.stringify(body())])));
+});
+
+test("constructs without a translation are reported with file and line", t => {
+  const root = mkdtempSync(join(tmpdir(), "script-translator-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "index.mjs");
+  writeFileSync(file, `import { gone } from "absent";
+export const load = async () => 1;
+export function* steps() { yield 1; }
+export const self = function () { return this; };
+export const made = () => new Widget();
+export const used = () => gone();
+export const late = () => { const out = []; for (let i = 0; i < 2; i++) out.push(() => i); return out; };
+export const swap = (a, b) => { [a, b] = [b, a]; return a; };
+export const fine = () => self;
+export const { a: [deep], ...others } = { a: [1], b: 2 };`);
+  const translator = createTranslator();
+  const issues = name => translator.reach(translator.add(file, name)).flatMap(item => item.issues.map(({ line, message }) => `${line} ${message}`));
+  assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "fine", "deep", "others"].map(issues), [
+    ["2 Asynchronous and generator functions cannot be translated."], ["3 Asynchronous and generator functions cannot be translated."],
+    ["4 ThisKeyword cannot be translated."], ["5 NewExpression cannot be translated."], ["6 Package 'absent' is not available."],
+    ["7 A function inside this loop captures its counter."], ["8 Destructuring assignment cannot be translated."], ["4 ThisKeyword cannot be translated."],
+    ["10 This module-level destructuring cannot be translated."], ["10 This module-level destructuring cannot be translated."]
+  ]);
+  assert.equal(translator.add(file, "nothing"), null);
+});
