@@ -262,6 +262,28 @@ Console.WriteLine(string.Join(", ", references)); // isActive
 
 O coletor preserva a ordem e as ocorrências repetidas. A resolução de escopos do TSX acontece no leitor, antes de qualquer geração de código.
 
+## Obtenção de uma revisão fixa
+
+`fetch` prepara arquivos para o inventário local. A etapa de rede é explícita. Use origens HTTPS confiáveis e uma pasta de cache local e privada. O exemplo recebe a URL, o commit Git completo, o pacote e a versão exata em variáveis do PowerShell.
+
+```powershell
+$cli = "src/Transpiler.Tsx/cli.js"
+$git = node $cli fetch git $url --commit $commit --cache ./cache | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "Falha na obtenção Git" }
+$npm = node $cli fetch npm $pacote --version $versao --cache ./cache | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "Falha na obtenção npm" }
+$origem = node $cli fetch offline $npm.manifestPath --sha256 $npm.sha256 | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "O cache não confere com o manifesto" }
+node $cli inspect $origem.folder
+```
+
+Guarde `manifestPath` e `sha256` fora do cache em local confiável. O modo offline verifica o manifesto e o conteúdo local, inclusive inclusões, remoções e alterações. Use a pasta devolvida com `convert`. Cada obtenção cria uma pasta independente. Evite gravações concorrentes.
+
+- Git requer um commit de 40 dígitos hexadecimais minúsculos acessível pelo servidor. A ferramenta lê os blobs sem checkout e recusa links e submódulos.
+- npm consulta o registro público por padrão e aceita `--registry https://registro.exemplo/`. O arquivo precisa estar na mesma origem do registro e corresponder ao SHA-512 publicado. A primeira obtenção depende dos metadados do registro. Não são aceitos redirecionamentos, credenciais na URL, intervalos de versões ou tags.
+- A ferramenta não executa scripts de instalação e não baixa dependências ausentes. Dependências presentes na árvore entram no inventário. Uma página de demonstração sem componentes exportáveis ou uma distribuição contendo apenas JavaScript compilado pode resultar em `no-exportable-source`.
+- Os limites incluem 8.000 entradas, 16 MiB de pacote npm comprimido e 64 MiB para o tar expandido ou conteúdo Git. O download inicial de objetos Git pode exigir espaço adicional. A triagem estrutural da origem não garante que a conversão ou a comparação será aprovada.
+
 ## Inventário de bibliotecas locais
 
 Instale as dependências do leitor uma vez e informe a pasta da biblioteca. O comando escreve JSON na saída padrão. Ele lê arquivos locais sem executar o código da biblioteca, baixar pacotes ou escrever na origem.
@@ -386,7 +408,7 @@ Em caso de falha, `ExpressionReadException` fornece `Code` e `Path`. Os códigos
 
 ## Converter uma biblioteca
 
-O comando `convert` gera uma Razor Class Library a partir de uma biblioteca local em React, em Vue ou em HTML, CSS e JavaScript. Compile o emissor uma vez antes de usar.
+O comando `convert` gera uma Razor Class Library a partir de uma biblioteca local em React, Vue, Svelte ou HTML com CSS e JavaScript. Compile o emissor uma vez antes de usar.
 
 ```powershell
 dotnet build tools/Transpiler.Inspect -c Release
@@ -407,7 +429,7 @@ Sem filtro, todos os exports são convertidos. `--select` pode ser repetido e li
 node src/Transpiler.Tsx/cli.js convert ./minha-biblioteca --out ./saida --name MinhaUI --select Button --select Card --strict
 ```
 
-Uma coleção pode misturar React, Vue e HTML. A saída do comando e `reports/conversion.json` trazem os campos abaixo.
+Uma coleção pode misturar React, Vue, Svelte e HTML. A saída do comando e `reports/conversion.json` trazem os campos abaixo.
 
 | Campo | Conteúdo |
 |---|---|
@@ -472,6 +494,28 @@ button.addEventListener("click", () => {
 O leitor reconhece um conjunto fechado de instruções, sem executar a biblioteca. São aceitos `cloneNode`, `append`, `addEventListener`, `if`, funções locais, `classList`, `textContent`, `hidden`, `disabled` e leitura ou troca de atributos. Ele simula o primeiro e o segundo clique. Se o segundo voltar ao estado inicial, as diferenças viram estado booleano do componente. Um `CustomEvent` vira um `EventCallback`, como `OnPanelToggle`, e informa o novo valor quando `detail` acompanha o estado.
 
 Qualquer outra instrução, como `innerHTML`, laços, temporizadores, `fetch` ou inclusão de elementos durante um clique, bloqueia os componentes alcançados pelo script e indica a linha em `unsupported-script`, `dom-mutation` ou `unsupported-state-change`. Atributos como `onclick` geram `inline-handler`, e blocos `<style>` geram `unsupported-style`.
+
+## Bibliotecas Svelte
+
+O leitor usa o parser do Svelte 5 para inspecionar arquivos `.svelte`. Exporte cada componente pela entrada da biblioteca, por exemplo `export { default as ActionButton } from "./ActionButton.svelte"`.
+
+```svelte
+<script lang="ts">
+  let { open, onToggle }: { open: boolean; onToggle: () => void } = $props();
+</script>
+<button type="button" aria-expanded={open} onclick={onToggle}>
+  {open ? "Fechar" : "Abrir"}
+</button>
+```
+
+O subconjunto inclui propriedades de texto e booleanas com tipos inline, valores padrão literais, callbacks, estado booleano com `$state`, condicionais, composição por importação padrão e CSS externo. Estilos locais com escopo, slots, efeitos, HTML bruto e handlers arbitrários geram diagnósticos. O [catálogo Svelte](tests/catalogs/proofs/svelte) exercita essas primitivas em cinco componentes.
+
+### Como acrescentar um leitor
+
+1. Declare nome, versão, evidência de extensão, capacidades, dependências e esquema compatível em [reader-registry.js](src/Transpiler.Tsx/reader-registry.js). Maior prioridade vence. Duas declarações com a mesma evidência e prioridade são rejeitadas.
+2. Ligue a descoberta de imports e exports ao inventário e inclua a extensão na resolução local. Registre o leitor confiável em `componentReaders` de [resources.js](src/Transpiler.Tsx/resources.js). O pacote inspecionado não pode registrar extensões.
+3. Retorne `document` no esquema v1 e `targets` com o identificador e os parâmetros de cada componente. Para uma regra nova, use nós tipados e informe o trecho de origem quando a tradução falhar. O campo `readers` de `source.lock.json` identifica os leitores utilizados. As versões de suas dependências ficam em `tools`.
+4. Teste entradas positivas, referências entre arquivos e recusas sem executar o código de entrada. Para uma prova de equivalência, adicione controles próprios em `tests/catalogs/proofs`, empacote a referência e compare os mesmos parâmetros, eventos e cenários com a saída Blazor.
 
 ## Bibliotecas Vue
 

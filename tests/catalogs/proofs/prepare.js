@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { compileScript, compileStyle, parse } from "@vue/compiler-sfc";
@@ -6,6 +7,7 @@ import { plan } from "./plans.js";
 
 const catalog = join(import.meta.dirname, "..");
 const originals = {
+  svelte: {},
   html: { "catalog.html": "html/catalog.html", "card.js": "html/index.js" },
   react: { "BuildCard.tsx": "react/BuildCard.tsx" },
   vue: Object.fromEntries(["ActionButton", "Activity", "BuildCard", "Disclosure"].map(name => [`${name}.vue`, `vue/${name}.vue`]))
@@ -26,6 +28,24 @@ const vuePlugin = {
     });
   }
 };
+
+function svelteOptions(source) {
+  const reader = join(catalog, "../../src/Transpiler.Tsx");
+  const { compile, compileModule } = createRequire(join(reader, "package.json"))("svelte/compiler");
+  const plugin = {
+    name: "svelte",
+    setup(builder) {
+      builder.onLoad({ filter: /\.svelte$/ }, async ({ path }) => {
+        const text = await readFile(path, "utf8");
+        return { contents: compile(text, { filename: path, generate: "client" }).js.code, loader: "js" };
+      });
+    }
+  };
+  return {
+    options: { plugins: [plugin], nodePaths: [join(reader, "node_modules")] },
+    contents: compileModule(source, { filename: "reference.svelte.js", generate: "client" }).js.code
+  };
+}
 
 export const bundleOptions = {
   bundle: true, jsx: "automatic", loader: { ".html": "text" }, plugins: [vuePlugin], nodePaths: [join(catalog, "node_modules")],
@@ -51,9 +71,11 @@ export async function prepareProof(technology, folder, isQuick) {
 <link rel="stylesheet" href="app.css"></head><body><main data-verify></main><script type="module" src="app.js"></script></body></html>\n`)
   ]);
   const [entry] = (await readdir(own)).filter(name => name.startsWith("reference."));
+  const source = await readFile(join(own, entry), "utf8");
+  const { options, contents } = technology === "svelte" ? svelteOptions(source) : { options: {}, contents: source };
   await build({
-    ...bundleOptions, format: "esm", outfile: join(reference, "app.js"),
-    stdin: { resolveDir: library, loader: "jsx", contents: `import "./theme.css"; import "./option.css";\n${await readFile(join(own, entry), "utf8")}` }
+    ...bundleOptions, ...options, format: "esm", outfile: join(reference, "app.js"),
+    stdin: { resolveDir: library, loader: "jsx", contents: `import "./theme.css"; import "./option.css";\n${contents}` }
   });
   return { library, plan: join(folder, "plan.json") };
 }
