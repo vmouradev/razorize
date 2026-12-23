@@ -15,6 +15,7 @@ public sealed record ComponentModel
     public IReadOnlyList<InstanceIdentifier> Identifiers { get; }
     public IReadOnlyList<UiNode> Content { get; }
     public IReadOnlyList<UiDiagnostic> Diagnostics { get; }
+    public IReadOnlyList<string> AnimatedElements { get; }
     public SourceSpan Span { get; }
 
     public ComponentModel(
@@ -40,6 +41,12 @@ public sealed record ComponentModel
         States = CopyNonNull(states ?? [], nameof(states));
         Identifiers = CopyNonNull(identifiers ?? [], nameof(identifiers));
         Content = CopyNonNull(content, nameof(content));
+        AnimatedElements = CopyNonNull(ComponentValidator.Flatten(Content, true).SelectMany(node => node switch
+        {
+            ElementNode element => element.Events,
+            ComponentReferenceNode component => component.Events,
+            _ => (IEnumerable<UiEvent>)[]
+        }).SelectMany(item => item.Animations).Select(item => item.TargetElementId).Distinct(StringComparer.Ordinal), nameof(content));
         Diagnostics = CopyNonNull(diagnostics, nameof(diagnostics));
         Span = span;
     }
@@ -219,8 +226,26 @@ internal static class ComponentValidator
                 scope,
                 componentsById,
                 parametersByComponent, states);
+
+            var elements = Flatten(component.Content, false).OfType<ElementNode>()
+                .Select(element => element.Id).ToHashSet(StringComparer.Ordinal);
+            if (component.AnimatedElements.Any(id => !elements.Contains(id)))
+            {
+                throw new UiModelException("unknown-reference", $"{basePath}.content.targetElementId");
+            }
         }
     }
+
+    internal static IEnumerable<UiNode> Flatten(IEnumerable<UiNode> nodes, bool includesLists) =>
+        nodes.SelectMany(node => Flatten(node switch
+        {
+            ConditionalNode conditional => conditional.WhenTrue.Concat(conditional.WhenFalse),
+            KeyedListNode list when includesLists => list.Content,
+            ElementNode element => element.Children,
+            ComponentReferenceNode component => component.Children,
+            SlotNode slot => slot.FallbackContent,
+            _ => []
+        }, includesLists).Prepend(node));
 
     private static void ValidateNodes(
         IReadOnlyList<UiNode> nodes,
@@ -457,10 +482,16 @@ internal static class ComponentValidator
                 {
                     throw new UiModelException("incompatible-attribute", $"{eventPath}.toggle");
                 }
-                if (item.HandlerParameter == "")
+            }
+
+            if (item.HandlerParameter == "")
+            {
+                if (targetParameters is not null
+                    && (!targetParameters.TryGetValue(item.Name, out var target) || target.Kind != ComponentParameterKind.Event))
                 {
-                    continue;
+                    throw new UiModelException("unknown-reference", $"{eventPath}.name");
                 }
+                continue;
             }
 
             if (!callerParameters.TryGetValue(item.HandlerParameter, out var handler))

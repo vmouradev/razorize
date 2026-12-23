@@ -74,6 +74,36 @@ public sealed class ComponentReaderTests
         }
     }
 
+    private static string MotionDocument() => ToggleDocument().Replace("\"handlerParameter\":\"change\",\"toggle\":\"value\"",
+        "\"handlerParameter\":\"\",\"animations\":[{\"targetElementId\":\"button\",\"keyframes\":[{\"opacity\":0}],"
+        + "\"timing\":{\"duration\":200},\"isMotionReducible\":true,\"span\":" + SpanJson() + "}]");
+
+    [Fact]
+    public void ReadsAnimationOfAnElementWithoutStateOrCallback()
+    {
+        var component = Assert.Single(Read(MotionDocument()).Module.Components);
+        Assert.Equal(["button"], component.AnimatedElements);
+    }
+
+    [Theory]
+    [InlineData("\"targetElementId\":\"button\"", "\"targetElementId\":\"if\"")]
+    [InlineData("\"targetElementId\":\"button\"", "\"targetElementId\":\"missing\"")]
+    [InlineData("[{\"opacity\":0}]", "\"fade\"")]
+    [InlineData("{\"duration\":200}", "200")]
+    [InlineData("\"isMotionReducible\":true", "\"isMotionReducible\":1")]
+    public void RejectsInvalidAnimation(string original, string replacement) =>
+        Assert.Throws<ComponentReadException>(() => Read(MotionDocument().Replace(original, replacement)));
+
+    [Fact]
+    public void RejectsAnimationOfARepeatedElement()
+    {
+        var json = RowsDocument().Replace("\"attributes\":[],\"events\":[]",
+            "\"attributes\":[],\"events\":[{\"name\":\"click\",\"handlerParameter\":\"\",\"span\":" + SpanJson()
+            + ",\"animations\":[{\"targetElementId\":\"li\",\"keyframes\":[{\"opacity\":0}],\"timing\":{\"duration\":1},"
+            + "\"isMotionReducible\":false,\"span\":" + SpanJson() + "}]}]");
+        Assert.Equal("unknown-reference", Assert.Throws<ComponentReadException>(() => Read(json)).Code);
+    }
+
     private static string RowsDocument() => $$$"""
         {
           "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],
