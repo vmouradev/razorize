@@ -1,0 +1,148 @@
+using System.Globalization;
+
+namespace Transpiler.Runtime;
+
+public sealed class JsElement : JsObject
+{
+    public JsElement(object? type, object? key, object? props) => P("type", type).P("key", key).P("props", props);
+    public object? Type => Fields["type"];
+    public object? Key => Fields["key"];
+    public JsObject Props => (JsObject)Fields["props"]!;
+}
+
+public sealed class JsContext(object? initial) : JsObject { public object? Initial { get; } = initial; }
+public sealed record JsScope(JsContext Context, object? Value, JsScope? Parent);
+
+public static class JsReact
+{
+    [ThreadStatic] static JsNode? current;
+    public static readonly object Fragment = new JsSymbol("react.fragment");
+    static int serial;
+
+    public static object? Run(JsNode node, Func<object?> body)
+    {
+        JsNode? outer = current;
+        current = node;
+        try { return body(); } finally { current = outer; }
+    }
+
+    static JsNode Node => current ?? throw Js.Error("Invalid hook call");
+    static object? Element(object?[] args)
+    {
+        JsObject props = new JsObject().S(args[1]);
+        object? key = args.Length > 2 && args[2] is not JsUndefined ? Js.Str(args[2]) : null;
+        return new JsElement(args[0], key, props);
+    }
+    static object? Create(object?[] args)
+    {
+        JsObject props = new();
+        object? key = null;
+        if (args.Length > 1 && !Js.Nullish(args[1]))
+        {
+            foreach (string name in Js.Keys(args[1]))
+            {
+                if (name == "key")
+                {
+                    key = Js.Str(Js.Get(args[1], name));
+                }
+                else
+                {
+                    props.P(name, Js.Get(args[1], name));
+                }
+            }
+        }
+
+        if (args.Length > 2)
+        {
+            props.P("children", args.Length == 3 ? args[2] : Js.Arr(args.Skip(2).ToArray()));
+        }
+
+        return new JsElement(args[0], key, props);
+    }
+    static bool IsStable(object? before, object? after) => before is JsArray old && after is JsArray next && old.Items.Count == next.Items.Count && old.Items.Zip(next.Items).All(pair => Js.IsSame(pair.First, pair.Second));
+
+    static object? State(object?[] args)
+    {
+        JsNode node = Node;
+        Func<object?> start = () => args.Length == 0 ? Js.Undefined : args[0] is JsFunction initial ? initial.Body(Js.None) : args[0];
+        JsObject slot = node.Slot(() => { JsObject state = new(); state.P("value", start()); state.P("set", Js.Fn("set", next => { object? value = next[0] is JsFunction change ? change.Body([state.Read("value")]) : next[0]; if (!Js.IsSame(value, state.Read("value"))) { state.P("value", value); node.Refresh(); } return Js.Undefined; })); return state; });
+        return Js.Arr([slot.Read("value"), slot.Read("set")]);
+    }
+    static object? Reduce(object?[] args)
+    {
+        JsNode node = Node;
+        JsObject slot = node.Slot(() => { JsObject state = new(); state.P("value", args.Length > 2 && args[2] is JsFunction start ? start.Body([args[1]]) : args[1]); state.P("set", Js.Fn("dispatch", next => { state.P("value", Js.Call(state.Read("reducer"), [state.Read("value"), Js.Arg(next, 0)])); node.Refresh(); return Js.Undefined; })); return state; });
+        slot.P("reducer", args[0]);
+        return Js.Arr([slot.Read("value"), slot.Read("set")]);
+    }
+    static object? Memo(object?[] args, Func<object?> create)
+    {
+        JsObject slot = Node.Slot(() => new JsObject());
+        object? deps = args.Length > 1 ? args[1] : Js.Undefined;
+        if (!slot.Fields.ContainsKey("value") || !IsStable(slot.Read("deps"), deps))
+        {
+            slot.P("value", create()).P("deps", deps);
+        }
+
+        return slot.Read("value");
+    }
+    static object? Context(object?[] args) => Node.Find((JsContext)args[0]!);
+    static IEnumerable<object?> Children(object? value) => value is JsArray list ? list.Items.SelectMany(Children) : [Js.Nullish(value) || value is bool ? null : value];
+    static object? Skip(object?[] args) { Node.Slot(() => new JsObject()); return Js.Undefined; }
+
+    public static readonly JsObject Module = Build();
+    static JsObject Build()
+    {
+        JsObject module = new();
+        void Add(string name, Func<object?[], object?> body) => module.P(name, Js.Fn(name, body));
+        module.P("Fragment", Fragment).P("Activity", Fragment).P("StrictMode", Fragment).P("Suspense", Fragment).P("version", "19.0.0");
+        Add("jsx", Element); Add("jsxs", Element); Add("createElement", Create);
+        Add("createContext", args => { JsContext context = new(Js.Arg(args, 0)); context.P("Provider", context); return context; });
+        Add("use", Context); Add("useContext", Context); Add("useState", State); Add("useReducer", Reduce);
+        Add("useRef", args => Node.Slot(() => new JsObject().P("current", args.Length > 0 ? args[0] : Js.Undefined)));
+        Add("createRef", _ => new JsObject().P("current", null));
+        Add("useMemo", args => Memo(args, () => Js.Call(args[0], Js.None))); Add("useCallback", args => Memo(args, () => args[0]));
+        Add("useId", _ => Node.Slot(() => new JsObject().P("value", "_r_" + Interlocked.Increment(ref serial).ToString(CultureInfo.InvariantCulture) + "_")).Read("value"));
+        Add("useEffect", Skip); Add("useLayoutEffect", Skip); Add("useInsertionEffect", Skip); Add("useImperativeHandle", Skip); Add("useDebugValue", Skip);
+        Add("useEffectEvent", args => { Node.Slot(() => new JsObject()); return args[0]; });
+        Add("useSyncExternalStore", args => Js.Call(args.Length > 2 ? args[2] : args[1], Js.None));
+        Add("forwardRef", args => Js.Fn("forwardRef", input => Js.Call(args[0], [input[0], Js.Get(input[0], "ref") is JsUndefined ? null : Js.Get(input[0], "ref")])));
+        Add("memo", args => args[0]);
+        Add("isValidElement", args => args[0] is JsElement);
+        Add("cloneElement", args =>
+        {
+            JsElement source = args[0] as JsElement ?? throw Js.Error("The argument must be a React element.");
+            JsObject props = new JsObject().S(source.Props);
+            object? key = source.Key;
+            if (args.Length > 1 && !Js.Nullish(args[1]))
+            {
+                foreach (string name in Js.Keys(args[1]))
+                {
+                    if (name == "key")
+                    {
+                        key = Js.Str(Js.Get(args[1], name));
+                    }
+                    else
+                    {
+                        props.P(name, Js.Get(args[1], name));
+                    }
+                }
+            }
+
+            if (args.Length > 2)
+            {
+                props.P("children", args.Length == 3 ? args[2] : Js.Arr(args.Skip(2).ToArray()));
+            }
+
+            return new JsElement(source.Type, key, props);
+        });
+        Add("createPortal", _ => null); Add("flushSync", args => Js.Call(args[0], Js.None));
+        JsObject children = new();
+        children.P("toArray", Js.Fn("toArray", args => Js.Arr(Children(args[0]).Where(item => item is not null).Select((item, index) => item is JsElement own ? new JsElement(own.Type, own.Key ?? "." + index, own.Props) : item).ToArray())));
+        children.P("map", Js.Fn("map", args => Js.Nullish(args[0]) ? args[0] : Js.Arr(Children(args[0]).Select((item, index) => Js.Call(args[1], [item, (double)index])).Where(item => item is not null).ToArray())));
+        children.P("forEach", Js.Fn("forEach", args => { int index = 0; if (!Js.Nullish(args[0])) { foreach (object? item in Children(args[0])) { Js.Call(args[1], [item, (double)index++]); } } return Js.Undefined; }));
+        children.P("count", Js.Fn("count", args => Js.Nullish(args[0]) ? 0d : (double)Children(args[0]).Count()));
+        children.P("only", Js.Fn("only", args => args[0] is JsElement ? args[0] : throw Js.Error("React.Children.only expected to receive a single React element child.")));
+        return module.P("Children", children);
+    }
+}

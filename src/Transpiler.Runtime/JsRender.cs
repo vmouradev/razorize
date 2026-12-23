@@ -1,0 +1,173 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Rendering;
+
+namespace Transpiler.Runtime;
+
+public static class JsRender
+{
+    static readonly HashSet<string> unitless = ["animationIterationCount", "aspectRatio", "borderImageOutset", "borderImageSlice", "borderImageWidth", "boxFlex", "boxFlexGroup", "boxOrdinalGroup", "columnCount", "columns", "flex", "flexGrow", "flexPositive", "flexShrink", "flexNegative", "flexOrder", "gridArea", "gridRow", "gridRowEnd", "gridRowSpan", "gridRowStart", "gridColumn", "gridColumnEnd", "gridColumnSpan", "gridColumnStart", "fontWeight", "lineClamp", "lineHeight", "opacity", "order", "orphans", "scale", "tabSize", "widows", "zIndex", "zoom", "fillOpacity", "floodOpacity", "stopOpacity", "strokeDasharray", "strokeDashoffset", "strokeMiterlimit", "strokeOpacity", "strokeWidth"];
+    static readonly HashSet<string> flags = ["allowFullScreen", "async", "autoFocus", "autoPlay", "controls", "default", "defer", "disabled", "disablePictureInPicture", "formNoValidate", "hidden", "inert", "loop", "noModule", "noValidate", "open", "playsInline", "readOnly", "required", "reversed", "scoped", "seamless", "itemScope", "checked", "multiple", "muted", "selected"];
+    static readonly HashSet<string> camel = ["viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform", "patternUnits", "patternTransform", "clipPathUnits", "maskUnits", "markerWidth", "markerHeight", "refX", "refY", "pathLength", "stdDeviation", "baseFrequency", "numOctaves", "tableValues", "attributeName", "repeatCount", "keyTimes", "keySplines", "calcMode"];
+    static readonly Dictionary<string, string> names = new() { ["className"] = "class", ["htmlFor"] = "for", ["defaultValue"] = "value", ["defaultChecked"] = "checked", ["httpEquiv"] = "http-equiv", ["acceptCharset"] = "accept-charset", ["xlinkHref"] = "xlink:href" };
+    static readonly HashSet<string> empty = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+    static readonly string[] dashed = ["stroke", "fill", "clip", "font", "text", "stop", "color", "marker", "flood", "alignment", "baseline", "dominant", "vector", "pointer", "shape", "image", "letter", "word", "writing", "paint"];
+
+    public static void Value(RenderTreeBuilder builder, object? value, JsScope? scope)
+    {
+        switch (value)
+        {
+            case null or JsUndefined or bool: return;
+            case string text: builder.AddContent(0, text); return;
+            case double number: builder.AddContent(0, Js.Str(number)); return;
+            case RenderFragment fragment: builder.AddContent(1, fragment); return;
+            case JsArray or JsMap: foreach (object? item in Js.Each(value)) { builder.OpenRegion(2); Value(builder, item, scope); builder.CloseRegion(); } return;
+            case JsElement element: Element(builder, element, scope); return;
+            default: throw Js.Error("Objects are not valid as a React child");
+        }
+    }
+
+    static void Element(RenderTreeBuilder builder, JsElement element, JsScope? scope)
+    {
+        object? children = element.Props.Read("children");
+        if (ReferenceEquals(element.Type, JsReact.Fragment)) { builder.OpenRegion(3); Value(builder, children, scope); builder.CloseRegion(); return; }
+        if (element.Type is JsContext context) { builder.OpenRegion(4); Value(builder, children, new(context, element.Props.Read("value"), scope)); builder.CloseRegion(); return; }
+        if (element.Type is JsFunction)
+        {
+            builder.OpenComponent<JsNode>(5);
+            if (element.Key is not null)
+            {
+                builder.SetKey((element.Type, element.Key));
+            }
+
+            builder.AddComponentParameter(6, "Type", element.Type);
+            builder.AddComponentParameter(7, "Props", element.Props);
+            builder.AddComponentParameter(8, "Scope", scope);
+            builder.CloseComponent();
+            return;
+        }
+        if (element.Type is not string tag)
+        {
+            throw Js.Error($"Element type is invalid: {Js.Str(element.Type)}");
+        }
+
+        builder.OpenElement(9, tag);
+        if (element.Key is not null)
+        {
+            builder.SetKey(element.Key);
+        }
+
+        object? markup = null;
+        if (empty.Contains(tag) && !Js.Nullish(children))
+        {
+            throw Js.Error($"{tag} is a self-closing tag and must neither have `children` nor use `dangerouslySetInnerHTML`.");
+        }
+
+        foreach (string name in element.Props.Names())
+        {
+            object? value = element.Props.Read(name);
+            if (name is "children" or "ref" or "key" or "suppressHydrationWarning" or "suppressContentEditableWarning")
+            {
+                continue;
+            }
+
+            if (name == "dangerouslySetInnerHTML") { if (!Js.Nullish(value)) { markup = Js.Get(value, "__html"); } continue; }
+            if (tag == "textarea" && name is "value" or "defaultValue" && tag == "textarea") { children = value; continue; }
+            if (name.Length > 2 && name.StartsWith("on", StringComparison.Ordinal) && char.IsUpper(name[2])) { Event(builder, element, name, value); continue; }
+            if (name == "style") { string css = Style(value); if (css.Length > 0) { builder.AddAttribute(10, "style", css); } continue; }
+            if ((name is "checked" or "defaultChecked") && tag != "input")
+            {
+                continue;
+            }
+
+            Attribute(builder, name, value);
+        }
+        if (!Js.Nullish(markup))
+        {
+            builder.AddMarkupContent(11, Js.Str(markup));
+        }
+        else if (tag is "style" or "script")
+        {
+            builder.AddMarkupContent(11, Regex.Replace(RawText(children), $"(</?)(s)(?={tag[1..]})", match => match.Groups[1].Value + (tag == "style" ? "\\" : "\\u00") + (match.Groups[2].Value == "s" ? "73" : "53") + (tag == "style" ? " " : ""), RegexOptions.IgnoreCase));
+        }
+        else
+        {
+            Value(builder, children, scope);
+        }
+
+        builder.CloseElement();
+    }
+
+    static string RawText(object? value) => value switch
+    {
+        JsArray { Items.Count: 1 } list => RawText(list.Items[0]),
+        string or double => Js.Str(value),
+        _ => ""
+    };
+
+    static void Attribute(RenderTreeBuilder builder, string name, object? value)
+    {
+        if (Js.Nullish(value) || value is JsFunction or JsSymbol)
+        {
+            return;
+        }
+
+        string target = names.TryGetValue(name, out string? known) ? known : camel.Contains(name) ? name
+            : dashed.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal) && name.Length > prefix.Length && char.IsUpper(name[prefix.Length])) ? Hyphen(name) : name.Contains('-') ? name : name.ToLowerInvariant();
+        if (flags.Contains(name) || name == "defaultChecked") { if (Js.True(value)) { builder.AddAttribute(12, target, true); } return; }
+        if (value is bool flag)
+        {
+            if (name.StartsWith("aria-", StringComparison.Ordinal) || name.StartsWith("data-", StringComparison.Ordinal) || name is "contentEditable" or "draggable" or "spellCheck" or "focusable")
+            {
+                builder.AddAttribute(12, target, flag ? "true" : "false");
+            }
+            else if (flag && name is "download" or "capture")
+            {
+                builder.AddAttribute(12, target, true);
+            }
+
+            return;
+        }
+        builder.AddAttribute(12, target, Js.Str(value));
+    }
+
+    static string Unprefixed(string name)
+    {
+        string? prefix = Array.Find(["Webkit", "Moz", "ms", "O"], item => name.StartsWith(item, StringComparison.Ordinal) && name.Length > item.Length && char.IsUpper(name[item.Length]));
+        return prefix is null ? name : char.ToLowerInvariant(name[prefix.Length]) + name[(prefix.Length + 1)..];
+    }
+
+    static string Hyphen(string name) => string.Concat(name.Select(letter => char.IsUpper(letter) ? "-" + char.ToLowerInvariant(letter) : letter.ToString()));
+    static string Style(object? value)
+    {
+        if (value is not JsObject)
+        {
+            return "";
+        }
+
+        StringBuilder css = new();
+        foreach (string name in Js.Keys(value))
+        {
+            object? item = Js.Get(value, name);
+            if (Js.Nullish(item) || item is bool || item is "")
+            {
+                continue;
+            }
+
+            bool isCustom = name.StartsWith("--", StringComparison.Ordinal);
+            string text = item is double number && number != 0 && !isCustom && !unitless.Contains(Unprefixed(name)) ? Js.Str(item) + "px" : Js.Str(item).Trim();
+            string property = isCustom ? name : Hyphen(name);
+            css.Append(css.Length > 0 ? ";" : "").Append(property.StartsWith("ms-", StringComparison.Ordinal) ? "-" + property : property).Append(':').Append(text);
+        }
+        return css.ToString();
+    }
+
+    static void Event(RenderTreeBuilder builder, object receiver, string name, object? handler)
+    {
+        if (handler is JsFunction function)
+        {
+            builder.AddAttribute(13, name.ToLowerInvariant(), EventCallback.Factory.Create<EventArgs>(receiver, _ => { function.Body([new JsObject().P("preventDefault", Js.Fn("", _ => Js.Undefined)).P("stopPropagation", Js.Fn("", _ => Js.Undefined))]); }));
+        }
+    }
+}
