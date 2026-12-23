@@ -113,9 +113,11 @@ async function exercise(page) {
     })));
   }
 
-  async function design() {
+  async function design(target) {
     for (const width of [390, 1440]) {
       await page.setViewportSize({ width, height: 900 });
+      await (target ? target.hover() : page.mouse.move(0, 0));
+      if (target) await page.waitForFunction(node => node.matches(":hover"), await target.elementHandle());
       for (const theme of ["light", "dark"]) {
         history.push(await page.evaluate(theme => {
           document.documentElement.dataset.theme = theme;
@@ -143,8 +145,7 @@ async function exercise(page) {
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await page.locator("#accept").click();
   await capture("panel1panel0option1", false, true);
-  await primary.hover();
-  await design();
+  await design(primary);
   await primary.press("Space");
   await capture("panel1panel0option1option0", false, true);
   return history;

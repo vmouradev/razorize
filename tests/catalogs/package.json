@@ -6,6 +6,7 @@
     "build": "node build.js",
     "test": "node --test catalog.test.js comparison/comparison.test.js && npm run test:motion && npm run test:composition",
     "test:motion": "node --test motion.test.js",
+    "test:angular": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test angular.test.js",
     "test:composition": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test composition.test.js",
     "test:verify": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test verify.test.js",
     "prove": "dotnet build ../../tools/Transpiler.Inspect -c Release && node proofs/run.js",
