@@ -284,7 +284,9 @@ public static partial class Js
         JsMap map => map.Entries.Select(item => Arr([item.Key, item.Value])).ToList(),
         _ => throw Error($"{Str(target)} is not iterable")
     };
-    static IEnumerable<object?> EachItem(JsArray list) { for (int index = 0; index < list.Items.Count; index++)
+    static IEnumerable<object?> EachItem(JsArray list)
+    {
+        for (int index = 0; index < list.Items.Count; index++)
         {
             yield return list.Items[index];
         }

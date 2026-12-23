@@ -1,0 +1,224 @@
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describeChanges } from "./changes.js";
+import { build, dotnet, json, lockFile, outputFolder, rulesHash } from "./library.js";
+import { gallery, notices, project } from "./library-files.js";
+import { readPackageTypes } from "./package-types.js";
+import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
+import { allows } from "./resources.js";
+import { createTranslator } from "./script-translator.js";
+
+const runtime = fileURLToPath(new URL("../Transpiler.Runtime/", import.meta.url));
+const types = { text: "string?", style: "string?", "text-value": "string?", flag: "bool?", number: "double?", content: "RenderFragment?", value: "object?", event: "EventCallback<EventArgs>",
+  "flag-event": "EventCallback<bool>", "number-event": "EventCallback<double>", "text-event": "EventCallback<string?>", "value-event": "EventCallback<object?>" };
+const readers = { "flag-event": "ReadFlag", "number-event": "ReadNumber", "text-event": "ReadText", "value-event": "ReadValue" };
+
+function fail(code, message) {
+  throw Object.assign(new Error(message), { code });
+}
+
+function component(namespace, { name, parameters }, id) {
+  const declared = parameters.flatMap(item => [`    [Parameter] public ${types[item.kind]} ${item.name} { get; set; }`,
+    ...(item.objectName ? [`    [Parameter] public object? ${item.objectName} { get; set; }`] : [])]);
+  const writes = parameters.flatMap(({ name: parameter, objectName, source, kind, isNumeric }) => {
+    const key = JSON.stringify(source);
+    return [readers[kind] ? `SetEvent(props, ${key}, ${parameter}, ${readers[kind]});` : kind === "event" ? `SetEvent(props, ${key}, ${parameter});`
+      : kind === "style" ? `SetStyle(props, ${parameter});` : kind.startsWith("text") ? `SetText(props, ${key}, ${parameter}, ${Boolean(isNumeric)});` : `Set(props, ${key}, ${parameter});`,
+    ...(objectName ? [`Set(props, ${key}, ${objectName});`] : [])];
+  });
+  return `#nullable enable
+using Microsoft.AspNetCore.Components;
+using ${namespace}.Runtime;
+
+namespace ${namespace}.Components;
+
+public sealed class ${name} : JsComponent
+{
+${declared.join("\n")}
+
+    protected override object? ScriptType => ${namespace}.Scripts.Library.${id};
+
+    protected override void WriteProps(JsObject props)
+    {
+${writes.map(item => "        " + item).join("\n")}
+    }
+}
+`;
+}
+
+function withObjects(item) {
+  const used = new Set(item.parameters.map(({ name }) => name));
+  return { ...item, parameters: item.parameters.map(parameter => {
+    if (!["text-value", "style"].includes(parameter.kind)) return parameter;
+    let objectName = parameter.name + "Object";
+    while (used.has(objectName)) objectName += "Value";
+    used.add(objectName);
+    return { ...parameter, objectName };
+  }) };
+}
+
+function readme({ name, scope, hasStyle, provider, conversion }) {
+  const { totals, exports, library } = conversion;
+  return `# ${name}
+
+Biblioteca Blazor gerada a partir de \`${library.source}\` ${library.version}.
+
+## Uso
+
+Adicione uma referência a \`src/${name}/${name}.csproj\` e o namespace em \`_Imports.razor\`.
+
+\`\`\`razor
+@using ${name}.Components
+\`\`\`
+${hasStyle ? `
+Carregue os estilos no \`<head>\` da página.
+
+\`\`\`html
+<link rel="stylesheet" href="_content/${scope}/${scope}.css" />
+\`\`\`
+` : ""}${provider ? `
+Coloque os componentes dentro de \`<${provider}>\`.
+` : ""}
+Eventos e estado precisam do modo interativo no servidor. Parâmetros terminados em \`Object\` recebem objetos, por exemplo valores por largura de tela. Outros atributos HTML são repassados ao componente.
+
+Funções passadas como parâmetro devem ser criadas com \`Js.Fn\`. Referências a elementos da página não são preenchidas.
+${totals.limited ? `\nOs efeitos de \`${provider}\` não são executados. Se ele define atributos em \`<html>\`, declare esses atributos na página.\n` : ""}
+## Cobertura
+
+${totals.complete} de ${totals.exports} componentes convertidos. Os motivos dos bloqueios estão em \`reports/conversion.json\`. A equivalência com a origem não foi verificada.
+
+| Componente | Conversão |
+| --- | --- |
+${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ? "Convertido" : item.conversion === "limited" ? "Convertido sem efeitos" : "Bloqueado"} |`).join("\n")}
+`;
+}
+
+export async function convertPackage(folder, { packageName, provider = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build }) {
+  if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) fail("invalid-name", "The name must use PascalCase parts separated by dots.");
+  if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) fail("invalid-package", "The package name is not valid.");
+  const root = realpathSync.native(folder);
+  const target = outputFolder(root, output);
+  if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
+  const isRecovered = !isPreview && recover(target);
+  const inside = path => {
+    const real = realpathSync.native(path);
+    const id = relative(root, real).split(sep).join("/");
+    if (id.startsWith("../") || /^[a-z]:/i.test(id)) fail("outside-root", "The package must be installed inside the source folder.");
+    return id;
+  };
+  const home = join(root, "node_modules", packageName);
+  if (!existsSync(join(home, "package.json"))) fail("missing-package", `Install '${packageName}' in the source folder first.`);
+  inside(home);
+  const manifestOf = path => JSON.parse(readFileSync(join(path, "package.json"), "utf8"));
+  const manifest = manifestOf(home);
+  const main = manifest.exports?.["."] ?? manifest.exports;
+  const declarations = [main?.import?.types, main?.types, manifest.types, manifest.typings].find(item => typeof item === "string");
+  if (!declarations) fail("missing-types", "The package does not publish type declarations.");
+  const translator = createTranslator();
+  const entry = translator.resolve(join(root, "index.js"), packageName);
+  if (!entry) fail("missing-module", "The package does not publish an ES module.");
+
+  const described = readPackageTypes(join(home, declarations));
+  const components = new Map(described.exports.map(item => [item, described.describe(item)]).filter(([, item]) => item));
+  const wanted = [...new Set([...(provider ? [provider] : []), ...(selection.length ? selection : components.keys())])].sort();
+  const unknown = wanted.filter(item => !components.has(item));
+  if (unknown.length) fail("unknown-export", `The package does not export the components ${unknown.map(item => `'${item}'`).join(", ")}.`);
+
+  const kept = new Set();
+  const converted = [];
+  const results = wanted.map(exportName => {
+    const found = translator.add(entry, exportName);
+    const reached = found ? translator.reach(found) : [];
+    const place = ({ file, line }) => ({ origin: inside(file), line, column: 1 });
+    const issues = reached.flatMap(item => item.issues.map(issue => ({ code: "unsupported-script", ...place(issue), reason: issue.message })));
+    const limits = reached.flatMap(item => item.limits.map(limit => ({ code: "unsupported-react", ...place(limit), reason: `'${limit.feature}' has no effect in the converted component.` })));
+    if (!found) issues.push({ code: "not-a-component", origin: inside(entry), line: 1, column: 1, reason: "The export is not declared in the package." });
+    const isProvider = exportName === provider && !limits.some(item => item.reason.includes("createPortal"));
+    const status = issues.length || limits.length && !isProvider ? "blocked" : limits.length ? "limited" : "complete";
+    const model = withObjects(components.get(exportName));
+    if (status !== "blocked") {
+      reached.forEach(item => kept.add(item));
+      converted.push({ model, id: found.id });
+    }
+    return { export: exportName, component: status === "blocked" ? null : exportName, file: status === "blocked" ? null : `src/${name}/Components/${exportName}.cs`, conversion: status, verification: "not-run",
+      parameters: Object.fromEntries(model.parameters.map(item => [item.source, item.name])), diagnostics: [...new Map([...issues, ...limits].map(item => [JSON.stringify(item), item])).values()] };
+  });
+
+  const modules = [...new Set([...kept].map(item => item.module.file))].map(file => ({ file, id: inside(file) })).sort((a, b) => a.id < b.id ? -1 : 1);
+  const packages = new Map();
+  for (const { file, id } of modules) {
+    let owner = dirname(file);
+    while (!existsSync(join(owner, "package.json")) || !manifestOf(owner).name) owner = dirname(owner);
+    if (!packages.has(owner)) packages.set(owner, { ...manifestOf(owner), files: [] });
+    packages.get(owner).files.push(id);
+  }
+  const diagnostics = [];
+  const styles = manifest.exports?.["./styles.css"] ?? manifest.style;
+  const stylePath = typeof styles === "string" ? styles : styles?.default;
+  const css = stylePath && existsSync(join(home, stylePath)) ? readFileSync(join(home, stylePath), "utf8") : null;
+  if (css && /@import|url\(\s*["']?(?!data:|#)/i.test(css)) diagnostics.push({ code: "unresolved-resource", source: inside(join(home, stylePath)), line: 1, column: 1, message: "The style sheet uses files that were not copied." });
+  const sources = [];
+  const texts = [];
+  for (const [owner, { name: label, version, license, author, files }] of packages) {
+    const text = typeof license === "string" ? license : null;
+    if (!text || !allows(text)) diagnostics.push({ code: text ? "license-review" : "missing-license", source: inside(join(owner, "package.json")), line: 1, column: 1, message: text ? `License '${text}' needs a manual review.` : "No license was found for this package." });
+    sources.push(...files.map(path => ({ path, package: `${label}@${version}`, license: text, author: typeof author === "string" ? author : author?.name })));
+    for (const file of readdirSync(owner).filter(item => /^(?:licen[cs]e|copying|notice)(?:\.|$)/i.test(item))) texts.push({ path: inside(join(owner, file)), text: readFileSync(join(owner, file), "utf8") });
+  }
+
+  const scope = name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-").replaceAll(".", "-").toLowerCase();
+  const complete = results.filter(item => item.conversion === "complete").length;
+  const limited = results.filter(item => item.conversion === "limited").length;
+  const conversion = { schemaVersion: 1, library: { name, namespace: name + ".Components", scope, source: manifest.name, version: manifest.version },
+    totals: { exports: results.length, complete, limited, blocked: results.length - complete - limited }, omitted: [...components.keys()].filter(item => !wanted.includes(item)),
+    isDistributable: !diagnostics.length, exports: results, diagnostics };
+  const summary = { ...(isRecovered ? { isRecovered } : {}), totals: conversion.totals, omitted: conversion.omitted, isDistributable: conversion.isDistributable, exports: results };
+  const isPartial = complete < results.length || diagnostics.some(item => item.code === "unresolved-resource");
+  const exitCode = isPartial ? 2 : 0;
+  if (!converted.length || isStrict && isPartial) return { exitCode: 2, isPromoted: false, ...summary, diagnostics };
+
+  const files = new Map();
+  const write = (path, content) => files.set(path, Buffer.from(content.replaceAll("\r\n", "\n")));
+  const library = `src/${name}/`;
+  for (const { model, id } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, id));
+  write(`${library}Scripts/Library.cs`, translator.emit(name + ".Scripts", "Library", [...kept]).replace("using Transpiler.Runtime;", `using ${name}.Runtime;`).replace("public static class Library", "internal static class Library"));
+  for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("Transpiler.Runtime", name + ".Runtime"));
+  if (css) write(`${library}wwwroot/${scope}.css`, css);
+  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;BL0006</NoWarn>\n  </PropertyGroup>"));
+  const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };
+  for (const [path, content] of gallery(context)) write(`samples/Gallery/${path}`, content);
+  write("README.md", readme(context));
+  write("THIRD-PARTY-NOTICES.txt", notices(context));
+  write("reports/conversion.json", json(conversion));
+  write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
+  const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
+  const lock = {
+    schemaVersion: 1,
+    source: { name: manifest.name, version: manifest.version, revision: digest(modules.map(({ file, id }) => `${id}\0${digest(readFileSync(file))}\n`).join("")),
+      modules: modules.map(({ file, id }) => ({ path: id, sha256: digest(readFileSync(file)) })) },
+    tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies },
+    rules: rulesHash(),
+    files: [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1),
+    contract: { components: Object.fromEntries(converted.map(({ model }) => [model.name, model.parameters.map(item => ({ name: item.name, kind: item.kind, isRequired: item.isRequired, default: null }))])), tokens: {} }
+  };
+  write(lockFile, json(lock));
+
+  const plan = planPromotion(target, files, lockFile);
+  const everything = modules.map(({ id }) => id);
+  summary.changes = { ...describeChanges(readManifest(target, lockFile), lock, new Map(converted.map(({ model }) => [model.name, everything])), new Set()),
+    files: { added: plan.added, changed: plan.changed.map(item => isPreview ? item : item.path), removed: plan.stale } };
+  if (plan.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: plan.conflicts };
+  const lost = results.filter(item => item.conversion === "blocked" && plan.stale.includes(`${library}Components/${item.export}.cs`));
+  if (lost.length) return { exitCode: 2, isPromoted: false, ...summary, diagnostics: [...diagnostics, ...lost.map(item => ({ code: "previous-version-kept", source: item.export,
+    message: "The current library has this component and the new conversion does not. Fix it, or select the exports to keep." }))] };
+  if (isPreview) return { exitCode, isPromoted: false, ...summary, diagnostics };
+  if (plan.isUnchanged) return { exitCode, isPromoted: true, ...summary, removed: [], diagnostics };
+  const failures = compile(files);
+  if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
+  const again = planPromotion(target, files, lockFile);
+  if (again.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: again.conflicts };
+  promote(target, files, again.stale, lockFile);
+  return { exitCode, isPromoted: true, ...summary, removed: again.stale, diagnostics };
+}

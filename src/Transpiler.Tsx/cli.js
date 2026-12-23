@@ -4,6 +4,7 @@ import { optimizeSource } from "./optimizer.js";
 import { inventory } from "./inventory.js";
 import { readReactComponents } from "./react-reader.js";
 import { convertLibrary } from "./library.js";
+import { convertPackage } from "./package-library.js";
 import { convertResources } from "./resources.js";
 import { collectClasses, convertStyles } from "./styles.js";
 
@@ -67,12 +68,16 @@ async function run([mode, folder, ...args]) {
     const flags = args.filter(arg => !["--no-js", "--strict", "--dry-run"].includes(arg));
     const selection = flags.filter((_, i) => flags[i - 1] === "--select" && i % 2);
     const rest = flags.filter((_, i) => flags[i - i % 2] !== "--select");
-    const options = Object.fromEntries([rest.slice(0, 2), rest.slice(2, 4)]);
-    if (!folder || flags.length % 2 || selection.some(name => !name) || rest.length !== 4 || !options["--out"] || !options["--name"]) {
-      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--select name] [--strict] [--dry-run] [--no-js]"), { code: "option", line: 1, column: 1 });
+    const options = Object.fromEntries(Array.from({ length: rest.length / 2 }, (_, i) => rest.slice(i * 2, i * 2 + 2)));
+    const known = ["--out", "--name", ...(options["--package"] ? ["--package", "--provider"] : [])];
+    if (!folder || flags.length % 2 || selection.some(name => !name) || rest.length !== Object.keys(options).length * 2 || !options["--out"] || !options["--name"] ||
+      Object.entries(options).some(([key, value]) => !known.includes(key) || !value) || (options["--package"] && !isScriptAllowed)) {
+      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--package name [--provider Name]] [--select name] [--strict] [--dry-run] [--no-js]"), { code: "option", line: 1, column: 1 });
     }
     try {
-      const { exitCode, ...result } = await convertLibrary(folder, { output: options["--out"], name: options["--name"], isScriptAllowed, isStrict, isPreview, selection });
+      const { exitCode, ...result } = options["--package"]
+        ? await convertPackage(folder, { packageName: options["--package"], provider: options["--provider"], output: options["--out"], name: options["--name"], isStrict, isPreview, selection })
+        : await convertLibrary(folder, { output: options["--out"], name: options["--name"], isScriptAllowed, isStrict, isPreview, selection });
       process.exitCode = exitCode;
       return result;
     } catch (error) {

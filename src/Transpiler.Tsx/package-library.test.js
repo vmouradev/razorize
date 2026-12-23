@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { convertPackage } from "./package-library.js";
+
+const source = {
+  "node_modules/@types/react/package.json": '{"name":"@types/react","version":"19.0.0","types":"index.d.ts"}',
+  "node_modules/@types/react/index.d.ts": `export interface ReactElement { type: any; props: any; key: string | null }
+export type ReactNode = ReactElement | string | number | boolean | null | undefined;
+export interface SyntheticEvent { type: string }
+export interface MouseEvent extends SyntheticEvent { clientX: number }
+export interface HTMLAttributes { title?: string; onClick?: (event: MouseEvent) => void; children?: ReactNode }
+export interface Context<T> { Provider: any; (props: { value: T }): ReactElement }`,
+  "node_modules/@acme/ui/package.json": '{"name":"@acme/ui","version":"2.1.0","license":"MIT","author":"Acme","exports":{".":{"import":{"types":"./index.d.ts","default":"./index.mjs"}},"./styles.css":"./styles.css"}}',
+  "node_modules/@acme/ui/LICENSE": "MIT License",
+  "node_modules/@acme/ui/styles.css": ".tab { color: red }",
+  "node_modules/@acme/ui/index.d.ts": `import type { Context, HTMLAttributes, ReactElement, ReactNode } from "react";
+type Space = "sm" | "md" | (string & {}) | number;
+export interface ProviderProps { tone?: string; children?: ReactNode }
+export declare function Provider(props: ProviderProps): ReactElement;
+export interface TabsProps extends HTMLAttributes { value?: string; gap?: Space | { base?: Space }; size?: number; loop?: boolean; items?: string[]; legend?: ReactNode; style?: { [name: string]: any };
+  className?: string; __size?: string; tabs?: string; onPick?: (value: string) => void; onOpen?: (value: boolean) => void; onPress?: (event: MouseEvent) => void; component?: any }
+export declare function Tabs(props: TabsProps): ReactElement;
+export interface TabProps { name: string; isActive?: boolean; onPick?: () => void; children?: ReactNode }
+export declare const Tab: (props: TabProps) => ReactElement;
+export declare function Portal(props: { children?: ReactNode }): ReactElement;
+export declare function Loader(props: { url: string }): ReactElement;
+export declare const Tone: Context<string>;
+export declare function toTone(value: string): string;
+export declare const VERSION: string;`,
+  "node_modules/@acme/ui/index.mjs": `import { Children, cloneElement, createContext, isValidElement, useContext, useEffect, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+import { createPortal } from "react-dom";
+export const Tone = createContext("none");
+export const VERSION = "2";
+export const toTone = value => value;
+export function Provider({ tone = "light", children }) { useEffect(() => { document.title = tone; }); return jsx(Tone, { value: tone, children }); }
+export const Tab = ({ name, isActive, onPick, children }) => jsx("button", { type: "button", "aria-pressed": isActive, onClick: onPick, children: children ?? name });
+export function Tabs({ value: initial, gap, size, loop, items, legend, tabs, onPick, onOpen, onPress, component: Root = "div", children, ...rest }) {
+  const [value, setValue] = useState(initial);
+  const list = Children.map(children, child => isValidElement(child) && child.props.name ? cloneElement(child, { isActive: child.props.name === value, onPick: () => { setValue(child.props.name); onPick?.(child.props.name); onOpen?.(true); } })
+    : isValidElement(child) ? cloneElement(child, { className: [child.props.className, "extra"].join(" ") }) : jsx("i", { children: child }));
+  return jsxs(Root, { ...rest, "data-gap": typeof gap === "object" ? gap.base : typeof gap + gap, "data-tone": useContext(Tone), "data-count": Children.count(children), "data-items": items?.join(), "data-size": size, children: [legend && jsx("b", { children: legend }), list] });
+}
+export function Portal({ children }) { return createPortal(children, document.body); }
+export async function Loader({ url }) { await url; return null; }`
+};
+
+const program = `using Demo.Ui.Components; using Demo.Ui.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.RenderTree; using Microsoft.AspNetCore.Components.Web; using Microsoft.Extensions.DependencyInjection; using Microsoft.Extensions.Logging.Abstractions;
+await using Probe probe = new(new ServiceCollection().BuildServiceProvider());
+await probe.Dispatcher.InvokeAsync(async () => { var root = probe.BeginRenderingComponent(typeof(Page), ParameterView.Empty); await root.QuiescenceTask; Console.WriteLine(root.ToHtmlString()); await probe.Click("second"); Console.WriteLine(root.ToHtmlString()); await probe.Click("own"); Console.WriteLine(root.ToHtmlString()); });
+sealed class Page : ComponentBase
+{
+    string log = "";
+    protected override void BuildRenderTree(RenderTreeBuilder b)
+    {
+        b.OpenComponent<Provider>(0); b.AddComponentParameter(1, "Tone", "dark"); b.AddComponentParameter(2, "ChildContent", (RenderFragment)(c =>
+        {
+            c.OpenComponent<Tabs>(0); c.AddComponentParameter(1, "Value", "first"); c.AddComponentParameter(2, "Gap", "8"); c.AddComponentParameter(3, "Size", 2.5); c.AddComponentParameter(4, "Items", new[] { "a", "b" });
+            c.AddComponentParameter(5, "Legend", (RenderFragment)(l => l.AddMarkupContent(0, "<u>Legenda</u>"))); c.AddComponentParameter(6, "class", "tabs"); c.AddComponentParameter(7, "Style", "margin-top: 2px; --x: 1"); c.AddComponentParameter(8, "data-id", 7);
+            c.AddComponentParameter(9, "OnPick", EventCallback.Factory.Create<string?>(this, value => log += value)); c.AddComponentParameter(10, "OnOpen", EventCallback.Factory.Create<bool>(this, value => log += value));
+            c.AddComponentParameter(11, "ChildContent", (RenderFragment)(t =>
+            {
+                t.AddMarkupContent(0, "\\n    "); t.OpenComponent<Tab>(1); t.AddComponentParameter(2, "Name", "first"); t.CloseComponent(); t.AddMarkupContent(3, "\\n    ");
+                t.OpenComponent<Tab>(4); t.AddComponentParameter(5, "Name", "second"); t.AddComponentParameter(6, "ChildContent", (RenderFragment)(x => x.AddContent(0, "Segunda"))); t.CloseComponent();
+                t.AddMarkupContent(7, "<a class=\\"link\\" href=\\"/x?a=1&amp;b=2\\">Um &lt;b&gt;</a>\\n<hr>"); t.AddContent(8, "solto");
+                t.OpenElement(9, "input"); t.AddAttribute(10, "value", "v"); t.AddAttribute(11, "onclick", EventCallback.Factory.Create<MouseEventArgs>(this, _ => log += "!")); t.CloseElement();
+            })); c.CloseComponent();
+            c.OpenComponent<Tabs>(12); c.AddComponentParameter(13, "GapObject", new { @base = "sm" }); c.AddComponentParameter(14, "Component", "nav"); c.CloseComponent();
+        })); b.CloseComponent(); b.AddContent(20, log);
+    }
+}
+sealed class Probe(IServiceProvider services) : StaticHtmlRenderer(services, NullLoggerFactory.Instance)
+{
+    public Task Click(string target) => DispatchEventAsync(Find(target), null, new MouseEventArgs());
+    ulong Find(string target) { ulong result = 0; void Visit(int id) { var frames = GetCurrentRenderTreeFrames(id); string tag = ""; for (int i = 0; i < frames.Count; i++) { var f = frames.Array[i]; if (f.FrameType == RenderTreeFrameType.Element) tag = f.ElementName; if (f.FrameType == RenderTreeFrameType.Attribute && f.AttributeName == "onclick" && (target == "own") == (tag == "input")) result = f.AttributeEventHandlerId; if (f.FrameType == RenderTreeFrameType.Component) Visit(f.ComponentId); } } Visit(0); return result; }
+}`;
+
+function workspace(t) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "package-library-")));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  for (const [path, content] of Object.entries(source)) {
+    mkdirSync(dirname(join(root, "in", path)), { recursive: true });
+    writeFileSync(join(root, "in", path), content);
+  }
+  return { root, input: join(root, "in"), options: { packageName: "@acme/ui", provider: "Provider", output: join(root, "out"), name: "Demo.Ui" } };
+}
+
+test("a published package becomes a typed library that reads Blazor content", async t => {
+  const { root, input, options } = workspace(t);
+  const result = await convertPackage(input, options);
+  assert.equal(result.exitCode, 2, JSON.stringify(result.diagnostics));
+  assert.equal(result.isPromoted, true, JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.totals, { exports: 5, complete: 2, limited: 1, blocked: 2 });
+  assert.deepEqual(result.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code, line }) => `${code}:${line}`)]), [
+    ["Loader", "blocked", ["unsupported-script:16"]], ["Portal", "blocked", ["unsupported-react:15"]], ["Provider", "limited", ["unsupported-react:7"]], ["Tab", "complete", []], ["Tabs", "complete", []]]);
+  const tabs = readFileSync(join(root, "out/src/Demo.Ui/Components/Tabs.cs"), "utf8");
+  assert.deepEqual([...tabs.matchAll(/\[Parameter\] public (\S+) (\w+) /g)].map(match => match.slice(1).join(" ")), ["string? Value", "string? Gap", "object? GapObject", "double? Size", "bool? Loop", "object? Items",
+    "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component"]);
+  assert.match(readFileSync(join(root, "out/THIRD-PARTY-NOTICES.txt"), "utf8"), /@acme\/ui@2\.1\.0[\s\S]*MIT License/);
+  assert.equal(readFileSync(join(root, "out/src/Demo.Ui/wwwroot/demo-ui.css"), "utf8"), source["node_modules/@acme/ui/styles.css"]);
+
+  const app = join(root, "app");
+  mkdirSync(app);
+  writeFileSync(join(app, "Program.cs"), program);
+  writeFileSync(join(app, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NoWarn>BL0006</NoWarn></PropertyGroup>
+<ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /><ProjectReference Include="${join(root, "out/src/Demo.Ui/Demo.Ui.csproj")}" /></ItemGroup></Project>`);
+  const run = spawnSync("dotnet", ["run", "-c", "Release", "--project", app], { encoding: "utf8", windowsHide: true });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const html = (active, log) => `<div class="tabs" style="margin-top:2px;--x:1" data-id="7" data-gap="number8" data-tone="dark" data-count="6" data-items="a,b" data-size="2.5"><b><u>Legenda</u></b>` +
+    `<button type="button" aria-pressed="${active === "first"}">first</button><button type="button" aria-pressed="${active === "second"}">Segunda</button>` +
+    `<a class="link extra" href="/x?a=1&amp;b=2">Um &lt;b&gt;</a><hr class=" extra" /><i>solto</i><input value="v" class=" extra" /></div><nav data-gap="sm" data-tone="dark" data-count="0"></nav>${log}`;
+  const lines = run.stdout.trim().split(/\r?\n/);
+  const sorted = text => text.replace(/<(\w+)((?: [\w-]+="[^"]*")+)/g, (_, tag, attributes) => `<${tag} ${attributes.match(/[\w-]+="[^"]*"/g).sort().join(" ")}`).replaceAll(" />", ">").replaceAll('class=" extra"', 'class="extra"');
+  assert.deepEqual(lines.map(sorted), [html("first", ""), html("second", "secondTrue"), html("second", "secondTrue!")].map(sorted));
+
+  assert.equal((await convertPackage(input, options)).changes.files.added.length, 0);
+  writeFileSync(join(root, "out/src/Demo.Ui/Components/Tab.cs"), "edited");
+  const conflict = await convertPackage(input, options);
+  assert.deepEqual([conflict.exitCode, conflict.diagnostics.map(item => item.code)], [1, ["edited-file"]]);
+});
+
+test("package conversion rejects incomplete results and missing inputs", async t => {
+  const { root, input, options } = workspace(t);
+  const compile = () => { throw new Error("must not build"); };
+  assert.equal((await convertPackage(input, { ...options, isStrict: true, compile })).isPromoted, false);
+  assert.equal((await convertPackage(input, { ...options, provider: null, selection: ["Tab"], isStrict: true, isPreview: true, compile })).exitCode, 0);
+  assert.equal(existsSync(join(root, "out")), false);
+  const code = async change => { try { await convertPackage(input, { ...options, compile, ...change }); } catch (error) { return error.code; } };
+  assert.deepEqual([await code({ packageName: "absent" }), await code({ packageName: "../ui" }), await code({ selection: ["toTone"] }), await code({ name: "demo" }), await code({ output: join(input, "out") })],
+    ["missing-package", "invalid-package", "unknown-export", "invalid-name", "invalid-output"]);
+  rmSync(join(input, "node_modules/@types"), { recursive: true });
+  assert.equal(await code({}), "missing-types");
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, "cli.js"), "convert", input, "--out", join(root, "out"), "--name", "Demo", ...args], { encoding: "utf8", windowsHide: true });
+  assert.match(cli("--provider", "Provider").stderr, /Usage: convert/);
+  assert.match(cli("--package", "@acme/ui", "--no-js").stderr, /Usage: convert/);
+  assert.equal(JSON.parse(cli("--package", "@acme/ui").stdout).diagnostics[0].code, "missing-types");
+});

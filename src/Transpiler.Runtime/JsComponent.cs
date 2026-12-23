@@ -1,0 +1,93 @@
+using System.Collections;
+using System.Globalization;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Rendering;
+
+namespace Transpiler.Runtime;
+
+public abstract class JsComponent : ComponentBase
+{
+    [CascadingParameter] public JsScope? ScriptScope { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+
+    protected abstract object? ScriptType { get; }
+    protected abstract void WriteProps(JsObject props);
+
+    protected override void BuildRenderTree(RenderTreeBuilder builder) => JsRender.Value(builder, ToElement(null), ScriptScope);
+
+    internal JsElement ToElement(object? key)
+    {
+        JsObject props = new();
+        foreach ((string name, object value) in AdditionalAttributes ?? new Dictionary<string, object>())
+        {
+            _ = props.P(JsRender.PropertyName(name), JsEvents.Handler(value) ?? From(value));
+        }
+
+        object? attributeClass = props.Read("className");
+        WriteProps(props);
+        if (attributeClass is string css && props.Read("className") is string own && !ReferenceEquals(css, own))
+        {
+            _ = props.P("className", own + " " + css);
+        }
+
+        return new JsElement(ScriptType, key, props);
+    }
+
+    protected static void Set(JsObject props, string name, object? value)
+    {
+        if (value is not null)
+        {
+            _ = props.P(name, From(value));
+        }
+    }
+
+    protected static void SetText(JsObject props, string name, string? value, bool isNumeric) =>
+        Set(props, name, isNumeric && double.TryParse(value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double number) && Js.Str(number) == value ? number : value);
+
+    protected static void SetStyle(JsObject props, string? value)
+    {
+        if (value is not null)
+        {
+            _ = props.P("style", JsRender.ParseStyle(value));
+        }
+    }
+
+    protected static void SetEvent(JsObject props, string name, EventCallback<EventArgs> callback)
+    {
+        if (callback.HasDelegate)
+        {
+            _ = props.P(name, Js.Fn(name, args => { JsEvents.Track(callback.InvokeAsync((Js.Arg(args, 0) as JsEvent)?.Args ?? EventArgs.Empty)); return Js.Undefined; }));
+        }
+    }
+
+    protected static void SetEvent<T>(JsObject props, string name, EventCallback<T> callback, Func<object?, T> read)
+    {
+        if (callback.HasDelegate)
+        {
+            _ = props.P(name, Js.Fn(name, args => { JsEvents.Track(callback.InvokeAsync(read(Js.Arg(args, 0)))); return Js.Undefined; }));
+        }
+    }
+
+    protected static bool ReadFlag(object? value) => Js.True(value);
+    protected static double ReadNumber(object? value) => Js.ToNumber(value);
+    protected static string? ReadText(object? value) => Js.Nullish(value) ? null : Js.Str(value);
+    protected static object? ReadValue(object? value) => value switch
+    {
+        JsUndefined => null,
+        JsArray list => list.Items.Select(ReadValue).ToArray(),
+        JsFunction or JsMap or JsRegex or JsElement or JsEvent => value,
+        JsObject item => item.Names().ToDictionary(name => name, name => ReadValue(item.Read(name))),
+        _ => value
+    };
+
+    public static object? From(object? value) => value switch
+    {
+        null or string or bool or double or JsObject or JsUndefined => value,
+        RenderFragment fragment => JsContent.Read(fragment),
+        IConvertible number when Type.GetTypeCode(value.GetType()) is >= TypeCode.SByte and <= TypeCode.Decimal => number.ToDouble(CultureInfo.InvariantCulture),
+        IDictionary map => map.Keys.Cast<object>().Aggregate(new JsObject(), (item, key) => item.P(key, From(map[key]))),
+        IEnumerable list => Js.Arr(list.Cast<object?>().Select(From).ToArray()),
+        Delegate => throw new ArgumentException("Use Js.Fn to pass a function to a translated component."),
+        _ => value.GetType().GetProperties().Where(item => item.GetIndexParameters().Length == 0).Aggregate(new JsObject(), (item, property) => item.P(property.Name, From(property.GetValue(value))))
+    };
+}
