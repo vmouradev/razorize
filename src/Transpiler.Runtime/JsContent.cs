@@ -13,19 +13,19 @@ public static partial class JsContent
     static readonly HashSet<string> empty = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
     static readonly object? passthrough = Js.Fn("Content", args => Js.Get(args[0], "children"));
 
-    public static object? Read(RenderFragment fragment)
+    public static object? Read(RenderFragment fragment, IServiceProvider services)
     {
         using RenderTreeBuilder builder = new();
         builder.AddContent(0, fragment);
         ArrayRange<RenderTreeFrame> frames = builder.GetFrames();
-        return Combine(ReadRange(frames.Array, 0, frames.Count));
+        return Combine(ReadRange(frames.Array, 0, frames.Count, services));
     }
 
     static object? Combine(List<object?> items) => items.Count switch { 0 => Js.Undefined, 1 => items[0], _ => Js.Arr(items.ToArray()) };
     static JsElement Opaque(RenderFragment fragment, object? key = null) => new(passthrough, key, new JsObject().P("children", fragment));
     static bool IsLayout(string text) => text.Contains('\n') && string.IsNullOrWhiteSpace(text);
 
-    static List<object?> ReadRange(RenderTreeFrame[] frames, int start, int end)
+    static List<object?> ReadRange(RenderTreeFrame[] frames, int start, int end, IServiceProvider services)
     {
         List<object?> items = [];
         for (int index = start; index < end;)
@@ -43,15 +43,15 @@ public static partial class JsContent
                     break;
                 case RenderTreeFrameType.Region:
                     length = frame.RegionSubtreeLength;
-                    items.AddRange(ReadRange(frames, index + 1, index + length));
+                    items.AddRange(ReadRange(frames, index + 1, index + length, services));
                     break;
                 case RenderTreeFrameType.Element:
                     length = frame.ElementSubtreeLength;
-                    items.Add(ReadElement(frames, index, index + length));
+                    items.Add(ReadElement(frames, index, index + length, services));
                     break;
                 case RenderTreeFrameType.Component:
                     length = frame.ComponentSubtreeLength;
-                    items.Add(ReadComponent(frames, index, index + length));
+                    items.Add(ReadComponent(frames, index, index + length, services));
                     break;
                 default:
                     break;
@@ -63,7 +63,7 @@ public static partial class JsContent
         return items;
     }
 
-    static JsElement ReadElement(RenderTreeFrame[] frames, int start, int end)
+    static JsElement ReadElement(RenderTreeFrame[] frames, int start, int end, IServiceProvider services)
     {
         JsObject props = new();
         int index = start + 1;
@@ -84,7 +84,7 @@ public static partial class JsContent
             }
         }
 
-        return Host(frames[start].ElementName, frames[start].ElementKey, props, ReadRange(frames, index, end));
+        return Host(frames[start].ElementName, frames[start].ElementKey, props, ReadRange(frames, index, end, services));
     }
 
     static void AddAttribute(JsObject props, string name, object? value, string? updates) => _ = name switch
@@ -104,7 +104,7 @@ public static partial class JsContent
         return new JsElement(tag, key, props);
     }
 
-    static JsElement ReadComponent(RenderTreeFrame[] frames, int start, int end)
+    static JsElement ReadComponent(RenderTreeFrame[] frames, int start, int end, IServiceProvider services)
     {
         RenderTreeFrame owner = frames[start];
         RenderTreeFrame[] details = frames[(start + 1)..end];
@@ -112,6 +112,7 @@ public static partial class JsContent
         {
             JsComponent component = (JsComponent)Activator.CreateInstance(owner.ComponentType)!;
             ParameterView.FromDictionary(details.ToDictionary(item => item.AttributeName, item => (object?)item.AttributeValue)).SetParameterProperties(component);
+            component.ScriptServices = services;
             return component.ToElement(owner.ComponentKey);
         }
 

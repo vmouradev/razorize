@@ -25,7 +25,7 @@ public sealed class JsTag : ComponentBase, IDisposable
 
     internal async Task ChangeAsync(string name, object? value, Func<Task> send)
     {
-        (typedName, typed, typing) = (name, JsComponent.From(value), typing + 1);
+        (typedName, typed, typing) = (name, JsComponent.From(value, Services), typing + 1);
         try
         {
             await send();

@@ -484,24 +484,19 @@ export function createTranslator() {
         ? lambda(declaration.node, top, entry.name) : expression(declaration.node, top);
     const attached = declaration.attached.map(item => `_ = ${expression(item, top)};`);
     const own = temps.length ? `object? ${temps.map(item => `${item} = null`).join(", ")};` : "";
-    return `    static object? v${entry.id};
-    static int s${entry.id};
-    public static object? ${entry.id}
+    return `    object? v${entry.id};
+    bool s${entry.id};
+    public object? ${entry.id}
     {
-        get { if (System.Threading.Volatile.Read(ref s${entry.id}) != 2) I${entry.id}(); return v${entry.id}; }
+        get { if (!s${entry.id}) I${entry.id}(); return v${entry.id}; }
         set { _ = ${entry.id}; v${entry.id} = value; }
     }
-    static void I${entry.id}()
+    void I${entry.id}()
     {
-        lock (Js.Gate)
-        {
-            if (s${entry.id} != 0) return;
-            s${entry.id} = 1;
-            ${own}
-            v${entry.id} = ${value};
-            ${attached.join("\n            ")}
-            System.Threading.Volatile.Write(ref s${entry.id}, 2);
-        }
+        s${entry.id} = true;
+        ${own}
+        v${entry.id} = ${value};
+        ${attached.join("\n        ")}
     }`;
   }
 
@@ -516,7 +511,7 @@ export function createTranslator() {
       return [...byKey].map(item => entries.get(item));
     },
     resolve: (from, spec) => resolve(from, spec).file,
-    emit: (namespace, name, kept = entries.values()) => `#nullable enable\nusing Transpiler.Runtime;\nnamespace ${namespace};\npublic static class ${name}\n{\n${[...kept].map(item => item.code).join("\n")}\n}\n`,
+    emit: (namespace, name, kept = entries.values()) => `#nullable enable\nusing Transpiler.Runtime;\nnamespace ${namespace};\npublic sealed class ${name}\n{\n    public static ${name} For(System.IServiceProvider services) => JsLibrary.For<${name}>(services);\n${[...kept].map(item => item.code).join("\n")}\n}\n`,
     entries
   };
 }

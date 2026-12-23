@@ -67,7 +67,8 @@ app.Run();
 }
 public sealed class Host : ComponentBase
 {
-    protected override void BuildRenderTree(RenderTreeBuilder b) { b.OpenComponent<JsNode>(0); b.AddComponentParameter(1, "Type", Library.${id}); b.AddComponentParameter(2, "Props", new JsObject()); b.CloseComponent(); }
+    [Inject] private IServiceProvider Services { get; set; } = default!;
+    protected override void BuildRenderTree(RenderTreeBuilder b) { b.OpenComponent<JsNode>(0); b.AddComponentParameter(1, "Type", Library.For(Services).${id}); b.AddComponentParameter(2, "Props", new JsObject()); b.CloseComponent(); }
 }`;
 
 test("translated effects, refs and events act on the browser like the original", { timeout: 180000 }, async t => {
@@ -129,4 +130,9 @@ test("translated effects, refs and events act on the browser like the original",
   const actual = await run(address, expected.states);
   assert.deepEqual(expected.errors, []);
   assert.deepEqual(actual, expected, output);
+  const other = await browser.newPage();
+  await other.goto(address);
+  await other.waitForSelector("#loja");
+  await other.waitForTimeout(400);
+  assert.equal(await other.textContent("#loja"), "a", "Module state must not reach another user");
 });

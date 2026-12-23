@@ -483,7 +483,7 @@ const issues = translator.reach(entry).flatMap(item => item.issues);
 const code = translator.emit("MinhaUi", "Library");
 ```
 
-O componente fica em `Library.<entry.id>` e é usado com `<JsNode Type="..." Props="..." />`. `issues` traz arquivo, linha e motivo de cada construção sem tradução. O trecho correspondente lança uma exceção quando é executado.
+O componente fica em `Library.For(services).<entry.id>`, com o `IServiceProvider` injetado na página, e é usado com `<JsNode Type="..." Props="..." />`. `issues` traz arquivo, linha e motivo de cada construção sem tradução. O trecho correspondente lança uma exceção quando é executado.
 
 Ainda não há tradução para funções assíncronas, geradores, `this` e classes. `createPortal` não renderiza e aparece em `limits`.
 
@@ -495,7 +495,7 @@ Depois da renderização, `JsHost` executa em C# os efeitos, os `ref` e os handl
 - `addEventListener`, temporizadores, observadores, `useSyncExternalStore`, `useImperativeHandle`, `Activity` e handlers de captura funcionam. Campos com `value` ou `checked` mantêm o que foi digitado enquanto o evento é processado.
 - `preventDefault` e `stopPropagation` só têm ação no navegador quando o próprio handler os chama sempre, sem condição. Chamadas condicionais, como as que tratam uma tecla específica, chegam depois que o navegador já executou a ação padrão. Por isso, uma seta usada em um controle também pode rolar a página.
 - Movimentos do ponteiro e medidas dependem da latência da conexão com o servidor.
-- Variáveis de módulo do pacote original são estáticas em C#. No Blazor Server, o valor delas é compartilhado entre os usuários da aplicação. Não use a tradução em componentes que guardam dados de usuário nessas variáveis.
+- Cada conexão de usuário tem sua própria cópia das variáveis de módulo do pacote original, como cada aba do navegador na versão React. A pré-renderização usa uma cópia separada, descartada ao fim da requisição.
 
 ```powershell
 node --test src/Transpiler.Tsx/script-translator.test.js

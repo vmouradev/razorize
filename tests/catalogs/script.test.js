@@ -35,9 +35,10 @@ export const Counter = ({ start = 0, kept = start }) => { const [count, setCount
 `;
 const program = library => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure; using Microsoft.AspNetCore.Components.RenderTree; using Microsoft.Extensions.DependencyInjection; using Microsoft.Extensions.Logging.Abstractions;
 Console.OutputEncoding = System.Text.Encoding.UTF8;
-Dictionary<string, object?> components = new() { ${names.map(name => `["${name}"] = Library.${library[name]}`).join(", ")} };
+ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+Dictionary<string, object?> components = new() { ${names.map(name => `["${name}"] = Library.For(services).${library[name]}`).join(", ")} };
 Dictionary<string, string> output = [];
-await using Probe probe = new(new ServiceCollection().BuildServiceProvider());
+await using Probe probe = new(services);
 await probe.Dispatcher.InvokeAsync(async () =>
 {
     foreach ((string name, object? type) in components)
