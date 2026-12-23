@@ -7,6 +7,43 @@ namespace Transpiler.Json.Tests;
 
 public sealed class ComponentReaderTests
 {
+    private static string StructuredDocument() => $$$"""
+        {
+          "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],
+          "components":[{"id":"price","exportName":"Price","span":{{{SpanJson()}}},"diagnostics":[],
+            "parameters":[
+              {"name":"amount","kind":"number","isRequired":true,"defaultValue":{"kind":"absent"},"span":{{{SpanJson()}}}},
+              {"name":"user","kind":"data","isRequired":true,"defaultValue":{"kind":"absent"},"span":{{{SpanJson()}}}}
+            ],
+            "content":[{"kind":"expression","id":"price","span":{{{SpanJson()}}},"expression":{
+              "kind":"concat","left":{"kind":"number-text","name":"amount"},
+              "right":{"kind":"data-text","name":"user","path":"profile.names.0"}
+            }}]
+          }]
+        }
+        """;
+
+    [Fact]
+    public void ReadsNumberAndDataAsText()
+    {
+        var component = Assert.Single(Read(StructuredDocument()).Module.Components);
+        var concat = Assert.IsType<TextConcat>(Assert.IsType<ExpressionNode>(Assert.Single(component.Content)).Expression);
+        Assert.Equal(new NumberText("amount"), concat.Left);
+        Assert.Equal(new DataText("user", "profile.names.0"), concat.Right);
+    }
+
+    [Theory]
+    [InlineData("profile.names.0", "profile..0", "structure", ".right.path")]
+    [InlineData("\"number\"", "\"text\"", "type", ".left")]
+    [InlineData("\"data\"", "\"number\"", "type", ".right")]
+    [InlineData("\"user\",\"path\"", "\"missing\",\"path\"", "unknown-reference", ".right")]
+    public void RejectsInvalidTypedText(string original, string replacement, string code, string suffix)
+    {
+        var error = Assert.Throws<ComponentReadException>(() => Read(StructuredDocument().Replace(original, replacement)));
+        Assert.Equal(code, error.Code);
+        Assert.EndsWith(suffix, error.Path);
+    }
+
     private static string ToggleDocument() => $$$"""
         {
           "componentSchemaVersion":1,"expressionSchemaVersion":1,"diagnostics":[],

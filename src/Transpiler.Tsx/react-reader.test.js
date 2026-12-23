@@ -79,6 +79,18 @@ export function ActionButton({
   assert.equal(button.children[3].kind, "slot");
 });
 
+test("structured display paths require declared scalar leaves and fixed indices", () => {
+  const [card] = readReactComponents(`
+    interface Item { name: string; qty: number; visible: boolean }
+    export function Card(p: { rows: Item[]; key: number }) {
+      return <div title={p.rows[0].name}>{p.rows[1].qty}{p.rows[p.key].qty}{p.rows[0].visible}{p.rows[0].missing}{p.rows[0]}</div>
+    }`).components;
+  const root = card.content[0];
+  assert.deepEqual(root.attributes[0].value.expression, {kind:"data-text", name:"rows", path:"0.name"});
+  assert.deepEqual(root.children[0].expression, {kind:"data-text", name:"rows", path:"1.qty"});
+  assert.deepEqual(root.children.slice(1).map(n => n.kind), Array(4).fill("opaque"));
+});
+
 test("preserves attribute precedence with supported spread, optional rest override, computed keys, and unknown spread", () => {
   const source = `
 type KnownProps = {
@@ -171,7 +183,7 @@ export function Complex({
   onSave,
 }: {
   title: string;
-  count: number;
+  count: bigint;
   onClick?: () => void;
   onSave?: () => void;
 }) {
@@ -453,10 +465,10 @@ export { Fancy as Button };
   const fcParams = new Map(fc.parameters.map(p => [p.name, p]));
   assert.equal(fcParams.get("label").isRequired, true);
   assert.equal(fcParams.get("loading").kind, "flag");
-  assert.equal(fcParams.has("count"), false);
-  assert.ok(fc.diagnostics.some(d => d.code === "unsupported-prop-type"));
+  assert.equal(fcParams.get("count").kind, "number");
+  assert.ok(!fc.diagnostics.some(d => d.code === "unsupported-prop-type"));
   assert.ok(fc.diagnostics.some(d => d.code === "unknown-html-entity"));
-  assert.equal(fc.content[0].attributes[0].value.kind, "opaque");
+  assert.deepEqual(fc.content[0].attributes[0].value.expression, { kind: "number-text", name: "count" });
   assert.equal(fc.content[0].children[1].text, " m\u00B2 \u00BD &foo2;");
 
   const fwd = byExport.get("FwdComp");
@@ -465,8 +477,8 @@ export { Fancy as Button };
   assert.equal(fwd.parameters.find(p => p.name === "disabled").isRequired, false);
 
   const memoGen = byExport.get("MemoGeneric");
-  assert.ok(memoGen.diagnostics.some(d => d.code === "unsupported-prop-type"));
-  assert.equal(memoGen.content[0].attributes[0].value.kind, "opaque");
+  assert.ok(!memoGen.diagnostics.some(d => d.code === "unsupported-prop-type"));
+  assert.deepEqual(memoGen.content[0].attributes[0].value.expression, { kind: "number-text", name: "count" });
 
   const hookJsx = byExport.get("HookJsxHandler");
   assert.ok(hookJsx.diagnostics.some(d => d.code === "unknown-hook"));
@@ -587,9 +599,9 @@ export function SvgWithForeignObject() {
   const utilParams = new Map(withUtil.parameters.map(p => [p.name, p]));
   assert.equal(utilParams.get("label").isRequired, true);
   assert.equal(utilParams.get("loading").kind, "flag");
-  assert.equal(utilParams.has("count"), false);
+  assert.equal(utilParams.get("count").kind, "number");
   assert.equal(utilParams.has("extra"), false);
-  assert.ok(withUtil.diagnostics.some(d => d.code === "unsupported-prop-type"));
+  assert.ok(!withUtil.diagnostics.some(d => d.code === "unsupported-prop-type"));
   assert.equal(withUtil.diagnostics.some(d => d.code === "inferred-prop-type"), false);
   assert.equal(withUtil.content[0].children[1].kind, "slot");
 

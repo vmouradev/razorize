@@ -71,19 +71,30 @@ public static class ExpressionReader
 
             case "reference":
                 CheckFields(node, path, "kind", "name");
-                var field = Required(node, "name", path);
-                if (field.ValueKind != JsonValueKind.String || !JsonInput.IsIdentifier(field.GetString()!))
-                {
-                    throw Structure(path + ".name");
-                }
+                return new Reference<T>(ReadReference(node, parameters, typeof(T), path));
 
-                var name = field.GetString()!;
-                if (!parameters.TryGetValue(name, out var declared))
-                {
-                    throw new ExpressionReadException("unknown-reference", path);
-                }
+            case "number-text":
+                CheckFields(node, path, "kind", "name");
+                var number = new NumberText(ReadReference(node, parameters, typeof(double), path));
+                return number is Expression<T> numberText ? numberText : throw new ExpressionReadException("type", path);
 
-                return declared == typeof(T) ? new Reference<T>(name) : throw new ExpressionReadException("type", path);
+            case "data-text":
+                CheckFields(node, path, "kind", "name", "path");
+                var name = ReadReference(node, parameters, typeof(DataValue), path);
+                var memberPath = Required(node, "path", path);
+                if (memberPath.ValueKind != JsonValueKind.String)
+                {
+                    throw Structure(path + ".path");
+                }
+                try
+                {
+                    var data = new DataText(name, memberPath.GetString()!);
+                    return data is Expression<T> dataText ? dataText : throw new ExpressionReadException("type", path);
+                }
+                catch (ArgumentException)
+                {
+                    throw Structure(path + ".path");
+                }
 
             case "conditional":
                 CheckFields(node, path, "kind", "condition", "whenTrue", "whenFalse");
@@ -114,6 +125,23 @@ public static class ExpressionReader
             default:
                 throw Structure(path + ".kind");
         }
+    }
+
+    private static string ReadReference(JsonElement node, Dictionary<string, Type> parameters, Type expected, string path)
+    {
+        var field = Required(node, "name", path);
+        if (field.ValueKind != JsonValueKind.String || !JsonInput.IsIdentifier(field.GetString()!))
+        {
+            throw Structure(path + ".name");
+        }
+
+        var name = field.GetString()!;
+        if (!parameters.TryGetValue(name, out var declared))
+        {
+            throw new ExpressionReadException("unknown-reference", path);
+        }
+
+        return declared == expected ? name : throw new ExpressionReadException("type", path);
     }
 
     private static void CheckFields(JsonElement node, string path, params ReadOnlySpan<string> allowed)

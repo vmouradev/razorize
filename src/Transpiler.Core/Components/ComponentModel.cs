@@ -565,6 +565,8 @@ internal static class ComponentValidator
             {
                 ComponentParameterKind.Text => expectedType == typeof(string),
                 ComponentParameterKind.Flag => expectedType == typeof(bool),
+                ComponentParameterKind.Number => expectedType == typeof(double),
+                ComponentParameterKind.Data => expectedType == typeof(DataValue),
                 _ => false
             };
 
@@ -636,6 +638,10 @@ internal static class ComponentValidator
 
         public IEnumerable<(string Name, Type ExpectedType)> Visit<T>(Reference<T> reference) =>
             [(reference.Name, typeof(T))];
+
+        public IEnumerable<(string Name, Type ExpectedType)> Visit(NumberText number) => [(number.Name, typeof(double))];
+
+        public IEnumerable<(string Name, Type ExpectedType)> Visit(DataText data) => [(data.Name, typeof(DataValue))];
 
         public IEnumerable<(string Name, Type ExpectedType)> Visit<T>(ConditionalExpression<T> conditional) =>
             conditional.Condition.Accept(this)

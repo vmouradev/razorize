@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Transpiler.Core.Components;
+using Transpiler.Core.Expressions;
 
 namespace Transpiler.Json;
 
@@ -197,6 +198,14 @@ public static class ComponentReader
             {
                 expressionParameters.Add(name, typeof(bool));
             }
+            else if (kind == ComponentParameterKind.Number)
+            {
+                expressionParameters.Add(name, typeof(double));
+            }
+            else if (kind == ComponentParameterKind.Data)
+            {
+                expressionParameters.Add(name, typeof(DataValue));
+            }
 
             rawItems.Add((name, kind, isRequired, defaultValueElement, span, itemPath));
         }
@@ -226,6 +235,8 @@ public static class ComponentReader
         {
             "text" => ComponentParameterKind.Text,
             "flag" => ComponentParameterKind.Flag,
+            "number" => ComponentParameterKind.Number,
+            "data" => ComponentParameterKind.Data,
             "text-list" => ComponentParameterKind.TextList,
             "event" => ComponentParameterKind.Event,
             "flag-event" => ComponentParameterKind.FlagEvent,

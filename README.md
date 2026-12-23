@@ -28,6 +28,23 @@ $tsx | node src/Transpiler.Tsx/cli.js --component --source src/ActionButton.tsx 
 
 O leitor preserva ordem de precedência dos atributos (expandindo spreads com conjunto finito de chaves conhecido e mantendo spreads desconhecidos como opacos na posição original), conserva handlers de eventos (referência de parâmetro como `UiEvent` ou handler inline como `opaque-handler`), traduz `children` para `SlotNode("default")` traduz `useState` booleano para estado local e `useId` para um identificador por instância, diagnostica os demais hooks (`unknown-hook`), funções de renderização (`unknown-render-function`) e componentes importados externos (`external-component`) sem executar o módulo React.
 
+## Números e dados estruturados
+
+Em conteúdo JSX e atributos de texto, o leitor aceita números e caminhos estáticos até campos de texto ou número de um objeto ou lista tipada.
+
+```tsx
+export function Summary({ row, amount }: {
+  row?: { cells: { label: string }[] };
+  amount: number;
+}) {
+  return <span title={row?.cells[0]?.label}>{amount}</span>;
+}
+```
+
+O componente Blazor recebe `Amount` como `double` e `Row` como `System.Text.Json.JsonElement?`. O consumidor pode usar `JsonSerializer.SerializeToElement` para preparar o objeto. Os nomes dos campos diferenciam maiúsculas de minúsculas. Um caminho ausente produz texto vazio ou omite o atributo. Números usam ponto decimal mesmo com uma cultura que usa vírgula.
+
+O modelo de componentes v1 inclui os parâmetros `number` e `data` e as expressões de exibição `number-text` e `data-text`. O emissor inclui os métodos C# auxiliares nos componentes que declaram esses parâmetros. Chaves calculadas, acesso a métodos, valores padrão desses tipos e expressões aritméticas gerais continuam fora desse subconjunto.
+
 ## Gerar um componente Razor
 
 Execute na raiz com o SDK .NET 11 e Node.js. O exemplo gera um botão e salva o arquivo em uma nova pasta.
