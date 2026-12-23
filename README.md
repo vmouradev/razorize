@@ -261,7 +261,7 @@ Sem seleção, o inventário inclui todos os exports e as dependências da entra
 
 Use a grafia exata dos arquivos, inclusive no Windows. Se o arquivo pedido não existir, um import terminado em `.js` também procura `.ts` e `.tsx`, enquanto `.jsx` procura `.tsx`. Candidatos concorrentes geram `ambiguous-module`. Uma barra final indica uma busca pelo `index` do diretório.
 
-O relatório v1 lista `exports`, `selected`, versões de pacotes e `modules`. Cada módulo informa caminho relativo, leitor escolhido pela extensão, tamanho em bytes, revisão SHA-256 e dependências diretas. A lista inclui as dependências transitivas uma vez por caminho. O código de saída 1 indica falha ou diagnóstico, inclusive ciclo, ambiguidade, versão conflitante ou import ausente. Consulte `diagnostics` antes de consumir um inventário parcial.
+O relatório v1 lista `exports`, `selected`, versões de pacotes e `modules`. Cada módulo informa caminho relativo, leitor escolhido pela extensão, tamanho em bytes, revisão SHA-256 e dependências diretas. A lista inclui as dependências transitivas uma vez. Componentes e CSS idênticos da mesma versão de um pacote, instalados em pastas diferentes, contam como um só. O código de saída 1 indica falha ou diagnóstico, inclusive ciclo, ambiguidade, versão conflitante ou import ausente. Consulte `diagnostics` antes de consumir um inventário parcial.
 
 O suporte a HTML, Vue e CSS cobre referências literais simples em atributos, blocos de script e estilo, `@import` e `url()`. A análise ainda não resolve CommonJS, imports dinâmicos, plugins de bundlers ou todas as condições e padrões de `exports`.
 
@@ -381,6 +381,29 @@ A saída contém o projeto em `src/MinhaUI`, um consumidor de exemplo em `sample
 O comando compila tudo em uma pasta temporária, sem acessar a rede, e só então copia os arquivos para o destino. Se a compilação ou a cópia falhar, a versão anterior permanece. Arquivos que não vieram do conversor são preservados. Se um arquivo gerado foi editado, ou se um arquivo manual ocupa o mesmo caminho, a conversão para e informa `edited-file` ou `manual-file`. Arquivos gerados que deixaram de existir na origem são removidos quando não foram editados.
 
 O código de saída é 0 para conversão completa, 1 para falha de entrada, ferramenta ou conflito e 2 para cobertura incompleta. Com cobertura incompleta, somente os componentes convertidos entram na biblioteca, e `reports/conversion.json` lista os demais exports com o motivo. Pendências de licença não mudam o código de saída, mas deixam `isDistributable` falso.
+
+### Escolher exports e exigir conversão completa
+
+Sem filtro, todos os exports são convertidos. `--select` pode ser repetido e limita a conversão aos exports informados e ao que eles usam. `--strict` só grava a biblioteca se todos os exports escolhidos forem convertidos sem pendências.
+
+```powershell
+node src/Transpiler.Tsx/cli.js convert ./minha-biblioteca --out ./saida --name MinhaUI --select Button --select Card --strict
+```
+
+Uma coleção pode misturar React, Vue e HTML. A saída do comando e `reports/conversion.json` trazem os campos abaixo.
+
+| Campo | Conteúdo |
+|---|---|
+| `totals` | Contagem dos exports escolhidos, inclusive os bloqueados |
+| `omitted` | Exports deixados de fora por `--select` |
+| `included` | Componentes incluídos por dependência e os exports que os exigem em `requiredBy` |
+| `input` | Quantidade de arquivos lidos e total em bytes |
+| `dependencies` em cada export | Componentes usados direta ou indiretamente |
+| `blockedBy` em cada export | Caminho até a dependência que falhou, com código, arquivo e posição |
+
+Uma dependência comum é gerada uma vez, mesmo que a mesma versão do pacote esteja instalada em mais de uma pasta. Se ela falhar, somente os exports que a usam são bloqueados. Um arquivo importado apenas pelo efeito, como `import "./card.css"`, bloqueia os componentes daquele módulo quando não existe. Se o import estiver na entrada da biblioteca, bloqueia todos.
+
+Uma conversão parcial não substitui uma biblioteca que já tem o componente que agora falhou. O comando mantém a versão anterior, retorna 2 e informa `previous-version-kept`. Corrija a origem, escolha os exports com `--select` ou use outra pasta de saída. Um import ausente no mesmo arquivo de um export escolhido também impede a aprovação com `--strict`.
 
 Componentes podem usar outros definidos em arquivos diferentes da mesma biblioteca, inclusive por reexports, aliases de `tsconfig.json` e `export default`. Se um deles for bloqueado, os que dependem dele recebem `blocked-component`. Continuam bloqueados por `external-component` os componentes de pacotes ausentes, os usados por namespace, como `<UI.Button>`, e os que fazem parte de um ciclo de imports entre arquivos. Um componente interno, que não é exportado pela entrada, também é gerado quando outro precisa dele.
 
