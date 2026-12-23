@@ -128,11 +128,10 @@ function scopeIdentifiers(component, scope) {
   return names;
 }
 
-export async function convertResources(folder, { scope, isLinked = false }) {
+export async function convertResources(folder, { scope, isLinked = false, report = inventory(folder) }) {
   checkScope(scope);
   const root = realpathSync.native(folder);
   const files = localFiles(folder);
-  const report = inventory(folder);
   const diagnostics = [];
   const seen = new Set();
   function warn(code, source, message, line = 1, column = 1) {

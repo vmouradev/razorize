@@ -91,12 +91,14 @@ function internalName(source, exportName) {
   return normalize(name).startsWith(normalize(file)) ? name : file + "_" + name;
 }
 
+const identity = (source, { span }) => JSON.stringify([source, span.startLine, span.startColumn]);
+const isFramework = specifier => /^(?:react(?:-dom)?|vue|motion|framer-motion|motion-v)(?:\/|$)/.test(specifier);
+
 function mergeComponents(report, converted) {
   const documents = new Map(converted.components.map(({ source, document }, index) => [source, { document, prefix: `m${index}-` }]));
   const names = new Set(report.exports);
   const ids = new Map();
   const entries = [];
-  const identity = (source, { span }) => JSON.stringify([source, span.startLine, span.startColumn]);
   const locate = (source, id) => {
     const separator = id.lastIndexOf("#");
     const owner = separator < 0 ? source : id.slice(0, separator);
@@ -114,21 +116,31 @@ function mergeComponents(report, converted) {
     return id;
   }
 
-  const exported = report.exports.map(name => {
+  function find(name) {
     const origins = report.origins[name];
     const [source, original] = origins[0] ?? [report.entry];
     const component = origins.length === 1 &&
       documents.get(source)?.document.components.find(item => item.exportName === original);
+    return { source, component };
+  }
+  const exported = report.selected.map(name => {
+    const { source, component } = find(name);
     return component ? { name, source, component, id: add(source, component, name) } : { name, source };
   });
+
+  const publicNames = new Map();
+  for (const name of report.exports) {
+    const { source, component } = find(name);
+    if (component && !publicNames.has(identity(source, component))) publicNames.set(identity(source, component), name);
+  }
 
   for (const entry of entries) {
     for (const id of childIds(entry.component.content)) {
       const { source, component } = locate(entry.source, id);
       if (ids.has(identity(source, component))) continue;
       const stem = internalName(source, component.exportName);
-      let name = stem;
-      for (let suffix = 2; names.has(name); suffix++) name = stem + "_" + suffix;
+      let name = publicNames.get(identity(source, component)) ?? stem;
+      for (let suffix = 2; names.has(name) && !publicNames.has(identity(source, component)); suffix++) name = stem + "_" + suffix;
       names.add(name);
       add(source, component, name);
     }
@@ -139,7 +151,44 @@ function mergeComponents(report, converted) {
       return ids.get(identity(target.source, target.component));
     }), exportName
   }));
-  return { exported, components };
+  return { exported, components, isIncluded: (source, component) => ids.has(identity(source, component)) };
+}
+
+function withoutUnused(diagnostics, converted, isIncluded) {
+  const components = new Map(converted.components.map(({ source, document }) => [source, document.components]));
+  return diagnostics.filter(({ source, line, column }) => {
+    const isInside = ({ span }) => (span.startLine < line || (span.startLine === line && span.startColumn <= column)) &&
+      (span.endLine > line || (span.endLine === line && span.endColumn >= column));
+    const owners = (components.get(source) ?? []).filter(isInside);
+    return !owners.length || owners.some(component => isIncluded(source, component));
+  });
+}
+
+function blockMissingEffects(components, report) {
+  const modules = new Map(report.modules.map(item => [item.id, item]));
+  const owners = new Set(components.map(({ span }) => span.source));
+  for (const { code, source, detail } of report.missingEffects.filter(item => !isFramework(item.detail))) {
+    const affected = new Set([source]);
+    if (!owners.has(source)) for (const id of affected) modules.get(id)?.dependencies.forEach(item => affected.add(item));
+    for (const component of components.filter(({ span }) => affected.has(span.source))) {
+      component.diagnostics.push({ code, message: `'${source}' needs '${detail}', which is not available.`,
+        span: { source, startLine: 1, startColumn: 1, endLine: 1, endColumn: 1 } });
+    }
+  }
+}
+
+function dependencyPaths(root, components, issuesOf) {
+  const paths = new Map([[root, [root]]]);
+  const blockedBy = [];
+  for (const [id, path] of paths) {
+    const issues = issuesOf(id);
+    const names = path.map(item => components.get(item).exportName);
+    for (const { missing, ...issue } of issues) {
+      if (issue.code !== "blocked-component" && (missing || path.length > 1)) blockedBy.push({ path: missing ? [...names, missing] : names, ...issue });
+    }
+    for (const child of childIds(components.get(id).content)) if (!paths.has(child)) paths.set(child, [...path, child]);
+  }
+  return { dependencies: [...paths.keys()].slice(1), blockedBy };
 }
 
 function hasAttributeAt(value, source, line, column) {
@@ -190,6 +239,22 @@ function build(files) {
   }
 }
 
+async function select(folder, options, selection) {
+  const inspected = inventory(folder);
+  const all = await convertResources(folder, { ...options, report: inspected });
+  const report = withMarkup(inspected, all);
+  if (!selection.length) return { report: { ...report, selected: report.exports }, converted: all };
+  const selected = [...new Set(selection)].sort();
+  const unknown = selected.filter(name => !report.exports.includes(name));
+  if (unknown.length) fail("unknown-export", `The library does not export ${unknown.map(name => `'${name}'`).join(", ")}.`);
+  const names = selected.filter(name => inspected.exports.includes(name));
+  const partial = inventory(folder, names, { hasEffectsOnly: !names.length });
+  const isReached = name => report.origins[name].every(([source]) => partial.modules.some(({ id }) => id === source));
+  if (!selected.every(isReached)) return { report: { ...report, selected }, converted: all };
+  return { report: { ...report, ...partial, exports: report.exports, origins: report.origins, selected },
+    converted: await convertResources(folder, { ...options, report: partial }) };
+}
+
 function withMarkup(report, converted) {
   const names = new Set(report.exports);
   const origins = { ...report.origins };
@@ -205,7 +270,7 @@ function withMarkup(report, converted) {
   return { ...report, exports: [...names].sort(), origins };
 }
 
-export async function convertLibrary(folder, { output, name, isScriptAllowed = true, compile = build }) {
+export async function convertLibrary(folder, { output, name, isScriptAllowed = true, isStrict = false, selection = [], compile = build }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) {
     fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   }
@@ -213,16 +278,15 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   const namespace = name + ".Components";
   const root = realpathSync.native(folder);
   const target = outputFolder(root, output);
-  const inspected = inventory(folder);
-  const converted = await convertResources(folder, { scope, isLinked: true });
-  const report = withMarkup(inspected, converted);
-  const diagnostics = converted.diagnostics.filter(item =>
-    !(item.code === "missing-import" && /^(?:react(?:-dom)?|vue|motion|framer-motion|motion-v)(?:\/|$)/.test(item.message)));
+  const { report, converted } = await select(folder, { scope, isLinked: true }, selection);
+  const { exported, components, isIncluded } = mergeComponents(report, converted);
+  const found = converted.diagnostics.filter(item => !(item.code === "missing-import" && isFramework(item.message)));
+  const diagnostics = selection.length ? withoutUnused(found, converted, isIncluded) : found;
   if (report.styles.length && !converted.style && diagnostics.some(item => item.code === "invalid-css")) {
     return { exitCode: 1, isPromoted: false, diagnostics };
   }
 
-  const { exported, components } = mergeComponents(report, converted);
+  blockMissingEffects(components, report);
   blockBrokenResources(components, diagnostics);
   const emitted = emit(components, scope, namespace, isScriptAllowed);
   const byId = new Map(emitted.components.map(item => [item.componentId, item]));
@@ -230,6 +294,12 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   const moduleDiagnostics = new Map(converted.components.map(item => [item.source, item.document.diagnostics]));
   const describe = ({ code, message, span }) =>
     ({ code, origin: span.source, line: span.startLine, column: span.startColumn, reason: message });
+  const componentsById = new Map(components.map(item => [item.id, item]));
+  const issuesOf = id => (byId.get(id)?.diagnostics ?? []).map(describe).map(issue => {
+    const cause = issue.code === "external-component" &&
+      diagnostics.find(({ source, message }) => source === issue.origin && issue.reason.includes(`from '${message}'`));
+    return cause ? { ...issue, code: cause.code, missing: cause.message } : issue;
+  });
   const results = exported.map(({ name: exportName, source, id }) => {
     const item = byId.get(id);
     let issues = item?.diagnostics.map(describe);
@@ -244,11 +314,12 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
           : isSupported ? "The export is not a component that can be converted." : "This file type has no component reader."
       });
     }
+    const { dependencies, blockedBy } = item ? dependencyPaths(id, componentsById, issuesOf) : { dependencies: [], blockedBy: [] };
     return {
       export: exportName, component: item?.razorTypeName ?? null,
       file: item?.filePath ? `src/${name}/Components/${item.filePath}` : null,
       conversion: item?.status ?? "blocked", verification: "not-run",
-      parameters: item?.parameterMap ?? {},
+      parameters: item?.parameterMap ?? {}, dependencies: dependencies.map(key => componentsById.get(key).exportName).sort(), blockedBy,
       diagnostics: [...new Map(issues.map(issue => [JSON.stringify(issue), issue])).values()]
     };
   });
@@ -258,15 +329,22 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
     message: item.license ? `License '${item.license}' needs a manual review.` : "No license was found for this source."
   }));
   const allDiagnostics = [...diagnostics, ...licenses];
+  const roots = new Set(exported.map(({ id }) => id));
+  const included = components.filter(({ id }) => !roots.has(id));
   const complete = results.filter(item => item.conversion === "complete").length;
   const conversion = {
     schemaVersion: 1, library: { name, namespace, scope, source: report.name, version: report.version },
     totals: { exports: results.length, complete, blocked: results.length - complete },
+    omitted: report.exports.filter(item => !report.selected.includes(item)),
+    included: included.map(({ id, exportName, span }) => ({ component: byId.get(id)?.razorTypeName ?? exportName, origin: span.source,
+      conversion: byId.get(id)?.status ?? "blocked", requiredBy: results.filter(item => item.dependencies.includes(exportName)).map(item => item.export) })),
+    input: { files: report.modules.length, bytes: report.bytes },
     isDistributable: allDiagnostics.length === 0, exports: results, diagnostics: allDiagnostics
   };
   const isPartial = complete < results.length || diagnostics.some(item => !licenseCodes.has(item.code));
-  const summary = { totals: conversion.totals, isDistributable: conversion.isDistributable, exports: results };
-  if (!complete) return { exitCode: 2, isPromoted: false, ...summary, diagnostics: allDiagnostics };
+  const { totals, omitted, input, isDistributable } = conversion;
+  const summary = { totals, omitted, included: conversion.included, input, isDistributable, exports: results };
+  if (!complete || (isStrict && isPartial)) return { exitCode: 2, isPromoted: false, ...summary, diagnostics: allDiagnostics };
 
   const files = new Map();
   const write = (path, content) => files.set(path, Buffer.isBuffer(content) ? content : Buffer.from(content.replaceAll("\r\n", "\n")));
@@ -311,6 +389,13 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
 
   const plan = planPromotion(target, files, lockFile);
   if (plan.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: plan.conflicts };
+  const lost = results.filter(item => item.conversion !== "complete" && plan.stale.includes(`${library}Components/${item.component ?? item.export}.razor`));
+  if (lost.length) {
+    return { exitCode: 2, isPromoted: false, ...summary, diagnostics: [...allDiagnostics, ...lost.map(item => ({
+      code: "previous-version-kept", source: item.export,
+      message: "The current library has this component and the new conversion does not. Fix it, or select the exports to keep."
+    }))] };
+  }
   const failures = compile(files);
   if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
   const again = planPromotion(target, files, lockFile);
