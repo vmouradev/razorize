@@ -95,6 +95,25 @@ ${program}
   return run.stdout.trim().split(/\r?\n/);
 }
 
+test("structured values render indexed fields and invariant numbers without changing simple components", t => {
+  const result = emit(read(`
+    export function Price({row: item,amount}:{row?:{cells:{label:string}[]};amount:number}) {
+      return <span title={item?.cells[0]?.label}>{amount}</span>
+    }
+    export function Plain(){return <b>ok</b>}
+  `));
+  assert.doesNotMatch(result.files.find(f => f.relativePath === "Plain.razor").content, /JsonElement|__Data|__Number/);
+  assert.deepEqual(render(t, result, `
+    System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("pt-BR");
+    foreach (var row in new object[] { new { cells = new[] { new { label = "<a>" } } }, new { cells = Array.Empty<object>() } })
+    {
+        var values = new Dictionary<string, object?> {
+            ["Row"] = System.Text.Json.JsonSerializer.SerializeToElement(row), ["Amount"] = 1.25
+        };
+        Console.WriteLine((await renderer.RenderComponentAsync<Price>(ParameterView.FromDictionary(values))).ToHtmlString());
+    }`), ['<span title="&lt;a&gt;">1.25</span>', '<span>1.25</span>']);
+});
+
 test("local flags initialize once and typed callbacks support Blazor binding", t => {
   const result = emit(read(`import { useState } from "react";
     export function Local({initial=true}:{initial?:boolean}) {
