@@ -26,6 +26,8 @@ O primeiro teste também percorre painéis expansíveis por Tab, Shift+Tab, Ente
 
 Para o roteiro manual, abra um painel convertido e repita os passos com um leitor de tela. Confira se o nome, o estado expandido e a ordem de Tab são anunciados como na origem e se o foco continua visível.
 
+`npm run test:motion` executa a Motion e o `motion.js` com o mesmo relógio e os mesmos gestos e compara a posição a cada quadro, com tolerância de 0,5 px. Ele cobre interrupção, cancelamento, redimensionamento, toque e 50 montagens.
+
 Outro teste executa `convert`, remove a pasta de origem, inicia a galeria gerada e confere no navegador o tema, os recursos e a troca de estado.
 
 Os testes fazem duas preparações em diretórios temporários distintos, com a mesma instalação de dependências. Comparam os nove hashes SHA-256 e exercitam as três implementações nos temas claro e escuro. Cada página recebe os arquivos em memória via Playwright, com rede offline e service workers bloqueados. O roteiro confere texto, cor de fundo, expansão, foco, teclado, clique e desativação da animação com movimento reduzido.
@@ -65,9 +67,9 @@ Abra `artifacts/<execução>/report.json` para ver ambiente, hashes, limites, ca
 | Design | Temas, larguras, variantes, foco, hover e estado desabilitado, com verificação dos controles externos |
 | Interação | Abertura, interrupção, fechamento, teclado, toque ou mouse, alteração pelo pai e instâncias simultâneas |
 
-Os planos ficam em [plans.js](proofs/plans.js). A pasta `proofs` acrescenta o item `Option`, com variante, estado desabilitado e valor controlado pelo pai, e o item `Pulse`, com transição, `@keyframes` e `animate` interrompidos no meio. Os templates HTML não têm parâmetros, por isso a versão HTML usa um template para cada variante. Os relatórios ficam em `artifacts/proofs`.
+Os planos ficam em [plans.js](proofs/plans.js). A pasta `proofs` acrescenta o item `Option`, com variante, estado desabilitado e valor controlado pelo pai, e o item `Pulse`, com transição, `@keyframes` e `animate` interrompidos no meio. Em React e Vue há também `Magnet`, um botão magnético com mola, e `Slider`, com arraste limitado, inércia e retorno à origem. Os templates HTML não têm parâmetros, por isso a versão HTML usa um template para cada variante. Os relatórios ficam em `artifacts/proofs`.
 
-`npm run test:verify` provoca falhas de cor, animação, transição, evento duplicado, vazamento de CSS, referência instável e arquivo editado, e confere o código de saída de cada uma.
+`npm run test:verify` provoca falhas de cor, animação, transição, evento duplicado, mola, soltura, recurso não liberado, vazamento de CSS, referência instável e arquivo editado, e confere o código de saída de cada uma.
 
 ## Integridade e origem
 

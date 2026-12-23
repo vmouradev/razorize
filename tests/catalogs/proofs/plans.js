@@ -20,10 +20,34 @@ const pulse = {
     ]
   }]
 };
+const hold = (point, count) => Array(count).fill(point);
+const flick = [[10, 2], [30, 6], [60, 10], [100, 14]];
+const magnet = {
+  name: "Magnet",
+  cases: [{
+    name: "pointer",
+    steps: [
+      { name: "focus", press: "Tab" }, { name: "followed", hover: "button", path: hold([40, 10], 40) },
+      { name: "returned", hover: "button", path: [...hold([30, -10], 8), ...hold([260, 200], 3), ...hold([-20, 6], 6), [260, 200]] }
+    ]
+  }]
+};
+const slider = {
+  name: "Slider",
+  cases: [{
+    name: "drag",
+    steps: [
+      { name: "held", drag: ".thumb >> nth=0", path: [[8, 0], [30, 4], ...hold([90, 9], 20)] },
+      { name: "limit", drag: ".thumb >> nth=0", path: [[60, 0], [180, 0], [300, 0], [340, 0]] },
+      { name: "momentum", drag: ".thumb >> nth=0", path: flick.map(([x, y]) => [-x, y]) },
+      { name: "returned", drag: ".return", path: flick }, { name: "clicked", drag: ".return", path: [[1, 1]] }
+    ]
+  }]
+};
 const still = (name, exportName) => ({ name, export: exportName, cases: [{ name: "static", steps: [{ name: "focus", press: "Tab" }] }] });
 
 const properties = [
-  card, activity, pulse,
+  card, activity, pulse, magnet, slider,
   {
     name: "ActionButton",
     cases: [{

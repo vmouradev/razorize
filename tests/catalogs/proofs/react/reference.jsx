@@ -8,7 +8,8 @@ const instances = verify.instances.map(values => ({ ...values }));
 const root = createRoot(document.querySelector("[data-verify]"));
 const handlers = index => ({
   ActionButton: { toggle: () => verify.emit(index, "toggle") },
-  Option: { onSelectedChange: value => verify.emit(index, "onSelectedChange", value) }
+  Option: { onSelectedChange: value => verify.emit(index, "onSelectedChange", value) },
+  Slider: { onDrop: () => verify.emit(index, "onDrop") }
 })[verify.item];
 
 function draw() {

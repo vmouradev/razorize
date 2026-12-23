@@ -5,7 +5,8 @@ const { verify } = window;
 const instances = reactive(verify.instances.map(values => ({ ...values })));
 const handlers = index => ({
   ActionButton: { onToggle: () => verify.emit(index, "onToggle") },
-  Option: { "onUpdate:selected": value => verify.emit(index, "onSelectedChanged", value) }
+  Option: { "onUpdate:selected": value => verify.emit(index, "onSelectedChanged", value) },
+  Slider: { onDrop: () => verify.emit(index, "onDrop") }
 })[verify.item];
 
 document.addEventListener("panel-toggle", event => verify.emit(0, "onPanelToggle", event.detail));
