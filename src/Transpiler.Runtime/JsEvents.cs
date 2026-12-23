@@ -107,6 +107,8 @@ public static class JsEvents
         string other => other.ToLowerInvariant()
     };
 
+    public static bool IsTyping(string tag, JsElement element) => tag == "textarea" || (tag == "input" && Js.Str(element.Props.Read("type")) is not ("checkbox" or "radio" or "file"));
+
     public static void Add(RenderTreeBuilder builder, string tag, JsElement element, JsTag? owner, string name, object? handler)
     {
         if (handler is not JsFunction function || IsCapture(name))
@@ -115,7 +117,7 @@ public static class JsEvents
         }
 
         string type = name[2..].ToLowerInvariant();
-        bool isTyping = tag == "textarea" || (tag == "input" && Js.Str(element.Props.Read("type")) is not ("checkbox" or "radio" or "file"));
+        bool isTyping = IsTyping(tag, element);
         string attribute = name switch
         {
             "onChange" when isTyping => "oninput",

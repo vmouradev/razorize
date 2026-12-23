@@ -9,6 +9,7 @@ const starts = new WeakMap();
 const ends = new WeakMap();
 const nativePath = Event.prototype.composedPath;
 const paths = new WeakMap();
+const typing = new WeakMap();
 const styles = new WeakMap();
 
 function pathOf(event) {
@@ -46,6 +47,23 @@ function writeStyle(style, element, name, write) {
   values.set(property, { base, value: read() });
   watcher.takeRecords();
   return result;
+}
+
+const nativeValue = element => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");
+
+function trackTyping(element) {
+  if (!element || typing.has(element)) return;
+  const { get, set } = nativeValue(element);
+  typing.set(element, 0);
+  element.addEventListener("input", () => typing.set(element, typing.get(element) + 1), { capture: true });
+  Object.defineProperty(element, "value", { configurable: true, get, set(value) { if (typing.get(element) === 0) set.call(element, value); } });
+}
+
+function settleTyping(element, value) {
+  if (!element) return;
+  const pending = Math.max(0, typing.get(element) - 1);
+  typing.set(element, pending);
+  if (pending === 0 && element.value !== value) nativeValue(element).set.call(element, value);
 }
 
 function openPortal(id, slot, target) {
@@ -203,9 +221,15 @@ export function connect(host, events) {
     if (kind === "event") return last.get(name);
     if (kind === "open") return openPortal(name, find("b" + name), find(id));
     if (kind === "close") return closePortal(name);
+    if (kind === "track") return trackTyping(find(id));
+    if (kind === "settle") return settleTyping(find(id), args[0]);
     if (kind === "new") return new window[name](...args.map(unpack));
     const target = find(id);
     if (target === undefined || target === null || name === "unobserve" && !find(args[0]?.h)) return undefined;
+    if (typing.get(target) > 0 && (kind === "set" && name === "value" || name.startsWith("setSelection"))) {
+      if (typing.get(target) > 1) return undefined;
+      if (kind === "set") return nativeValue(target).set.call(target, unpack(args[0]));
+    }
     if (id.endsWith("/style") && (kind === "set" && name !== "cssText" || /^(set|remove)Property$/.test(name))) {
       const write = () => kind === "set" ? void (target[name] = unpack(args[0])) : target[name](...args.map(unpack));
       return writeStyle(target, find(id.slice(0, -6)), kind === "set" ? name : args[0], write);

@@ -196,4 +196,16 @@ test("translated effects, refs and events act on the browser like the original",
   await other.waitForSelector("#loja");
   await other.waitForTimeout(400);
   assert.equal(await other.textContent("#loja"), "a", "Module state must not reach another user");
+  const distant = await browser.newPage();
+  await distant.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), 70)); });
+  await distant.goto(address);
+  await distant.waitForSelector("#loja");
+  await distant.waitForTimeout(1500);
+  for (const delay of [180, 210]) {
+    await distant.click("#maiuscula");
+    await distant.keyboard.press("Control+A");
+    await distant.keyboard.type("abcdefghijkl", { delay });
+    await distant.waitForTimeout(1500);
+    assert.equal(await distant.inputValue("#maiuscula"), "ABCDEFGHIJKL", `A slow connection must not drop text typed every ${delay} ms`);
+  }
 });
