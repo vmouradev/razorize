@@ -290,6 +290,7 @@ public sealed class JsHost
     public void Write(JsRemote target, string name, object? value) => Queue(new("set", target.Id, name, [Pack(value)], false));
     public void Open(string slot, JsRemote target) => Queue(new("open", target.Id, slot, [], false));
     public void TrackTyping(JsRemote field) => Queue(new("track", field.Id, "", [], false));
+    public void EnterTyping(JsRemote field, string type) => Queue(new("enter", field.Id, type, [], false));
     public void SettleTyping(JsRemote field, string value) => Queue(new("settle", field.Id, "", [value], false));
     public void Close(string slot) => Queue(new("close", "", slot, [], false));
     public void Report(string message) => Queue(new("call", "window/console", "error", [message], false));

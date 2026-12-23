@@ -22,6 +22,14 @@ public sealed class JsTag : ComponentBase, IDisposable
 
     internal JsHost? Host { get; private set; }
     internal JsRemote? Node => reference.Id is null ? null : Host?.Remote("b" + reference.Id, ["HTMLElement", "Element", "Node", "EventTarget"]);
+    internal void Enter(string type)
+    {
+        if (trackedId is not null && type is ("change" or "input" or "keydown" or "blur"))
+        {
+            Host!.EnterTyping(Node!, type is "keydown" or "blur" ? type : "input");
+        }
+    }
+
     internal object? Current(string name, object? value) => typing > 0 && name == typedName ? typed : value;
 
     internal async Task ChangeAsync(string name, object? value, Func<Task> send)

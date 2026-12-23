@@ -58,6 +58,17 @@ const Floating = () => {
       jsx("button", { id: "parar", onClick: event => { event.stopPropagation(); hear("parar")(); }, children: "parar" }), items.length > 3 && jsx("em", { children: "fim" })] }), target),
     jsx("output", { id: "ouvidos", ref: anchor, children: heard.join() }), jsx("output", { id: "lugar", children: place })] });
 };
+const Caret = () => {
+  const [text, setText] = useState("");
+  const change = event => {
+    const { target } = event, { value, selectionStart } = target, next = value.replace(/\\D/g, "");
+    target.value = next;
+    target.focus();
+    target.setSelectionRange(selectionStart, selectionStart);
+    setText(next + (target.selectionStart === selectionStart && value.length === selectionStart ? "" : "!"));
+  };
+  return jsxs("div", { children: [jsx("input", { id: "cursor", value: text, onKeyDown: () => {}, onChange: change }), jsx("input", { id: "seguinte" }), jsx("output", { id: "digitado", children: text })] });
+};
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
@@ -94,7 +105,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -201,6 +212,12 @@ test("translated effects, refs and events act on the browser like the original",
   await distant.goto(address);
   await distant.waitForSelector("#loja");
   await distant.waitForTimeout(1500);
+  await distant.click("#cursor");
+  await distant.keyboard.type("12345678", { delay: 50 });
+  await distant.keyboard.press("Tab");
+  await distant.waitForFunction(() => document.querySelector("#digitado").textContent.length === 8, null, { timeout: 8000 }).catch(() => {});
+  await distant.waitForTimeout(500);
+  assert.deepEqual(await distant.evaluate(() => [document.querySelector("#cursor").value, document.querySelector("#digitado").textContent, document.activeElement.id]), ["12345678", "12345678", "seguinte"], "Each key must see the field as it was when it was pressed");
   for (const delay of [180, 210]) {
     await distant.click("#maiuscula");
     await distant.keyboard.press("Control+A");

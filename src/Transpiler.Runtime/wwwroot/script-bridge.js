@@ -10,6 +10,9 @@ const ends = new WeakMap();
 const nativePath = Event.prototype.composedPath;
 const paths = new WeakMap();
 const typing = new WeakMap();
+let left = null;
+for (const type of ["click", "keydown"]) window.addEventListener(type, () => { left = null; }, { capture: true, passive: true });
+const fieldState = new Set(["value", "selectionStart", "selectionEnd"]);
 const styles = new WeakMap();
 
 function pathOf(event) {
@@ -51,19 +54,52 @@ function writeStyle(style, element, name, write) {
 
 const nativeValue = element => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");
 
+const isBehind = field => field?.now && field.queue.some(item => item.type === "input");
+
+const read = (target, name) => fieldState.has(name) && isBehind(typing.get(target)) ? typing.get(target).now[name] : target[name];
+
 function trackTyping(element) {
   if (!element || typing.has(element)) return;
   const { get, set } = nativeValue(element);
-  typing.set(element, 0);
-  element.addEventListener("input", () => typing.set(element, typing.get(element) + 1), { capture: true });
-  Object.defineProperty(element, "value", { configurable: true, get, set(value) { if (typing.get(element) === 0) set.call(element, value); } });
+  const field = { queue: [], now: null, isActive: false };
+  typing.set(element, field);
+  for (const type of ["keydown", "input"]) element.addEventListener(type, () => {
+    field.queue.push({ type, value: element.value, selectionStart: element.selectionStart, selectionEnd: element.selectionEnd });
+    if (field.queue.length > 200) field.queue.shift();
+  }, { capture: true });
+  element.addEventListener("focusout", () => { left = element; });
+  element.addEventListener("focusin", () => { left = null; });
+  Object.defineProperty(element, "value", { configurable: true, get, set(value) { if (!field.isActive && !field.queue.some(item => item.type === "input")) set.call(element, value); } });
+}
+
+function enterTyping(element, type) {
+  const field = typing.get(element);
+  if (!field) return;
+  if (type === "blur") { left = null; return; }
+  const index = field.queue.findIndex(item => item.type === type);
+  field.now = index < 0 ? null : field.queue.splice(0, index + 1).at(-1);
+  field.isActive = type === "input";
 }
 
 function settleTyping(element, value) {
-  if (!element) return;
-  const pending = Math.max(0, typing.get(element) - 1);
-  typing.set(element, pending);
-  if (pending === 0 && element.value !== value) nativeValue(element).set.call(element, value);
+  const field = typing.get(element);
+  if (!field) return;
+  field.isActive = false;
+  if (element.value !== value) element.value = value;
+}
+
+const isLateFocus = element => {
+  const field = typing.get(element);
+  return field && document.activeElement !== element && (left === element || field.isActive || field.queue.some(item => item.type === "input"));
+};
+
+function writeTyping(element, kind, name, args) {
+  const field = typing.get(element);
+  if (kind === "set" && name === "value" && !isBehind(field)) nativeValue(element).set.call(element, args[0]);
+  else if (!isBehind(field)) return false;
+  else if (kind === "set") field.now[name] = args[0];
+  else [field.now.selectionStart, field.now.selectionEnd] = args;
+  return true;
 }
 
 function openPortal(id, slot, target) {
@@ -196,7 +232,7 @@ export function connect(host, events) {
 
   function evaluate(target, key) {
     const [kind, name, detail] = key.split("\0");
-    if (kind === "get") return target[name];
+    if (kind === "get") return read(target, name);
     if (kind === "has") return name in target;
     if (kind === "call") return target[name](...JSON.parse(detail).map(unpack));
     const style = getComputedStyle(target, detail || null);
@@ -222,20 +258,19 @@ export function connect(host, events) {
     if (kind === "open") return openPortal(name, find("b" + name), find(id));
     if (kind === "close") return closePortal(name);
     if (kind === "track") return trackTyping(find(id));
+    if (kind === "enter") return enterTyping(find(id), name);
     if (kind === "settle") return settleTyping(find(id), args[0]);
     if (kind === "new") return new window[name](...args.map(unpack));
     const target = find(id);
     if (target === undefined || target === null || name === "unobserve" && !find(args[0]?.h)) return undefined;
-    if (typing.get(target) > 0 && (kind === "set" && name === "value" || name.startsWith("setSelection"))) {
-      if (typing.get(target) > 1) return undefined;
-      if (kind === "set") return nativeValue(target).set.call(target, unpack(args[0]));
-    }
+    if (name === "focus" && isLateFocus(target)) return undefined;
+    if (typing.has(target) && (kind === "set" && fieldState.has(name) || name === "setSelectionRange") && writeTyping(target, kind, name, args.map(unpack))) return undefined;
     if (id.endsWith("/style") && (kind === "set" && name !== "cssText" || /^(set|remove)Property$/.test(name))) {
       const write = () => kind === "set" ? void (target[name] = unpack(args[0])) : target[name](...args.map(unpack));
       return writeStyle(target, find(id.slice(0, -6)), kind === "set" ? name : args[0], write);
     }
     switch (kind) {
-      case "get": return target[name];
+      case "get": return read(target, name);
       case "set": target[name] = unpack(args[0]); return undefined;
       case "has": return name in target;
       default: return name === "composedPath" ? pathOf(target) : target[name](...args.map(unpack));

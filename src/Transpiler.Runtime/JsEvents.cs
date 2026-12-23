@@ -136,7 +136,11 @@ public static class JsEvents
                 return Run(() => function.Body([new JsEvent(type, args, element.Props, null)]));
             }
 
-            Task Send() => host.HandleAsync(() => host.Dispatch(source, owner.Path, owner.Element?.Props.Read(name) as JsFunction ?? function, new JsEvent(source, args, element.Props, owner.Node)));
+            Task Send() => host.HandleAsync(() =>
+            {
+                owner.Enter(source);
+                host.Dispatch(source, owner.Path, owner.Element?.Props.Read(name) as JsFunction ?? function, new JsEvent(source, args, element.Props, owner.Node));
+            });
             return isControlled && args is ChangeEventArgs change ? owner.ChangeAsync(controlled!, change.Value, Send) : Send();
         }));
         if (isControlled)
