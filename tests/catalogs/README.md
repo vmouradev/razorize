@@ -63,6 +63,26 @@ Abra `artifacts/<execução>/report.json` para ver ambiente, hashes, limites, ca
 
 `node proofs/run.js --svelte-only` testa os cinco controles Svelte em `artifacts/svelte-proof`. A referência usa a versão do compilador instalada na ferramenta. O teste cobre composição, estado, teclado, eventos, foco, estilos e variantes. Os controles de mola, ponteiro e arraste das outras tecnologias ficam fora dessa prova.
 
+## Custos da galeria
+
+Depois de instalar as dependências e compilar o emissor, execute na pasta `tests/catalogs`
+
+```sh
+node --test proofs/performance.test.js
+node proofs/performance.js
+```
+
+O segundo comando prepara os quatro catálogos em uma pasta temporária, executa `convert` e `inspect`, compila cada consumidor em Release e mede três páginas novas por servidor em Chromium. O JSON registra a revisão do inventário e os imports ausentes. As amostras de React e Vue usam imports de framework e movimento reconhecidos pelo conversor, sem instalar essas dependências na origem temporária. Nesse caso o inventário retorna 1 e os módulos ausentes continuam visíveis.
+
+| Campo | Interpretação |
+| --- | --- |
+| `dllBytes` | Bytes da DLL da biblioteca gerada, sem o host e o runtime |
+| `assetBytes` | Soma dos arquivos estáticos da biblioteca sem compressão |
+| `startupMs` | Da navegação até a confirmação de abertura do painel após o primeiro clique, incluindo a conexão local ao Blazor Server |
+| `estimatedMissed` | Intervalos de quadro estimados como perdidos em 120 intervalos de `requestAnimationFrame` durante quatro alternâncias, usando a mediana da própria execução como período |
+
+A primeira página inclui o aquecimento do servidor. As demais reutilizam o processo. A estimativa de quadros perde sensibilidade quando a frequência cai uniformemente. Os resultados dependem da carga da máquina e servem para investigar diferenças entre execuções no mesmo ambiente.
+
 | Prova | O que é exercitado |
 | --- | --- |
 | Catálogo | Todos os exports, parâmetros e eventos de cada biblioteca, em um consumidor Blazor gerado do zero |
