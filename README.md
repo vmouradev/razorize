@@ -485,7 +485,7 @@ const code = translator.emit("MinhaUi", "Library");
 
 O componente fica em `Library.<entry.id>` e é usado com `<JsNode Type="..." Props="..." />`. `issues` traz arquivo, linha e motivo de cada construção sem tradução. O trecho correspondente lança uma exceção quando é executado.
 
-Ainda não há tradução para funções assíncronas, geradores, `this`, classes e APIs do navegador. Efeitos são ignorados, `createPortal` não renderiza e os eventos recebem apenas `preventDefault` e `stopPropagation` sem ação. O comando `convert` ainda não usa este caminho.
+Ainda não há tradução para funções assíncronas, geradores, `this`, classes e APIs do navegador. Efeitos são ignorados, `createPortal` não renderiza, `preventDefault` e `stopPropagation` não têm ação no navegador e `ref` não recebe o elemento.
 
 ```powershell
 node --test src/Transpiler.Tsx/script-translator.test.js
@@ -494,6 +494,34 @@ node --test tests/catalogs/script.test.js
 ```
 
 O primeiro teste compara os valores calculados pelo Node e pelo C#. O segundo compara o HTML do React e do Blazor, incluindo a atualização de estado após cliques.
+
+### Converter um pacote npm
+
+Com `--package`, o comando `convert` usa essa tradução. A pasta de entrada é um projeto com o pacote e `@types/react` instalados. Os parâmetros vêm das declarações de tipos do pacote.
+
+```powershell
+node src/Transpiler.Tsx/cli.js convert ./meu-projeto --package @mantine/core --provider MantineProvider --out ./saida --name MantineUI
+```
+
+```razor
+<MantineProvider>
+    <Badge Color="red" Variant="light" Mt="md">Urgente</Badge>
+    <Pagination Total="10" DefaultValue="3" OnChange="(double value) => page = value" />
+</MantineProvider>
+```
+
+- Textos, números e booleanos têm parâmetros próprios. `ReactNode` vira `RenderFragment` e funções `on...` viram `EventCallback`.
+- Uma propriedade que aceita texto ou objeto gera dois parâmetros, como `Mt="md"` e `MtObject`. Outros valores usam `object?` e aceitam objetos anônimos, listas e dicionários.
+- Atributos HTML e eventos como `@onclick` são repassados ao componente.
+- O conteúdo Blazor é convertido em elementos. Assim, componentes que contam ou alteram os filhos continuam funcionando.
+
+Um componente só é convertido quando nada do que ele alcança depende de efeitos, `createPortal` ou construções sem tradução. Os demais ficam bloqueados em `reports/conversion.json`. A exceção é o componente informado em `--provider`, que é incluído com o estado `limited` quando só os seus efeitos são ignorados. O `MantineProvider`, por exemplo, não marca o tema na página. Declare `<html data-mantine-color-scheme="light">`.
+
+O pacote precisa publicar módulos ESM, declarações de tipos e, se tiver estilos, `./styles.css` em `exports`. A opção não aceita `--no-js`.
+
+```powershell
+node --test src/Transpiler.Tsx/package-library.test.js
+```
 
 ## Bibliotecas HTML, CSS e JavaScript
 
