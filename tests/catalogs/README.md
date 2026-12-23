@@ -59,7 +59,9 @@ Abra `artifacts/<execução>/report.json` para ver ambiente, hashes, limites, ca
 
 ## Provas de conversão
 
-`npm run prove` converte os três catálogos e executa o comando `verify` em 12 cenários por caso. São três larguras, dois temas e duas preferências de movimento. Use `node proofs/run.js --quick` para uma largura e movimento normal.
+`npm run prove` converte os catálogos HTML, React, Vue e Svelte e executa o comando `verify` em 12 cenários por caso. São três larguras, dois temas e duas preferências de movimento. Use `node proofs/run.js --quick` para uma largura e movimento normal.
+
+`node proofs/run.js --svelte-only` testa os cinco controles Svelte em `artifacts/svelte-proof`. A referência usa a versão do compilador instalada na ferramenta. O teste cobre composição, estado, teclado, eventos, foco, estilos e variantes. Os controles de mola, ponteiro e arraste das outras tecnologias ficam fora dessa prova.
 
 | Prova | O que é exercitado |
 | --- | --- |

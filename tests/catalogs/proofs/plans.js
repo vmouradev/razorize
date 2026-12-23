@@ -75,6 +75,13 @@ const properties = [
 export const items = {
   react: properties,
   vue: properties,
+  svelte: properties.filter(({ name }) => ["BuildCard", "Activity", "ActionButton", "Disclosure", "Option"].includes(name))
+    .map(item => item.name !== "ActionButton" ? item : {
+      ...item, cases: item.cases.map(scenario => ({
+        ...scenario, steps: [...scenario.steps, { name: "disable", set: { disabled: true } },
+          { name: "disabled", tap: "button:disabled" }]
+      }))
+    }),
   html: [
     pulse, { ...card, export: "Card" }, { ...activity, cases: [{ name: "static" }] }, still("ActionButton", "Action"), still("Disclosure", "Panel"),
     {

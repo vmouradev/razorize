@@ -24,10 +24,12 @@ export const verifyProof = ({ output, plan }, report) => command("verify", outpu
 
 if (import.meta.main) {
   const isQuick = process.argv.includes("--quick");
-  const root = join(import.meta.dirname, "../artifacts/proofs");
+  const onlySvelte = process.argv.includes("--svelte-only");
+  const technologies = onlySvelte ? ["svelte"] : ["html", "react", "vue", "svelte"];
+  const root = join(import.meta.dirname, onlySvelte ? "../artifacts/svelte-proof" : "../artifacts/proofs");
   await rm(root, { recursive: true, force: true });
   await mkdir(root, { recursive: true });
-  const proofs = await Promise.all(["html", "react", "vue"].map(async technology =>
+  const proofs = await Promise.all(technologies.map(async technology =>
     ({ technology, ...await convertProof(technology, join(root, technology), isQuick) })));
   for (const { technology, ...proof } of proofs) {
     const result = proof.conversion.isPromoted ? await verifyProof(proof, join(root, technology, "report")) : proof.conversion;
