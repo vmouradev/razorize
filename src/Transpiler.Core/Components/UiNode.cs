@@ -117,6 +117,7 @@ public sealed record ElementNode : UiNode
     public IReadOnlyList<UiAttributeBinding> Attributes { get; }
     public IReadOnlyList<UiEvent> Events { get; }
     public IReadOnlyList<UiNode> Children { get; }
+    public UiGesture? Gesture { get; }
 
     public ElementNode(
         string id,
@@ -125,10 +126,12 @@ public sealed record ElementNode : UiNode
         IEnumerable<UiAttributeBinding> attributes,
         IEnumerable<UiEvent> events,
         IEnumerable<UiNode> children,
-        SourceSpan span)
+        SourceSpan span,
+        UiGesture? gesture = null)
         : base(id, span)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tagName);
+        Gesture = gesture;
         ArgumentNullException.ThrowIfNull(attributes);
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(children);

@@ -124,6 +124,32 @@ public sealed record UiAnimation
     }
 }
 
+public sealed record UiGesture
+{
+    public string Configuration { get; }
+    public string? ContainerElementId { get; }
+    public IReadOnlyList<UiEvent> Events { get; }
+    public SourceSpan Span { get; }
+
+    public UiGesture(string configuration, string? containerElementId, IEnumerable<UiEvent> events, SourceSpan span)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(configuration);
+        if (containerElementId is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(containerElementId);
+        }
+        ArgumentNullException.ThrowIfNull(span);
+        Configuration = configuration;
+        ContainerElementId = containerElementId;
+        Events = ComponentModel.CopyNonNull(events, nameof(events));
+        Span = span;
+        if (Events.Any(item => item.Name is not ("start" or "end") || item.Toggle is not null || item.Animations.Count > 0))
+        {
+            throw new UiModelException("incompatible-attribute", nameof(events));
+        }
+    }
+}
+
 public sealed record UiEvent
 {
     public string Name { get; }
