@@ -15,7 +15,7 @@ const repository = fileURLToPath(new URL("../../", import.meta.url));
 const inspector = join(repository, "tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll");
 export const lockFile = "source.lock.json";
 export const licenseCodes = new Set(["missing-license", "license-review"]);
-const json = value => JSON.stringify(value, null, 2) + "\n";
+export const json = value => JSON.stringify(value, null, 2) + "\n";
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
@@ -40,7 +40,7 @@ function contains(parent, child) {
   return !path || (!isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep));
 }
 
-function outputFolder(root, output) {
+export function outputFolder(root, output) {
   if (/^[\\/]{2}/.test(output)) fail("invalid-output", "The output folder must be local.");
   let existing = resolve(output);
   const missing = [];
@@ -220,7 +220,7 @@ function emit(components, scope, namespace, isScriptAllowed) {
   return JSON.parse(result.stdout);
 }
 
-function build(files) {
+export function build(files) {
   const stage = realpathSync.native(mkdtempSync(join(tmpdir(), "transpiler-convert-")));
   try {
     for (const [path, bytes] of files) {
