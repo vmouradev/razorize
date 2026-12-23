@@ -3,7 +3,7 @@ import options from "./option.html";
 
 const { verify } = window;
 const root = document.querySelector("[data-verify]");
-const scripts = { BuildCard: () => import("./card.js"), Option: () => import("./option.js") };
+const scripts = { BuildCard: () => import("./card.js"), Option: () => import("./option.js"), Pulse: () => import("./pulse.js") };
 const templates = { ActionButton: "action", Disclosure: "panel", Activity: "activity", OptionStrong: "option-strong", OptionDisabled: "option-disabled" };
 
 document.addEventListener("panel-toggle", event => verify.emit(0, "onPanelToggle", event.detail));
