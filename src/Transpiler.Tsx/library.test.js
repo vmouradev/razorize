@@ -25,9 +25,9 @@ function tree(root) {
     .map(path => [path.replaceAll("\\", "/"), readFileSync(join(root, path), "base64")]).sort(([a], [b]) => a < b ? -1 : 1));
 }
 
-function convert(source, output, name = "MinhaUI") {
+function convert(source, output, name = "MinhaUI", ...flags) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, "convert", source, "--out", output, "--name", name]);
+    const child = spawn(process.execPath, [cli, "convert", source, "--out", output, "--name", name, ...flags]);
     let text = "";
     child.stdout.on("data", data => { text += data; });
     child.stderr.on("data", data => { text += data; });
@@ -230,6 +230,97 @@ test("components from other files are linked through barrels, aliases and defaul
   assert.equal(card.match(/<Action /g).length, 2);
   assert.match(card, /ClassName="@\("mt-4"\)"/);
   assert.match(card, /<Icon[^>]*><a/);
+});
+
+const c = JSON.stringify({ name: "c", version: "2.0.0", main: "index.tsx", license: "MIT" });
+const mixed = {
+  "package.json": '{"name":"mixed","main":"index.ts","license":"MIT"}',
+  "index.ts": `import "./page.html"; import "./page.css"; export { Card, Page } from "./card"; export { default as Badge } from "./Badge.vue";
+    export { Left } from "./left/left"; export { Right } from "./right/right"; export { Odd } from "./odd"; export { Styled } from "./styled";`,
+  "card.tsx": `import { Icon } from "./shared/icon"; export function Card() { return <div><Icon/></div>; }
+    export function Page() { return <main><Card/></main>; }`,
+  "shared/icon.tsx": "export function Icon() { return <i>*</i>; }",
+  "Badge.vue": '<script setup lang="ts">\nimport Star from "./shared/Star.vue";\n</script>\n<template><b><Star/></b></template>',
+  "shared/Star.vue": "<template><i>s</i></template>",
+  "left/left.tsx": 'import { C } from "c"; export function Left() { return <u><C/></u>; }',
+  "right/right.tsx": 'import { C } from "c"; export function Right() { return <u><C/></u>; }',
+  "left/node_modules/c/package.json": c, "left/node_modules/c/index.tsx": "export function C() { return <s>c</s>; }",
+  "right/node_modules/c/package.json": c, "right/node_modules/c/index.tsx": "export function C() { return <s>c</s>; }",
+  "odd.tsx": "export function Odd() { return <p>odd</p>; }",
+  "styled.tsx": 'import "./styled.css"; export function Styled() { return <p className="z">x</p>; }',
+  "styled.css": ".z { color: red }", "page.css": ".k { color: blue }",
+  "page.html": '<template id="tag"><em class="k">t</em></template><template id="other"><b>o</b></template>'
+};
+const table = result => Object.fromEntries(result.exports.map(item => [item.export, item.conversion]));
+
+test("a mixed collection reports each export, shares dependencies and fails only what depends on the missing one", async t => {
+  const source = folder(t, mixed);
+  const [output, clean] = [folder(t), folder(t)];
+  const options = { output, name: "MinhaUI", compile: approve };
+  const full = await convertLibrary(source, { ...options, compile: undefined });
+  assert.equal(full.exitCode, 0, JSON.stringify(full));
+  assert.deepEqual(full.totals, { exports: 9, complete: 9, blocked: 0 });
+  assert.deepEqual(full.omitted, []);
+  assert.deepEqual(full.included.map(({ component, origin, requiredBy }) => [component, origin, requiredBy]).sort(), [
+    ["C", "left/node_modules/c/index.tsx", ["Left", "Right"]], ["Icon", "shared/icon.tsx", ["Card", "Page"]], ["Star", "shared/Star.vue", ["Badge"]]
+  ]);
+  const before = tree(output);
+
+  rmSync(join(source, "shared/icon.tsx"));
+  rmSync(join(source, "shared/Star.vue"));
+  rmSync(join(source, "styled.css"));
+  writeFileSync(join(source, "odd.tsx"), "export function Odd() { return <p onWheelCapture={() => scroll()}>odd</p>; }");
+  const expected = { Badge: "blocked", Card: "blocked", Left: "complete", Odd: "blocked", Other: "complete", Page: "blocked", Right: "complete",
+    Styled: "blocked", Tag: "complete" };
+  const failed = await convertLibrary(source, options);
+  assert.deepEqual([failed.exitCode, failed.isPromoted, failed.totals], [2, false, { exports: 9, complete: 4, blocked: 5 }]);
+  assert.deepEqual(table(failed), expected);
+  const paths = Object.fromEntries(failed.exports.map(item => [item.export, item.blockedBy.map(({ path, code }) => [code, ...path])]));
+  assert.deepEqual(paths, { Badge: [["missing-import", "Badge", "./shared/Star.vue"]], Card: [["missing-import", "Card", "./shared/icon"]], Left: [], Odd: [],
+    Other: [], Page: [["missing-import", "Page", "Card", "./shared/icon"]], Right: [], Styled: [], Tag: [] });
+  assert.deepEqual(failed.exports.find(item => item.export === "Styled").diagnostics.map(({ code }) => code), ["missing-import"]);
+  assert.deepEqual(failed.diagnostics.filter(item => item.code === "previous-version-kept").map(item => item.source), ["Badge", "Card", "Odd", "Page", "Styled"]);
+  writeFileSync(join(source, "odd.tsx"), "export const Odd = 3;");
+  assert.ok((await convertLibrary(source, options)).diagnostics.some(item => item.code === "previous-version-kept" && item.source === "Odd"));
+  assert.deepEqual(tree(output), before);
+
+  const strict = await convertLibrary(source, { ...options, output: clean, isStrict: true });
+  assert.deepEqual([strict.exitCode, strict.isPromoted, table(strict)], [2, false, expected]);
+  assert.deepEqual(tree(clean), {});
+  const partial = await convertLibrary(source, { ...options, output: clean });
+  assert.deepEqual([partial.exitCode, partial.isPromoted], [2, true]);
+  assert.deepEqual(readdirSync(join(clean, "src/MinhaUI/Components")).sort(), ["C.razor", "Left.razor", "Other.razor", "Right.razor", "Tag.razor"]);
+});
+
+test("a selection converts its dependencies and ignores problems of the other exports", async t => {
+  const source = folder(t, { ...mixed, "odd.tsx": "export function Odd() { return <p>{window.name}</p>; }",
+    "page.html": mixed["page.html"].replace("<b>o</b>", '<img src="https://example.com/a.png">') });
+  rmSync(join(source, "shared/Star.vue"));
+  const output = folder(t);
+  const page = await convert(source, output, "MinhaUI", "--select", "Page", "--strict", "--select", "Right");
+  assert.deepEqual([page.status, page.isPromoted, page.totals], [0, true, { exports: 2, complete: 2, blocked: 0 }], JSON.stringify(page));
+  assert.deepEqual(page.omitted, ["Badge", "Card", "Left", "Odd", "Other", "Styled", "Tag"]);
+  assert.deepEqual(page.included.map(({ component, requiredBy }) => [component, requiredBy]).sort(), [["C", ["Right"]], ["Card", ["Page"]], ["Icon", ["Page"]]]);
+  assert.deepEqual(readdirSync(join(output, "src/MinhaUI/Components")).sort(), ["C.razor", "Card.razor", "Icon.razor", "Page.razor", "Right.razor"]);
+  assert.deepEqual(JSON.parse(readFileSync(join(output, "reports/conversion.json"), "utf8")).omitted, page.omitted);
+  const { modules } = JSON.parse(readFileSync(join(output, "source.lock.json"), "utf8")).source;
+  assert.equal(page.input.files, modules.length);
+  assert.ok(!modules.some(({ path }) => /odd|styled|Badge/.test(path)));
+
+  const options = { output: folder(t), name: "MinhaUI", compile: approve, isStrict: true };
+  const tag = await convertLibrary(source, { ...options, selection: ["Tag"] });
+  assert.deepEqual([tag.exitCode, table(tag)], [0, { Tag: "complete" }], JSON.stringify(tag));
+  const other = await convertLibrary(source, { ...options, selection: ["Tag", "Other"] });
+  assert.deepEqual([other.exitCode, other.isPromoted, table(other)], [2, false, { Other: "blocked", Tag: "complete" }]);
+  await assert.rejects(convertLibrary(source, { ...options, selection: ["Nope"] }), { code: "unknown-export" });
+  for (const flags of [["--select"], ["--select", ""], ["--strict", "x"]]) assert.equal((await convert(source, options.output, "MinhaUI", ...flags)).code, "option");
+});
+
+test("a missing stylesheet of the entry blocks everything it was meant to style", async t => {
+  const source = folder(t, mixed);
+  rmSync(join(source, "page.css"));
+  const result = await convertLibrary(source, { output: folder(t), name: "MinhaUI", compile: approve });
+  assert.deepEqual([result.exitCode, result.isPromoted, result.totals.complete], [2, false, 0]);
 });
 
 test("tailwind classes passed to a component from another file are generated", async t => {

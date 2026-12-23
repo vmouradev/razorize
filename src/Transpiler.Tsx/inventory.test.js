@@ -169,6 +169,25 @@ test("cycles, missing imports, ambiguous exports and distinct installed versions
   assert.equal(report.modules.filter(m => m.id.endsWith("lib/index.js")).length, 2);
 });
 
+test("the same package version installed twice is read once, unless its dependencies differ", t => {
+  const install = (parent, version, text) => ({
+    [`${parent}/node_modules/c/package.json`]: JSON.stringify({ name: "c", version, main: "index.jsx" }),
+    [`${parent}/node_modules/c/index.jsx`]: text
+  });
+  const files = second => ({
+    "index.js": 'export { A } from "./a/a"; export { B } from "./b/b";',
+    "a/a.jsx": 'import { C } from "c"; export function A() { return <C/>; }',
+    "b/b.jsx": 'import { C } from "c"; export function B() { return <C/>; }',
+    ...install("a", "1.0.0", "export function C() { return <i/>; }"), ...second
+  });
+  const same = inspect(fixture(t, files(install("b", "1.0.0", "export function C() { return <i/>; }"))));
+  const of = report => report.modules.filter(item => item.id.includes("/c/")).map(item => item.id);
+  assert.deepEqual(of(same), ["a/node_modules/c/index.jsx"]);
+  assert.deepEqual(same.modules.find(item => item.id === "b/b.jsx").dependencies, ["a/node_modules/c/index.jsx"]);
+  assert.equal(of(inspect(fixture(t, files(install("b", "2.0.0", "export function C() { return <i/>; }"))), [], 1)).length, 2);
+  assert.equal(of(inspect(fixture(t, files(install("b", "1.0.0", "export function C() { return <b/>; }"))))).length, 2);
+});
+
 test("refuses traversal, external links and remote imports", t => {
   const outside = fixture(t, { "secret.js": "export const secret = true;" });
   const root = fixture(t, {

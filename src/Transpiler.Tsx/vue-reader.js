@@ -942,7 +942,8 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     const { local, target } = findTarget(tag);
     if (local || node.tagType === 1) {
       if (!target) {
-        return [opaque(local ? "external-component" : "unknown-component", `Component '${tag}' could not be resolved.`, span)];
+        return [opaque(local ? "external-component" : "unknown-component",
+          local ? `Imported component '${tag}' from '${imports.get(local)}' could not be resolved.` : `Component '${tag}' could not be resolved.`, span)];
       }
       return lowerComponent(node, target, scope, span);
     }
