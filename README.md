@@ -262,6 +262,28 @@ Console.WriteLine(string.Join(", ", references)); // isActive
 
 O coletor preserva a ordem e as ocorrências repetidas. A resolução de escopos do TSX acontece no leitor, antes de qualquer geração de código.
 
+## Obtenção de uma revisão fixa
+
+`fetch` prepara arquivos para o inventário local. A etapa de rede é explícita. Use origens HTTPS confiáveis e uma pasta de cache local e privada. O exemplo recebe a URL, o commit Git completo, o pacote e a versão exata em variáveis do PowerShell.
+
+```powershell
+$cli = "src/Transpiler.Tsx/cli.js"
+$git = node $cli fetch git $url --commit $commit --cache ./cache | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "Falha na obtenção Git" }
+$npm = node $cli fetch npm $pacote --version $versao --cache ./cache | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "Falha na obtenção npm" }
+$origem = node $cli fetch offline $npm.manifestPath --sha256 $npm.sha256 | ConvertFrom-Json
+if ($LASTEXITCODE) { throw "O cache não confere com o manifesto" }
+node $cli inspect $origem.folder
+```
+
+Guarde `manifestPath` e `sha256` fora do cache em local confiável. O modo offline verifica o manifesto e o conteúdo local, inclusive inclusões, remoções e alterações. Use a pasta devolvida com `convert`. Cada obtenção cria uma pasta independente. Evite gravações concorrentes.
+
+- Git requer um commit de 40 dígitos hexadecimais minúsculos acessível pelo servidor. A ferramenta lê os blobs sem checkout e recusa links e submódulos.
+- npm consulta o registro público por padrão e aceita `--registry https://registro.exemplo/`. O arquivo precisa estar na mesma origem do registro e corresponder ao SHA-512 publicado. A primeira obtenção depende dos metadados do registro. Não são aceitos redirecionamentos, credenciais na URL, intervalos de versões ou tags.
+- A ferramenta não executa scripts de instalação e não baixa dependências ausentes. Dependências presentes na árvore entram no inventário. Uma página de demonstração sem componentes exportáveis ou uma distribuição contendo apenas JavaScript compilado pode resultar em `no-exportable-source`.
+- Os limites incluem 8.000 entradas, 16 MiB de pacote npm comprimido e 64 MiB para o tar expandido ou conteúdo Git. O download inicial de objetos Git pode exigir espaço adicional. A triagem estrutural da origem não garante que a conversão ou a comparação será aprovada.
+
 ## Inventário de bibliotecas locais
 
 Instale as dependências do leitor uma vez e informe a pasta da biblioteca. O comando escreve JSON na saída padrão. Ele lê arquivos locais sem executar o código da biblioteca, baixar pacotes ou escrever na origem.

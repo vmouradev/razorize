@@ -38,6 +38,15 @@ async function styles(source, args) {
 }
 
 async function run([mode, folder, ...args]) {
+  if (mode === "fetch") {
+    try {
+      const { fetchCommand } = await import("./sources.js");
+      return await fetchCommand(folder, ...args);
+    } catch (error) {
+      process.exitCode = 1;
+      return { diagnostics: [{ code: error.code ?? "fetch-failed" }] };
+    }
+  }
   if (mode === "inspect") {
     if (!folder || args.length % 2 || args.some((arg, i) => i % 2 === 0 ? arg !== "--select" : !arg)) {
       throw Object.assign(new Error("Usage: inspect <folder> [--select name]"), { code: "option", line: 1, column: 1 });
