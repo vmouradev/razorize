@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { isAnimateCall, readAnimation, unwrapMotionCheck } from "./animation.js";
 import { cellKey, cloneTree, elements, rootOf, textOf } from "./markup.js";
 
 const reflected = new Map([["hidden", "hidden"], ["disabled", "disabled"], ["id", "id"], ["className", "class"], ["title", "title"]]);
@@ -278,6 +279,22 @@ export function runScript(unit, pages) {
     return write(target.node, reflected.get(name), text, at);
   }
 
+  function animate(target, node, env) {
+    if (!handler) refuse(node, "An animation started while the page loads cannot be converted.", "unsupported-animation");
+    try {
+      const { keyframes, timing } = readAnimation(node, ({ text }) => {
+        const variable = lookup(env, text)?.variables.get(text);
+        if (!variable?.isConst) return undefined;
+        return variable.value?.kind === "data" ? variable.value.node : isPrimitive(variable.value) ? variable.value : undefined;
+      });
+      handler.animations.push({ node: target.node, keyframes, timing, isMotionReducible: handler.isMotionReducible, at: node });
+    } catch (error) {
+      if (!error.node) throw error;
+      refuse(error.node, error.message, error.code);
+    }
+    return { kind: "animation" };
+  }
+
   function call(closure, args, at) {
     const { node, env } = closure;
     if (node.modifiers?.length || node.asteriskToken || node.parameters.length < args.length) refuse(at);
@@ -302,6 +319,7 @@ export function runScript(unit, pages) {
     if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
     if (node.kind === ts.SyntaxKind.NullKeyword) return null;
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return { kind: "closure", node, env };
+    if (ts.isArrayLiteralExpression(node) || ts.isObjectLiteralExpression(node)) return { kind: "data", node };
     if (ts.isIdentifier(node)) {
       const scope = lookup(env, node.text);
       if (scope) {
@@ -364,6 +382,7 @@ export function runScript(unit, pages) {
       if (callee.questionDotToken) return undefined;
       refuse(node, "The script uses an element that was not found.", "missing-element");
     }
+    if (target?.kind === "node" && isAnimateCall(node)) return animate(target, node, env);
     const args = node.arguments.map(argument => evaluate(argument, env));
     if (target === String || target === Boolean) {
       if (args.length !== 1) refuse(node);
@@ -423,6 +442,15 @@ export function runScript(unit, pages) {
           if (!ts.isIdentifier(item.name)) refuse(item);
           env.variables.set(item.name.text, { value: item.initializer ? evaluate(item.initializer, env) : undefined, isConst });
         }
+      } else if (handler && unwrapMotionCheck(node)) {
+        const before = handler.writes.size + handler.sent.length;
+        const { isMotionReducible } = handler;
+        handler.isMotionReducible = true;
+        const result = run(unwrapMotionCheck(node), createScope(env));
+        handler.isMotionReducible = isMotionReducible;
+        if (result || handler.writes.size + handler.sent.length !== before) {
+          refuse(node, "Only an animation can depend on the motion preference.", "unsupported-animation");
+        }
       } else if (ts.isExpressionStatement(node)) evaluate(node.expression, env);
       else if (ts.isExportAssignment(node)) evaluate(node.expression, env);
       else if (ts.isReturnStatement(node)) return { value: node.expression ? evaluate(node.expression, env) : undefined };
@@ -439,7 +467,7 @@ export function runScript(unit, pages) {
   }
 
   function trigger(listener) {
-    handler = { reads: new Set(), writes: new Map(), sent: [] };
+    handler = { reads: new Set(), writes: new Map(), sent: [], animations: [], isMotionReducible: false };
     call(listener.closure, [], listener.at);
     const result = handler;
     handler = null;
@@ -464,16 +492,25 @@ export function runScript(unit, pages) {
     if (sent.some(items => items.length > 1) || sent[0].length !== sent[1].length || sent[0][0]?.type !== sent[1][0]?.type) {
       refuse(listener.at, "The handler must send the same event on every activation.");
     }
+    const [animations, again] = [first, second].map(item => item.animations);
+    const describe = ({ keyframes, timing, isMotionReducible }) => JSON.stringify([keyframes, timing, isMotionReducible]);
+    if (animations.length !== again.length || animations.some((item, i) => item.node !== again[i].node || describe(item) !== describe(again[i]))) {
+      refuse(listener.at, "The handler must start the same animation on every activation.", "unsupported-animation");
+    }
+    for (const { node, at } of animations) {
+      if (rootOf(node) !== rootOf(listener.node)) refuse(at, "The animated element belongs to a separate component.", "unsupported-animation");
+      node.isTouched = true;
+    }
     const [details, type] = [sent.map(items => items[0]?.detail), sent[0][0]?.type];
     if (changed.size) {
       if (listener.name !== "click") refuse(listener.at, "Only a click can change the state.");
       if (type && (typeof details[0] !== "boolean" || details[0] === details[1])) {
         refuse(listener.at, "The event detail must follow the state.");
       }
-    } else if (!type || details.some(value => value !== undefined)) {
+    } else if (!type && !animations.length || details.some(value => value !== undefined)) {
       refuse(listener.at, "The handler has no effect that can be converted.");
     }
-    return { ...listener, changed, access, type, detail: details[0] };
+    return { ...listener, changed, access, type, detail: details[0], animations };
   }
 
   function summarize() {
@@ -512,7 +549,7 @@ export function runScript(unit, pages) {
       for (const item of group) item.state = state;
     });
     const parameters = new Map();
-    for (const { node, name, state, type, at } of observed) {
+    for (const { node, name, state, type, at, animations } of observed) {
       const list = events.get(node) ?? [];
       if (list.some(item => item.name === name)) refuse(at, "An element can have one handler for each event.");
       const parameter = type && "on" + type.split(/[^A-Za-z0-9]+/).filter(Boolean).map(part => part[0].toUpperCase() + part.slice(1)).join("");
@@ -521,7 +558,8 @@ export function runScript(unit, pages) {
         if ((parameters.get(parameter) ?? signature) !== signature) refuse(at, `Different events produce the name '${parameter}'.`);
         parameters.set(parameter, signature);
       }
-      list.push({ name, state, parameter, span: spanOf(at) });
+      list.push({ name, state, parameter, span: spanOf(at),
+        animations: animations.map(({ at: place, ...item }) => ({ ...item, span: spanOf(place) })) });
       events.set(node, list);
     }
     return { cells, events, roots: [...new Set([...roots].map(rootOf))].filter(root => root.origin) };

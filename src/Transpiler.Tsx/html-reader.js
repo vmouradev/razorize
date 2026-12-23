@@ -137,6 +137,8 @@ export function readHtmlComponents(files, scripts, { resolveAsset } = {}) {
     const id = componentId(file, name);
     const states = new Map();
     const parameters = new Map();
+    const elementIds = new Map();
+    const animated = [];
     let counter = 0;
     const nextId = prefix => `${id}-${prefix}-${++counter}`;
     const conditional = (state, whenTrue, whenFalse) => {
@@ -171,6 +173,12 @@ export function readHtmlComponents(files, scripts, { resolveAsset } = {}) {
       return { ...result, value: value ? { kind: "literal-text", value } : { kind: "empty" } };
     }
 
+    function link({ node, ...animation }) {
+      const result = { targetElementId: "", ...animation };
+      animated.push([node, result]);
+      return result;
+    }
+
     function lower(node) {
       const { span } = node;
       if (node.type === "text") return node.text ? [{ kind: "text", id: nextId("txt"), text: node.text, span }] : [];
@@ -191,26 +199,34 @@ export function readHtmlComponents(files, scripts, { resolveAsset } = {}) {
       const names = new Set(node.attributes.keys());
       for (const { node: owner, name: changed } of cells.values()) if (owner === node && changed !== "#text") names.add(changed);
       const attributes = [...names].map(item => attribute(node, item));
-      const bindings = (events.get(node) ?? []).map(({ name: event, state, parameter, span: eventSpan }) => {
+      const bindings = (events.get(node) ?? []).map(({ name: event, state, parameter, span: eventSpan, animations }) => {
         if (state) states.set(state.name, state);
         if (parameter) parameters.set(parameter, { name: parameter, kind: state ? "flag-event" : "event", isRequired: false,
           defaultValue: { kind: "absent" }, span: eventSpan });
-        return { name: event, ...(state ? { toggle: state.name } : {}), handlerParameter: parameter ?? "", span: eventSpan };
+        return { name: event, ...(state ? { toggle: state.name } : {}), handlerParameter: parameter ?? "",
+          ...(animations.length ? { animations: animations.map(link) } : {}), span: eventSpan };
       });
       const cell = cells.get(cellKey(node, "#text"));
       const children = cell
         ? [{ kind: "expression", id: nextId("expr"), expression: conditional(cell.state, ...cell.values), span }]
         : node.children.flatMap(lower);
-      return [{ kind: "element", id: nextId("el"), tagName: node.tag, namespace: node.namespace, attributes, events: bindings, children, span }];
+      const elementId = nextId("el");
+      elementIds.set(node, elementId);
+      return [{ kind: "element", id: elementId, tagName: node.tag, namespace: node.namespace, attributes, events: bindings, children, span }];
     }
 
     const content = trim(nodes).flatMap(lower);
     const span = root.span;
+    const problems = [];
+    for (const [node, animation] of animated) {
+      animation.targetElementId = elementIds.get(node) ?? "";
+      if (!animation.targetElementId) problems.push({ code: "unsupported-animation", message: "The animated element cannot be converted.", span: animation.span });
+    }
     return {
       id, exportName: name, parameters: [...parameters.values()],
       ...(states.size ? { states: [...states.values()].map(item =>
         ({ name: item.name, initial: { kind: "literal", value: item.initial }, span: item.span })) } : {}),
-      content, diagnostics: [...failures.get(file)], span
+      content: problems.length ? [] : content, diagnostics: [...failures.get(file), ...problems], span
     };
   }
 
