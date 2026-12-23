@@ -148,8 +148,16 @@ export function localFiles(folder) {
     return {};
   }
 
+  function owner(path) {
+    let directory = dirname(path);
+    while (directory !== root && !file(join(directory, "package.json"))) directory = dirname(directory);
+    if (directory === root) return null;
+    const { name, version } = config(join(directory, "package.json"));
+    return name && version ? { name, version, path: relative(directory, path).split(sep).join("/") } : null;
+  }
+
   return {
-    id, locate, manifest,
+    id, locate, manifest, owner,
     entry: find(root, entryPoint(manifest)),
     read: path => readFileSync(path)
   };

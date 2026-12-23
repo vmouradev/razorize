@@ -3,6 +3,8 @@ import { extname } from "node:path";
 import ts from "typescript";
 import { localFiles } from "./local-files.js";
 
+const shareable = new Set(["tsx", "jsx", "vue", "css"]);
+
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const sorted = values => [...new Set(values)].sort();
 
@@ -23,7 +25,8 @@ function scriptEdges(path, text, edges, names, warn, isEmbedded = false) {
       const bindings = clause?.namedBindings;
       const spec = node.moduleSpecifier.text;
       if (clause?.name) edges.push({ spec, original: "default", local: clause.name.text });
-      if (!clause || (bindings && ts.isNamespaceImport(bindings))) edges.push({ spec });
+      if (!clause) edges.push({ spec, isEffect: true });
+      else if (bindings && ts.isNamespaceImport(bindings)) edges.push({ spec });
       if (bindings && ts.isNamedImports(bindings)) {
         if (!bindings.elements.length) edges.push({ spec });
         for (const binding of bindings.elements) {
@@ -124,7 +127,7 @@ function scan(id, bytes, warn) {
   return { reader, evidence: ext || "binary", edges, names, hasStyles };
 }
 
-export function inventory(folder, selection = []) {
+export function inventory(folder, selection = [], { hasEffectsOnly = false } = {}) {
   const files = localFiles(folder);
   const graph = new Map();
   const diagnostics = [];
@@ -157,7 +160,20 @@ export function inventory(folder, selection = []) {
         if (result.version) edge.package = result;
       }
     }
-    return item;
+    const shared = share(path, item);
+    graph.set(id, shared);
+    return shared;
+  }
+
+  // The same package version can be installed in more than one folder.
+  const installed = new Map();
+  function share(path, item) {
+    const owner = shareable.has(item.reader) && item.edges.every(edge => !edge.error) && files.owner(path);
+    if (!owner) return item;
+    const targets = item.edges.map(({ target }) => target.reader === "asset" ? target.revision : target.id);
+    const key = JSON.stringify([owner.name, owner.version, owner.path, item.revision, targets]);
+    if (!installed.has(key)) installed.set(key, item);
+    return installed.get(key);
   }
 
   if (!files.entry) throw Object.assign(new Error("Missing entry"), { code: "missing-entry" });
@@ -253,7 +269,8 @@ export function inventory(folder, selection = []) {
     }
   }
 
-  if (!selection.length) visit(entry, null);
+  if (hasEffectsOnly) visit(entry, "#effects");
+  else if (!selection.length) visit(entry, null);
   for (const name of sorted(selection)) {
     if (!entry.names.has(name)) {
       warn("unknown-export", entry.id, name);
@@ -276,7 +293,7 @@ export function inventory(folder, selection = []) {
     if (list.length > 1) warn("version-conflict", entry.id, name);
     return { name, versions: list };
   });
-  const modules = sorted(graph.keys()).map(id => graph.get(id)).filter(item => item.visited)
+  const modules = sorted([...graph.values()].map(item => item.id)).map(id => graph.get(id)).filter(item => item.visited)
     .map(({ id, reader, evidence, bytes, revision, dependencies }) =>
       ({ id, reader, evidence, bytes, revision, dependencies: sorted(dependencies) }));
   const report = {
@@ -294,6 +311,8 @@ export function inventory(folder, selection = []) {
       .filter(([, found]) => found.length === 1).map(([local, [found]]) => [local, JSON.parse(found)]);
     if (links.length) report.bindings[id] = Object.fromEntries(links);
   }
+  report.missingEffects = modules.flatMap(({ id }) => graph.get(id).edges.filter(edge => edge.isEffect && edge.error)
+    .map(({ error, spec }) => ({ code: error, source: id, detail: spec })));
   report.revision = hash(JSON.stringify(report));
   report.diagnostics = diagnostics.filter(d => discovery.has(graph.get(d.source)) || graph.get(d.source)?.visited);
   return report;
