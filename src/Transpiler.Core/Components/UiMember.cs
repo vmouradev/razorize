@@ -6,7 +6,9 @@ public enum ComponentParameterKind
     Flag,
     Event,
     TextList,
-    FlagEvent
+    FlagEvent,
+    Number,
+    Data
 }
 
 public sealed record ComponentParameter
@@ -48,7 +50,8 @@ public sealed record ComponentParameter
     private static bool IsCompatibleDefault(ComponentParameterKind kind, AttributeValue value) =>
         kind switch
         {
-            ComponentParameterKind.Event or ComponentParameterKind.FlagEvent or ComponentParameterKind.TextList => value is AttributeValue.Absent,
+            ComponentParameterKind.Event or ComponentParameterKind.FlagEvent or ComponentParameterKind.TextList
+                or ComponentParameterKind.Number or ComponentParameterKind.Data => value is AttributeValue.Absent,
             ComponentParameterKind.Text => value is AttributeValue.Absent
                 or AttributeValue.Empty
                 or AttributeValue.LiteralText

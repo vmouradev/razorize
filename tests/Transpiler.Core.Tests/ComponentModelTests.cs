@@ -7,6 +7,41 @@ namespace Transpiler.Core.Tests;
 public sealed class ComponentModelTests
 {
     [Fact]
+    public void TypedTextCollectsParameterNamesAndComparesDataPaths()
+    {
+        var span = Span("Price.tsx");
+        ComponentModule Build(Expression<string> expression) => new([new ComponentModel("price", "Price",
+            [
+                new ComponentParameter("amount", ComponentParameterKind.Number, true, AttributeValue.Absent.Instance, span),
+                new ComponentParameter("user", ComponentParameterKind.Data, true, AttributeValue.Absent.Instance, span)
+            ], [new ExpressionNode("value", expression, span)], [], span)], []);
+
+        var module = Build(new TextConcat(new NumberText("amount"), new DataText("user", "profile.names.0")));
+        Assert.Equal(["amount", "user"], new ComponentReferenceCollector().Collect(module.Components[0]));
+        Assert.True(ComponentEquivalence.AreEquivalent(module,
+            Build(new TextConcat(new NumberText("amount"), new DataText("user", "profile.names.0")))));
+        Assert.False(ComponentEquivalence.AreEquivalent(module,
+            Build(new TextConcat(new NumberText("amount"), new DataText("user", "profile.names.1")))));
+        Assert.Throws<UiModelException>(() => Build(new NumberText("user")));
+        Assert.Throws<UiModelException>(() => Build(new DataText("amount", "profile")));
+        Assert.Throws<UiModelException>(() => Build(new DataText("missing", "profile")));
+        Assert.Throws<UiModelException>(() => Build(new Reference<string>("amount")));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".user")]
+    [InlineData("user.")]
+    [InlineData("profile..name")]
+    [InlineData("profile.01")]
+    [InlineData("profile.1000000")]
+    [InlineData("profile.-1")]
+    [InlineData("profile.é")]
+    [InlineData("profile[0]")]
+    public void DataTextRejectsInvalidSegments(string path) =>
+        Assert.ThrowsAny<ArgumentException>(() => new DataText("user", path));
+
+    [Fact]
     public void LocalToggleCapturesOnlyItsInitialParameterAndComparesStateAndTarget()
     {
         var span = Span("Toggle.tsx");
