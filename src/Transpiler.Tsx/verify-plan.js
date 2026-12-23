@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const label = /^[A-Za-z0-9][\w-]{0,63}$/;
-const actions = ["press", "click", "tap", "hover", "set"];
+const actions = ["press", "click", "tap", "hover", "drag", "set"];
 
 function fail(path, message) {
   throw Object.assign(new Error(`${path}: ${message}`), { code: "invalid-plan" });
@@ -41,7 +41,7 @@ function values(input, path) {
 }
 
 function readStep(step, path, count) {
-  record(step, path, ["name", "times", "at", "instance", ...actions]);
+  record(step, path, ["name", "times", "at", "path", "instance", ...actions]);
   const [action, ...others] = actions.filter(key => step[key] !== undefined);
   if (!action || others.length) fail(path, `use exactly one of ${actions.join(", ")}.`);
   if (action === "set") values(step.set, `${path}.set`);
@@ -51,8 +51,17 @@ function readStep(step, path, count) {
   if (step.at !== undefined && (times < 2 || !(step.at >= 0 && step.at <= 60000))) {
     fail(`${path}.at`, "use a time in milliseconds in a step that repeats.");
   }
+  const isPoint = point => Array.isArray(point) && point.length === 2 && point.every(value => Number.isFinite(value) && Math.abs(value) <= 4000);
+  if (action === "drag" || step.path !== undefined) {
+    if (!["drag", "hover"].includes(action)) fail(`${path}.path`, "use a path in a drag or hover step.");
+    if (!Array.isArray(step.path) || !step.path.length || step.path.length > 200 || !step.path.every(isPoint)) {
+      fail(`${path}.path`, "use from 1 to 200 points relative to the center of the element.");
+    }
+    if (times !== 1) fail(`${path}.times`, "a step with a path runs once.");
+  }
   if (!Number.isInteger(instance) || instance < 0 || instance >= count) fail(`${path}.instance`, "the instance does not exist.");
-  return { name: step.name, action, value: step[action], times, instance, ...(step.at === undefined ? {} : { at: step.at }) };
+  return { name: step.name, action, value: step[action], times, instance, ...(step.at === undefined ? {} : { at: step.at }),
+    ...(step.path ? { path: step.path } : {}) };
 }
 
 function readFolder(folder) {
