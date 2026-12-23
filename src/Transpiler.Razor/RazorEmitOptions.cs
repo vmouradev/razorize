@@ -6,8 +6,9 @@ public sealed record RazorEmitOptions
 
     public string Namespace { get; }
     public string? StyleScope { get; }
+    public string? MotionModule { get; }
 
-    public RazorEmitOptions(string @namespace = DefaultNamespace, string? styleScope = null)
+    public RazorEmitOptions(string @namespace = DefaultNamespace, string? styleScope = null, string? motionModule = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(@namespace);
         if (!RazorNameMapper.IsValidNamespace(@namespace))
@@ -23,6 +24,7 @@ public sealed record RazorEmitOptions
 
         Namespace = @namespace;
         StyleScope = styleScope;
+        MotionModule = motionModule;
     }
 
     public static bool IsValidNamespace(string value)

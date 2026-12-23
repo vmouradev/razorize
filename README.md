@@ -132,6 +132,32 @@ export function Button({size = "sm", active}: {size?: "sm" | "lg"; active: boole
 
 Classes montadas com valores desconhecidos geram `dynamic-class`. Seletores que não podem ser isolados, imagens e fontes não resolvidas e mudanças no tamanho de fonte da raiz também geram diagnósticos. O isolamento protege os elementos do consumidor. Regras globais do consumidor, como `h1 { color: green }`, ainda alcançam os componentes, e propriedades que a biblioteca não declara continuam sendo herdadas da página.
 
+## Transições e animações
+
+Transições e `@keyframes` continuam em CSS, com a mesma curva, duração, atraso e regra de movimento reduzido. O nome de cada animação ganha o escopo da biblioteca, também quando aparece em um atributo `style` do HTML ou do Vue.
+
+Os leitores React, Vue e HTML convertem `elemento.animate(quadros, opcoes)` dentro de um evento. A animação roda no navegador pela Web Animations API, e a mudança de estado e o evento continuam em C#.
+
+```tsx
+const dot = useRef<HTMLElement>(null);
+function run() {
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    dot.current?.animate([{ scale: 1 }, { scale: 1.6 }], { duration: 300, easing: "ease-out" });
+  }
+  setActive(!active);
+}
+```
+
+Quadros e opções precisam ser valores fixos ou constantes. São aceitos `duration`, `delay`, `endDelay`, `easing`, `iterations`, `iterationStart`, `direction` e `fill`. A biblioteca recebe um arquivo `motion.js` somente quando um componente precisa dele. O arquivo é carregado depois da renderização interativa e liberado na remoção do componente.
+
+| Código | Motivo |
+|---|---|
+| `unsupported-easing` | A curva é uma função ou não existe em CSS |
+| `unsupported-animation` | Os quadros, as opções ou o elemento não podem ser lidos, ou o código controla a animação depois de iniciá-la |
+| `script-required` | O componente precisa de JavaScript e a conversão usou `--no-js` |
+
+Com `convert --no-js`, a biblioteca gerada não tem JavaScript próprio. Componentes que usam `animate` ficam bloqueados, e os demais são convertidos. Animações repetidas em uma lista, molas e arraste ainda não são convertidos.
+
 ## Imagens, fontes e licenças
 
 O comando `resources` percorre uma biblioteca local, resolve imagens e fontes usadas em CSS e em imports TSX e devolve um JSON. Ele não copia arquivos, não altera a origem e não acessa a rede.
@@ -165,7 +191,7 @@ export function Disclosure({title}: {title: string}) {
 
 `useId` gera um identificador diferente em cada instância. Um `id` literal é preservado e se repete quando o componente aparece mais de uma vez, como na origem. O valor muda entre a pré-renderização e a renderização interativa, por isso não deve ser usado em testes ou CSS.
 
-O leitor aceita `!`, `&&` e `||` entre booleanos, números literais em atributos como `tabIndex={0}` e template literals com parâmetros de texto obrigatórios. Foco programático com `useRef` ainda gera `unknown-hook`.
+O leitor aceita `!`, `&&` e `||` entre booleanos, números literais em atributos como `tabIndex={0}` e template literals com parâmetros de texto obrigatórios. Foco programático com `useRef` ainda gera `opaque-handler`.
 
 ## Exemplo
 
@@ -407,7 +433,7 @@ O plano é um arquivo JSON escrito por quem conhece a biblioteca. Ele lista os i
 }
 ```
 
-Os passos aceitam `press`, `click`, `tap`, `hover` e `set`. `tap` usa toque nas telas com `touch` e mouse nas demais. `set` altera parâmetros pelo pai, e `instance` escolhe a instância. `stage` é um CSS aplicado às duas páginas para igualar o que pertence ao consumidor, como margens e fundo.
+Os passos aceitam `press`, `click`, `tap`, `hover` e `set`. Em um passo com `times`, `at` leva as animações até esse instante, em milissegundos, antes de cada repetição, para medir uma interrupção. `tap` usa toque nas telas com `touch` e mouse nas demais. `set` altera parâmetros pelo pai, e `instance` escolhe a instância. `stage` é um CSS aplicado às duas páginas para igualar o que pertence ao consumidor, como margens e fundo.
 
 A referência é uma pasta com `index.html` e um elemento `<main data-verify></main>`. O comando define `window.verify` antes de a página carregar.
 
@@ -425,7 +451,7 @@ O original roda três vezes em cada cenário. Se as três execuções diferirem 
 | `design` | Imagem, posição, estilos computados e isolamento do CSS da biblioteca |
 | `interaction` | Eventos com ordem e valor, foco e remoção do componente |
 | `accessibility` | Nomes, papéis, estados e problemas novos encontrados pelo axe-core |
-| `motion` | Trajetória das animações por dois ciclos |
+| `motion` | Trajetória das animações por dois ciclos e das transições de cada passo, com posição, opacidade e demais propriedades animadas |
 | `runtime` | Erros no console, recursos ausentes e requisições remotas |
 
 Os totais incluem todos os itens do plano e todos os exports da biblioteca. Um item sem casos fica como `omitted`, e um parâmetro ou evento que nenhum caso usa deixa o item `inconclusive`. A biblioteca só é aprovada quando todos os itens passam.

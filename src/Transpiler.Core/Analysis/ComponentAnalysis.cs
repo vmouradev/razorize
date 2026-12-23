@@ -317,6 +317,7 @@ public static class ComponentEquivalence
         {
             if (!rightByName.TryGetValue(a.Name, out var b)
                 || a.Toggle != b.Toggle
+                || !a.Animations.SequenceEqual(b.Animations)
                 || !string.Equals(a.HandlerParameter, b.HandlerParameter, StringComparison.Ordinal))
             {
                 return false;

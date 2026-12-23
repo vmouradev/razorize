@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { motionModule } from "./animation.js";
 import { inventory } from "./inventory.js";
 import { gallery, notices, project, readme } from "./library-files.js";
 import { digest, planPromotion, promote } from "./promotion.js";
@@ -66,12 +67,14 @@ export function rulesHash() {
   return hash.digest("hex");
 }
 
+const motionFile = "motion.js";
+
 function rewriteIds(value, prefix, target) {
   if (Array.isArray(value)) return value.map(item => rewriteIds(item, prefix, target));
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
     typeof item !== "string" ? rewriteIds(item, prefix, target)
-      : key === "id" ? prefix + item : key === "targetComponentId" ? target(item) : item]));
+      : key === "id" || key === "targetElementId" ? prefix + item : key === "targetComponentId" ? target(item) : item]));
 }
 
 function childIds(value) {
@@ -156,12 +159,13 @@ function blockBrokenResources(components, diagnostics) {
   }
 }
 
-function emit(components, scope, namespace) {
+function emit(components, scope, namespace, isScriptAllowed) {
   if (!existsSync(inspector)) {
     fail("tool-unavailable", "Build the emitter first: dotnet build tools/Transpiler.Inspect -c Release");
   }
   const input = { componentSchemaVersion: 1, expressionSchemaVersion: 1, imports: [], components, diagnostics: [] };
-  const result = dotnet([inspector, "--razor", "--scope", scope, "--namespace", namespace], { input: JSON.stringify(input) });
+  const result = dotnet([inspector, "--razor", "--scope", scope, "--namespace", namespace,
+    ...(isScriptAllowed ? ["--motion", `./_content/${scope}/${motionFile}`] : [])], { input: JSON.stringify(input) });
   if (!result.stdout) fail("emitter-failed", `The Razor emitter rejected the library: ${result.stderr.trim()}`);
   return JSON.parse(result.stdout);
 }
@@ -202,7 +206,7 @@ function withMarkup(report, converted) {
   return { ...report, exports: [...names].sort(), origins };
 }
 
-export async function convertLibrary(folder, { output, name, compile = build }) {
+export async function convertLibrary(folder, { output, name, isScriptAllowed = true, compile = build }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) {
     fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   }
@@ -221,7 +225,7 @@ export async function convertLibrary(folder, { output, name, compile = build }) 
 
   const { exported, components } = mergeComponents(report, converted);
   blockBrokenResources(components, diagnostics);
-  const emitted = emit(components, scope, namespace);
+  const emitted = emit(components, scope, namespace, isScriptAllowed);
   const byId = new Map(emitted.components.map(item => [item.componentId, item]));
   const readers = new Map(report.modules.map(item => [item.id, item.reader]));
   const moduleDiagnostics = new Map(converted.components.map(item => [item.source, item.document.diagnostics]));
@@ -270,6 +274,7 @@ export async function convertLibrary(folder, { output, name, compile = build }) 
   const library = `src/${name}/`;
   for (const { relativePath, content } of emitted.files) write(`${library}Components/${relativePath}`, content);
   if (converted.style) write(`${library}wwwroot/${scope}.css`, converted.style.css);
+  if (emitted.files.some(({ content }) => content.includes(`/${motionFile}"`))) write(`${library}wwwroot/${motionFile}`, motionModule);
   for (const item of converted.resources) {
     const bytes = readFileSync(join(root, item.sources[0].path));
     if (createHash("sha256").update(bytes).digest("hex") !== item.sha256) {

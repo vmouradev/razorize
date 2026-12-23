@@ -16,7 +16,7 @@ test("strict exit codes separate approval, tool failure, missing coverage and re
   const root = await mkdtemp(join(tmpdir(), "ui-proof-"));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
   const { output, conversion } = await convertProof("react", root, true);
-  assert.deepEqual(conversion.totals, { exports: 5, complete: 5, blocked: 0 });
+  assert.deepEqual(conversion.totals, { exports: 6, complete: 6, blocked: 0 });
   const base = await readJson(join(root, "plan.json"));
   const pick = name => ({ ...base.items.find(item => item.name === name) });
 
@@ -34,7 +34,7 @@ test("strict exit codes separate approval, tool failure, missing coverage and re
     return { ...result, folder: join(folder, "report"), item: result.items?.[0] };
   }
 
-  const others = ["ActionButton", "BuildCard", "Disclosure", "Option"];
+  const others = ["ActionButton", "BuildCard", "Disclosure", "Option", "Pulse"];
   const button = { name: "BuildCard", cases: [{ name: "press", steps: [{ name: "open", press: "Tab" }, { name: "enter", press: "Enter" }] }] };
   const prepend = code => folder => change(join(folder, "app.js"), text => code + "\n" + text);
   const cases = {
@@ -43,6 +43,10 @@ test("strict exit codes separate approval, tool failure, missing coverage and re
     color: () => verify("color", { reference: folder => change(join(folder, "app.css"), css => css + '[role="status"] { color: #a00000 }') }),
     lenient: () => verify("lenient", { isStrict: false, reference: folder => change(join(folder, "app.css"), css => css + '[role="status"] { color: #a00000 }') }),
     motion: () => verify("motion", { reference: folder => change(join(folder, "app.css"), css => css + '[role="status"] span { animation: none }') }),
+    transition: () => verify("transition", { items: [pick("Pulse")],
+      reference: folder => change(join(folder, "app.css"), css => css + ".pulse i { transition-timing-function: linear !important }") }),
+    curve: () => verify("curve", { items: [pick("Pulse")], reference: prepend(`{ const { animate } = Element.prototype;
+      Element.prototype.animate = function (frames, options) { return animate.call(this, frames, { ...options, duration: 400 }); }; }`) }),
     events: () => verify("events", { items: [button],
       reference: prepend("{ const { emit } = window.verify; window.verify.emit = function (...values) { emit.apply(this, values); emit.apply(this, values); }; }") }),
     unstable: () => verify("unstable", {
@@ -63,10 +67,10 @@ test("strict exit codes separate approval, tool failure, missing coverage and re
     for (let next = queue.shift(); next; next = queue.shift()) results[next[0]] = await next[1]();
   }));
   assert.deepEqual(Object.fromEntries(Object.entries(results).map(([name, { status }]) => [name, status])), {
-    partial: 2, repeated: 2, color: 3, lenient: 0, motion: 3, events: 3, unstable: 2, unused: 2, leak: 3, edited: 1
+    partial: 2, repeated: 2, color: 3, lenient: 0, motion: 3, transition: 3, curve: 3, events: 3, unstable: 2, unused: 2, leak: 3, edited: 1
   });
 
-  assert.deepEqual(results.partial.totals, { items: 6, approved: 1, failed: 0, inconclusive: 0, blocked: 0, omitted: 5 });
+  assert.deepEqual(results.partial.totals, { items: 7, approved: 1, failed: 0, inconclusive: 0, blocked: 0, omitted: 6 });
   assert.deepEqual(results.partial.items.map(item => [item.name, item.status, item.reasons.map(({ code }) => code)]), [
     ["Activity", "approved", []], ["ActionButton", "omitted", ["no-cases"]], ["Slider", "omitted", ["missing-export"]],
     ...others.slice(1).map(name => [name, "omitted", ["not-in-plan"]])
@@ -84,6 +88,8 @@ test("strict exit codes separate approval, tool failure, missing coverage and re
   assert.ok(colored.styles.some(item => item.property === "color" && item.expected === "rgb(160, 0, 0)"));
   assert.equal(results.lenient.isApproved, false);
   assert.equal(results.motion.item.dimensions.motion, "failed");
+  for (const name of ["transition", "curve"]) assert.equal(results[name].item.dimensions.motion, "failed", name);
+  assert.equal(results.curve.item.dimensions.design, "passed");
   assert.deepEqual([results.events.item.dimensions.interaction, results.events.item.dimensions.design], ["failed", "passed"]);
   assert.equal(results.unstable.item.status, "inconclusive");
   assert.deepEqual(results.unused.item.reasons, [{ code: "unused-api", names: ["disabled", "onSelectedChange", "variant"] }]);

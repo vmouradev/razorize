@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { constantsOf, isAnimateCall, readAnimation, unwrapMotionCheck } from "./animation.js";
 import { pascal } from "./markup.js";
 
 const HTML_BOOLEAN_ATTRIBUTE_MAP = new Map([
@@ -1772,6 +1773,8 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
     ctx.identifiers = [];
     ctx.setters = new Map();
     ctx.handlers = new Map();
+    ctx.elementRefs = new Map();
+    ctx.animations = [];
     const loweredHooks = new Set();
 
     function importedHook(call) {
@@ -1795,6 +1798,30 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
       localBindings.set(name, {
         kind: "expr", result: { isOk: true, type: "string", expression: { kind: "reference", name } }
       });
+      loweredHooks.add(init);
+      return true;
+    }
+
+    function lowerElementRef(decl, init, mutatedIds) {
+      if (!ts.isIdentifier(decl.name) || !ts.isCallExpression(init) || init.questionDotToken || importedHook(init) !== "useRef" ||
+          init.arguments.length !== 1 || init.arguments[0].kind !== ts.SyntaxKind.NullKeyword) return false;
+      const name = decl.name.text;
+      if (mutatedIds.has(name) || localBindings.has(name) || paramMeta.has(name)) return false;
+      let owners = 0;
+      let isValid = true;
+      const visit = (node, isNested) => {
+        if (ts.isIdentifier(node) && node.text === name && node !== decl.name) {
+          const { parent } = node;
+          if (ts.isJsxExpression(parent) && ts.isJsxAttribute(parent.parent) && parent.parent.name.getText(file) === "ref" &&
+            /^[a-z]/.test(parent.parent.parent.parent.tagName.getText(file)) && !isNested) owners++;
+          else if (!(ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === "current")) isValid = false;
+        }
+        const entersFunction = node !== candidate.fnNode && ts.isFunctionLike(node);
+        ts.forEachChild(node, child => visit(child, isNested || entersFunction));
+      };
+      visit(candidate.body, false);
+      if (!isValid || owners !== 1) return false;
+      ctx.elementRefs.set(name, null);
       loweredHooks.add(init);
       return true;
     }
@@ -2067,7 +2094,7 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
           for (const decl of stmt.declarationList.declarations) {
             if (!decl.initializer) continue;
             const init = unwrap(decl.initializer);
-            if (isConst && (lowerState(decl, init, mutatedIds) || lowerIdentifier(decl, init, mutatedIds))) continue;
+            if (isConst && (lowerState(decl, init, mutatedIds) || lowerIdentifier(decl, init, mutatedIds) || lowerElementRef(decl, init, mutatedIds))) continue;
 
             if (
               propsObjectName &&
@@ -2550,34 +2577,56 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
       if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isFunctionDeclaration(fn)) ||
           fn.parameters.length || fn.modifiers?.length || fn.asteriskToken) return null;
       const statements = ts.isBlock(fn.body) ? fn.body.statements : [fn.body];
-      const calls = statements.map(item => unwrap(ts.isExpressionStatement(item) ? item.expression : item));
+      const animations = [];
+      const isAnimation = (item, isMotionReducible) => {
+        const call = ts.skipOuterExpressions(ts.isExpressionStatement(item) ? item.expression : item);
+        const owner = isAnimateCall(call);
+        if (!owner) return false;
+        const local = ts.isPropertyAccessExpression(owner) && owner.name.text === "current" && ts.skipOuterExpressions(owner.expression);
+        if (!local || !ts.isIdentifier(local) || !ctx.elementRefs.has(local.text)) throw Object.assign(
+          new Error("The animated element cannot be found."), { isRefusal: true, code: "unsupported-animation", node: call });
+        animations.push({ name: local.text, animation: {
+          targetElementId: "", ...readAnimation(call, constantsOf(file)), isMotionReducible, span: spanOf(file, sourceName, call) } });
+        return true;
+      };
+      const calls = statements.filter(item => !isAnimation(item, false) && !unwrapMotionCheck(item)?.every(inner => isAnimation(inner, true)))
+        .map(item => unwrap(ts.isExpressionStatement(item) ? item.expression : item));
+      if (!calls.length && animations.length) return withAnimations({ handlerParameter: "" }, animations);
       if (!calls.length || calls.length > 2 ||
-          !calls.every(call => ts.isCallExpression(call) && !call.questionDotToken && call.arguments.length === 1)) return null;
+          !calls.every(call => ts.isCallExpression(call) && call.arguments.length <= 1 && (!call.questionDotToken || !call.arguments.length))) return null;
       let state = null;
       let message = null;
       for (const call of calls) {
         const target = unwrap(call.expression);
         const setterState = ts.isIdentifier(target) ? ctx.setters.get(target.text) : undefined;
         if (setterState) {
-          if (state || readNegated(call.arguments[0]) !== setterState) return null;
+          if (state || !call.arguments.length || readNegated(call.arguments[0]) !== setterState) return null;
           state = setterState;
           continue;
         }
         if (message) return null;
-        const domEvent = readDomEvent(call);
+        const domEvent = call.arguments.length ? readDomEvent(call) : null;
         const handlerParameter = domEvent ? null : resolveEventHandlerParam(target);
-        if (!domEvent && ctx.paramMeta.get(handlerParameter)?.kind !== "flag-event") return null;
+        const isPlain = ctx.paramMeta.get(handlerParameter)?.kind === "event" && !call.arguments.length;
+        if (!domEvent && !isPlain && ctx.paramMeta.get(handlerParameter)?.kind !== "flag-event") return null;
         const source = domEvent ? domEvent.detail : call.arguments[0];
+        if (!source && !domEvent && !isPlain) return null;
         const flag = source ? readNegated(source) : null;
         if (source && !flag) return null;
         message = { domEvent, handlerParameter, flag, call };
       }
       if (message && state && message.flag !== state) return null;
+      if (!animations.length && message && !message.flag && !message.domEvent) return null;
       if (message?.flag && !state && ctx.paramMeta.get(message.flag)?.kind !== "flag") return null;
       const toggle = state ?? message.flag;
       const handlerParameter = !message ? "" : message.domEvent
         ? declareDomEvent(message.domEvent.name, message.flag ? "flag-event" : "event", message.call) : message.handlerParameter;
-      return handlerParameter === null ? null : { handlerParameter, ...(toggle ? { toggle } : {}) };
+      return handlerParameter === null ? null : withAnimations({ handlerParameter, ...(toggle ? { toggle } : {}) }, animations);
+    }
+
+    function withAnimations(event, animations) {
+      ctx.animations.push(...animations);
+      return animations.length ? { ...event, animations: animations.map(item => item.animation) } : event;
     }
 
     function addResolvedEvent(rawName, handlerParam, span, attributes, events, isHtml, targetCtx) {
@@ -2913,6 +2962,8 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
         if (!ts.isJsxAttribute(prop)) continue;
         const rawName = ts.isIdentifier(prop.name) ? prop.name.text : prop.name.getText(file);
         const attrSpan = spanOf(file, sourceName, prop);
+        if (rawName === "ref" && !targetCtx && prop.initializer && ts.isJsxExpression(prop.initializer) &&
+          ctx.elementRefs.has(prop.initializer.expression?.getText(file))) continue;
 
         const targetKind = targetCtx?.paramMeta.get(rawName)?.kind;
         if (isEventAttrName(rawName) || targetKind === "event" || targetKind === "flag-event") {
@@ -2929,11 +2980,17 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
             continue;
           }
           if (prop.initializer && ts.isJsxExpression(prop.initializer) && prop.initializer.expression) {
-            if (isComponentRef ? targetKind === "event" : rawName === "onClick") {
-              const toggle = lowerToggle(prop.initializer.expression);
-              if (toggle) {
+            if (!isComponentRef || targetKind === "event") {
+              let toggle = null;
+              try {
+                toggle = lowerToggle(prop.initializer.expression);
+              } catch (error) {
+                if (!error.isRefusal) throw error;
+                diagnostics.push({ code: error.code, message: error.message, span: spanOf(file, sourceName, error.node) });
+              }
+              if (toggle && (isComponentRef || rawName === "onClick" || (toggle.animations && !toggle.toggle))) {
                 removeAttribute(attributes, rawName, isHtml);
-                mergeEvent(events, { name: isComponentRef ? rawName : "click", ...toggle, span: attrSpan });
+                mergeEvent(events, { name: isComponentRef ? rawName : normalizeElementEventName(rawName), ...toggle, span: attrSpan });
                 continue;
               }
             }
@@ -3262,10 +3319,14 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
         const elementNamespace = tagText === "svg" || SVG_ONLY_TAGS.has(tagText) ? "svg" : parentNamespace;
         const childNamespace = tagText === "foreignObject" ? "html" : elementNamespace;
         const { attributes, events } = lowerJsxAttributes(opening.attributes, elementNamespace, null, consumedKey);
+        const elementId = nextId("el");
+        const reference = opening.attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.getText(file) === "ref");
+        const referenceName = reference?.initializer?.expression?.getText(file);
+        if (ctx.elementRefs.has(referenceName)) ctx.elementRefs.set(referenceName, elementId);
         return [
           {
             kind: "element",
-            id: nextId("el"),
+            id: elementId,
             tagName: tagText,
             namespace: elementNamespace,
             attributes,
@@ -3314,6 +3375,12 @@ export function readLinkedComponents(source, sourceName = "input.tsx", { resolve
 
     const { returnExpr, hasConditionalReturns, extraReturnNodes } = ctx.bodyResult;
     const content = returnExpr ? lowerJsxNode(returnExpr, "html") : [];
+    for (const { name, animation } of ctx.animations) {
+      animation.targetElementId = ctx.elementRefs.get(name) ?? "";
+      if (animation.targetElementId) continue;
+      diagnostics.push({ code: "unsupported-animation", message: "The animated element cannot be converted.", span: animation.span });
+      content.length = 0;
+    }
     if (hasConditionalReturns) {
       for (const extraNode of extraReturnNodes) {
         scanOpaqueSubtreeHandlers(extraNode);

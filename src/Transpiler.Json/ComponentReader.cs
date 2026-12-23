@@ -471,19 +471,57 @@ public static class ComponentReader
         foreach (var item in element.EnumerateArray())
         {
             var itemPath = $"{path}[{index++}]";
-            CheckFields(item, itemPath, "name", "handlerParameter", "toggle", "span");
+            CheckFields(item, itemPath, "name", "handlerParameter", "toggle", "animations", "span");
             var toggle = item.TryGetProperty("toggle", out var value)
                 ? ReadIdentifierString(value, $"{itemPath}.toggle") : null;
+            var animations = item.TryGetProperty("animations", out var list)
+                ? ReadAnimations(list, $"{itemPath}.animations") : [];
             var handler = Required(item, "handlerParameter", itemPath);
             events.Add(new UiEvent(
                 ReadNonBlankString(Required(item, "name", itemPath), $"{itemPath}.name"),
-                toggle is not null && handler.ValueKind == JsonValueKind.String && handler.ValueEquals("")
+                (toggle is not null || animations.Count > 0) && handler.ValueKind == JsonValueKind.String && handler.ValueEquals("")
                     ? "" : ReadIdentifierString(handler, $"{itemPath}.handlerParameter"),
                 ReadSpan(Required(item, "span", itemPath), $"{itemPath}.span"),
-                toggle));
+                toggle, animations));
         }
 
         return events;
+    }
+
+    private static List<UiAnimation> ReadAnimations(JsonElement element, string path)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            throw Structure(path);
+        }
+
+        var animations = new List<UiAnimation>();
+        foreach (var item in element.EnumerateArray())
+        {
+            var itemPath = $"{path}[{animations.Count}]";
+            CheckFields(item, itemPath, "targetElementId", "keyframes", "timing", "isMotionReducible", "span");
+            var reducible = Required(item, "isMotionReducible", itemPath);
+            if (reducible.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw Structure($"{itemPath}.isMotionReducible");
+            }
+            var keyframes = Required(item, "keyframes", itemPath);
+            var timing = Required(item, "timing", itemPath);
+            if (keyframes.ValueKind is not (JsonValueKind.Array or JsonValueKind.Object))
+            {
+                throw Structure($"{itemPath}.keyframes");
+            }
+            if (timing.ValueKind != JsonValueKind.Object)
+            {
+                throw Structure($"{itemPath}.timing");
+            }
+            animations.Add(new UiAnimation(
+                ReadNonBlankString(Required(item, "targetElementId", itemPath), $"{itemPath}.targetElementId"),
+                keyframes.GetRawText(), timing.GetRawText(), reducible.GetBoolean(),
+                ReadSpan(Required(item, "span", itemPath), $"{itemPath}.span")));
+        }
+
+        return animations;
     }
 
     private static List<ImportedSymbol> ReadImports(JsonElement element, string path)

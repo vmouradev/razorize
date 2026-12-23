@@ -3,6 +3,7 @@ import { compileStyle, parse } from "@vue/compiler-sfc";
 import postcss from "postcss";
 import selectorParser from "postcss-selector-parser";
 import ts from "typescript";
+import { constantsOf, isAnimateCall, readAnimation, unwrapMotionCheck } from "./animation.js";
 import { booleanAttributes, pascal } from "./markup.js";
 import { classifyPropType, collectTypeDeclarations } from "./react-reader.js";
 
@@ -99,6 +100,8 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
   const componentId = "comp-0-default";
   const diagnostics = [];
   const parameters = new Map();
+  const elementIds = new Map();
+  const animated = [];
   const events = new Map();
   const states = new Map();
   const identifiers = [];
@@ -311,6 +314,9 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     else if (calls(value, "defineEmits")) {
       readEmits(value);
       bindings.set(local, { kind: "emit" });
+    } else if (value && ts.isIdentifier(item.name) && (isVueCall(value, "useTemplateRef") && value.arguments.length === 1 && ts.isStringLiteralLike(value.arguments[0]) ||
+      (isVueCall(value, "ref") || isVueCall(value, "shallowRef")) && (!value.arguments.length || value.arguments[0].kind === ts.SyntaxKind.NullKeyword))) {
+      bindings.set(local, { kind: "element", name: isVueCall(value, "useTemplateRef") ? value.arguments[0].text : local });
     } else if (isVueCall(value, "ref") && value.arguments.length === 1) {
       const initial = evaluate(value.arguments[0], new Map(), false);
       if (initial.type !== "flag") refuse("Only a boolean state can be converted.", "unsupported-state");
@@ -325,6 +331,9 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     } else if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) bindings.set(local, { kind: "function", node: value });
     else if (value && ts.isStringLiteralLike(value) && item.parent.flags & ts.NodeFlags.Const) {
       bindings.set(local, { kind: "value", value: { type: "text", expression: literal(value.text) } });
+    } else if (value && item.parent.flags & ts.NodeFlags.Const &&
+      (ts.isNumericLiteral(value) || ts.isArrayLiteralExpression(value) || ts.isObjectLiteralExpression(value))) {
+      bindings.set(local, { kind: "data" });
     } else if (value && ts.isCallExpression(value)) {
       refuse(`Call '${value.expression.getText(file)}' cannot be converted.`, "unsupported-effect");
     } else refuse("This declaration cannot be converted.", "unsupported-script");
@@ -505,6 +514,7 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
   function analyzeHandler(content, scope) {
     const current = new Map();
     const operations = [];
+    let isMotionReducible = false;
     let steps = 0;
 
     function flagOf(node, env, isTemplate) {
@@ -541,6 +551,15 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
         return;
       }
       if (!ts.isCallExpression(input)) refuse("The handler cannot be converted.", "opaque-handler");
+      const owner = isAnimateCall(input);
+      if (owner) {
+        const local = isTemplate ? owner : ts.isPropertyAccessExpression(owner) && owner.name.text === "value" ? ts.skipOuterExpressions(owner.expression) : owner;
+        const binding = ts.isIdentifier(local) && !env.has(local.text) && !scope.has(local.text) && (isTemplate || local !== owner) && bindings.get(local.text);
+        if (binding?.kind !== "element") refuse("The animated element cannot be found.", "unsupported-animation");
+        const animation = { targetElementId: "", ...readAnimation(input, constantsOf(file)), isMotionReducible };
+        operations.push({ kind: "animate", name: binding.name, animation });
+        return;
+      }
       const callee = ts.skipOuterExpressions(input.expression);
       const [first, second] = input.arguments;
       if (ts.isIdentifier(callee)) {
@@ -572,7 +591,14 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
 
     function runStatements(statements, env, isTemplate) {
       for (const node of statements) {
-        if (ts.isExpressionStatement(node)) invoke(node.expression, env, isTemplate);
+        const guarded = isTemplate || isMotionReducible ? null : unwrapMotionCheck(node);
+        if (guarded) {
+          const before = operations.length;
+          isMotionReducible = true;
+          runStatements(guarded, env, isTemplate);
+          isMotionReducible = false;
+          if (operations.slice(before).some(item => item.kind !== "animate")) refuse("Only an animation can depend on the motion preference.", "unsupported-animation");
+        } else if (ts.isExpressionStatement(node)) invoke(node.expression, env, isTemplate);
         else if (ts.isVariableStatement(node) && node.declarationList.flags & ts.NodeFlags.Const) {
           for (const item of node.declarationList.declarations) {
             if (!ts.isIdentifier(item.name) || !item.initializer) refuse("The handler cannot be converted.", "opaque-handler");
@@ -603,22 +629,28 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     const sent = operations.filter(item => item.kind === "send");
     if (toggles.length > 1 || sent.length > 1 || !operations.length) refuse("The handler must have one effect that can be converted.", "opaque-handler");
     const [message] = sent;
+    const animations = operations.filter(item => item.kind === "animate");
     if (toggles.length) {
       const { state } = toggles[0];
       if (message && !(message.value?.name === state && message.value.isNegated)) {
         refuse("The event value must follow the changed state.", "opaque-handler");
       }
-      return { toggle: state, message };
+      return { toggle: state, message, animations };
     }
-    if (!message.value) return { message };
+    if (!message?.value) return { message, animations };
     if (states.has(message.value.name) || !message.value.isNegated) refuse("The event value cannot be converted.", "opaque-handler");
-    return { toggle: message.value.name, message };
+    return { toggle: message.value.name, message, animations };
   }
 
   function lowerHandler(directive, eventName, scope, span) {
-    const { toggle, message } = analyzeHandler(directive.exp?.content ?? "", scope);
+    const { toggle, message, animations } = analyzeHandler(directive.exp?.content ?? "", scope);
     const handlerParameter = message ? declareEvent(message.event, message.value ? "flag-event" : "event", span) : "";
-    return { name: eventName, handlerParameter, ...(toggle ? { toggle } : {}), span };
+    for (const { name, animation } of animations) {
+      animation.span = span;
+      animated.push([name, animation]);
+    }
+    return { name: eventName, handlerParameter, ...(toggle ? { toggle } : {}),
+      ...(animations.length ? { animations: animations.map(item => item.animation) } : {}), span };
   }
 
   function lowerValue(attributeName, value, isHtml, span) {
@@ -657,6 +689,11 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
       const failed = attempt(() => {
         if (item.type === 6) {
           const value = item.value?.content ?? "";
+          if (item.name === "ref" && !target && !scope.size && !elementIds.has(value) &&
+            [...bindings.values()].some(binding => binding.kind === "element" && binding.name === value)) {
+            elementIds.set(value, null);
+            return null;
+          }
           if (["ref", "key", "is"].includes(item.name) || /^on/i.test(item.name)) refuse(`Attribute '${item.name}' cannot be converted.`, "unsupported-attribute");
           if (target) {
             const parameter = target.paramMeta.get(camel(item.name));
@@ -863,7 +900,10 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
     }
     if (node.ns > 1) return [opaque("unsupported-element", `Element '${tag}' cannot be converted.`, span)];
     const { attributes, events: bound, text } = lowerProps(node, scope, null);
-    return [{ kind: "element", id: nextId("el"), tagName: tag, namespace: node.ns === 1 ? "svg" : "html", attributes, events: bound,
+    const elementId = nextId("el");
+    const own = node.props.find(item => item.type === 6 && item.name === "ref")?.value?.content;
+    if (elementIds.has(own)) elementIds.set(own, elementId);
+    return [{ kind: "element", id: elementId, tagName: tag, namespace: node.ns === 1 ? "svg" : "html", attributes, events: bound,
       children: text ? [text] : lowerChildren(node.children, scope), span }];
   }
 
@@ -911,7 +951,13 @@ export function readVueComponent(source, id, { resolveAsset, resolveComponent } 
   for (const local of [...states.keys(), ...identifiers.map(item => item.name)]) {
     if (parameters.has(local)) warn("duplicate-name", `The name '${local}' is used by a prop and by the script.`);
   }
-  const content = markup?.ast && !diagnostics.length ? lowerChildren(markup.ast.children, new Map()) : [];
+  let content = markup?.ast && !diagnostics.length ? lowerChildren(markup.ast.children, new Map()) : [];
+  for (const [name, animation] of animated) {
+    animation.targetElementId = elementIds.get(name) ?? "";
+    if (animation.targetElementId) continue;
+    warn("unsupported-animation", `No element uses the reference '${name}'.`, animation.span);
+    content = [];
+  }
   for (const [parameter, { kind = "event", span }] of events) {
     if (parameters.has(parameter)) warn("duplicate-name", `The name '${parameter}' is used by a prop and by an event.`, span);
     else parameters.set(parameter, { name: parameter, kind, isRequired: false, defaultValue: absent, span });

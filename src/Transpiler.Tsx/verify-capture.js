@@ -34,10 +34,10 @@ function readStyles({ selector, prefix }) {
   }));
 }
 
-function readMotion(selector) {
+function readMotion({ selector, count }) {
   const root = document.querySelector(selector);
   const animations = document.getAnimations().filter(item => root.contains(item.effect?.target));
-  if (!animations.length) return { period: null, frames: [{ time: 0, opacity: [], position: [], matrix: [] }] };
+  if (!animations.length) return { period: null, frames: [{ time: 0, opacity: [], position: [], matrix: [], values: [] }] };
   const period = Math.max(...animations.map(item => {
     const { delay, duration } = item.effect.getComputedTiming();
     return delay + Number(duration);
@@ -45,25 +45,30 @@ function readMotion(selector) {
   const order = Array.from(root.querySelectorAll("*"));
   const targets = [...new Map(animations.map(({ effect: { target, pseudoElement } }) =>
     [order.indexOf(target) + (pseudoElement ?? ""), { target, pseudoElement }])).entries()].sort(([a], [b]) => parseInt(a) - parseInt(b));
+  const skipped = new Set(["offset", "computedOffset", "easing", "composite", "opacity", "transform"]);
+  const properties = targets.map(([, { target, pseudoElement }]) => [...new Set(animations.filter(item =>
+    item.effect.target === target && item.effect.pseudoElement === pseudoElement).flatMap(item => item.effect.getKeyframes())
+    .flatMap(Object.keys))].filter(name => !skipped.has(name)).sort());
   const frames = [];
-  for (let i = 0; i <= 96; i++) {
-    const time = i * 2 * period / 96;
+  for (let i = 0; i <= count; i++) {
+    const time = i * 2 * period / count;
     for (const animation of animations) {
       animation.pause();
       animation.currentTime = time;
     }
-    const frame = { time, opacity: [], position: [], matrix: [] };
-    for (const [, { target, pseudoElement }] of targets) {
+    const frame = { time, opacity: [], position: [], matrix: [], values: [] };
+    for (const [index, [, { target, pseudoElement }]] of targets.entries()) {
       const style = getComputedStyle(target, pseudoElement);
       const { a, b, c, d } = new DOMMatrix(style.transform);
       const { left, top, right, bottom } = target.getBoundingClientRect();
       frame.opacity.push(Number(style.opacity));
       frame.position.push(left, top, right, bottom);
       frame.matrix.push(a, b, c, d);
+      for (const name of properties[index]) frame.values.push(...(style[name] ?? "").match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi)?.map(Number) ?? []);
     }
     frames.push(frame);
   }
-  return { period, frames };
+  return { period, properties, frames };
 }
 
 function rest() {
@@ -85,8 +90,19 @@ async function settle(page) {
   });
 }
 
-async function act(page, { action, value, times, instance }, names, isTouch) {
+function seek({ selector, time }) {
+  const root = document.querySelector(selector);
+  for (const animation of document.getAnimations()) {
+    if (animation.playState === "running" && root.contains(animation.effect?.target)) animation.currentTime = time;
+  }
+}
+
+async function act(page, { action, value, times, instance, at }, names, isTouch) {
   for (let i = 0; i < times; i++) {
+    if (i && at !== undefined) {
+      await settle(page);
+      await page.evaluate(seek, { selector: region, time: at });
+    }
     if (action === "press") await page.keyboard.press(value);
     else if (action === "set") {
       await page.evaluate(([index, values]) => window.verify.update(index, values), [instance, rename(value, names)]);
@@ -104,7 +120,7 @@ async function act(page, { action, value, times, instance }, names, isTouch) {
   }
 }
 
-async function snapshot(page, name, prefix, folder) {
+async function snapshot(page, name, prefix, folder, motion) {
   await page.evaluate(rest);
   const boxes = await page.locator(region).evaluate(root => Array.from(root.querySelectorAll("*")).flatMap(element => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
@@ -120,7 +136,7 @@ async function snapshot(page, name, prefix, folder) {
   if (folder) {
     await Promise.all([writeFile(join(folder, `${name}-screen.png`), screen), writeFile(join(folder, `${name}-region.png`), image)]);
   }
-  return { name, boxes, focus, aria: tree, semantics, styles, events, screen, region: image };
+  return { name, ...(motion ? { motion } : {}), boxes, focus, aria: tree, semantics, styles, events, screen, region: image };
 }
 
 async function checkRemoval(page) {
@@ -186,14 +202,18 @@ export async function capture(browser, target, { item, component, entry, scenari
     await page.waitForFunction(() => window.verify.isReady);
     await page.evaluate(() => document.fonts.ready.then(() => {}));
     await settle(page);
-    const series = await page.evaluate(readMotion, region);
+    const session = await context.newCDPSession(page);
+    await session.send("Animation.enable");
+    await session.send("Animation.setPlaybackRate", { playbackRate: 1e-6 });
+    await page.evaluate(() => document.getAnimations().filter(item => item instanceof CSSTransition).forEach(item => item.finish()));
+    const series = await page.evaluate(readMotion, { selector: region, count: 96 });
     const prefix = target.prefix ?? "\0";
     const states = [await snapshot(page, "initial", prefix, folder)];
     const issues = await auditAccessibility(page, region);
     for (const step of entry.steps) {
       await act(page, step, target.names, touch);
       await settle(page);
-      states.push(await snapshot(page, step.name, prefix, folder));
+      states.push(await snapshot(page, step.name, prefix, folder, await page.evaluate(readMotion, { selector: region, count: 48 })));
     }
     if (entry.steps.length) issues.push(...await auditAccessibility(page, region));
     const failures = isReference ? [] : await checkRemoval(page);

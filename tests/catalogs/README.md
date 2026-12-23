@@ -65,9 +65,9 @@ Abra `artifacts/<execução>/report.json` para ver ambiente, hashes, limites, ca
 | Design | Temas, larguras, variantes, foco, hover e estado desabilitado, com verificação dos controles externos |
 | Interação | Abertura, interrupção, fechamento, teclado, toque ou mouse, alteração pelo pai e instâncias simultâneas |
 
-Os planos ficam em [plans.js](proofs/plans.js). A pasta `proofs` acrescenta o item `Option`, com variante, estado desabilitado e valor controlado pelo pai. Os templates HTML não têm parâmetros, por isso a versão HTML usa um template para cada variante. Os relatórios ficam em `artifacts/proofs`.
+Os planos ficam em [plans.js](proofs/plans.js). A pasta `proofs` acrescenta o item `Option`, com variante, estado desabilitado e valor controlado pelo pai, e o item `Pulse`, com transição, `@keyframes` e `animate` interrompidos no meio. Os templates HTML não têm parâmetros, por isso a versão HTML usa um template para cada variante. Os relatórios ficam em `artifacts/proofs`.
 
-`npm run test:verify` provoca falhas de cor, animação, evento duplicado, vazamento de CSS, referência instável e arquivo editado, e confere o código de saída de cada uma.
+`npm run test:verify` provoca falhas de cor, animação, transição, evento duplicado, vazamento de CSS, referência instável e arquivo editado, e confere o código de saída de cada uma.
 
 ## Integridade e origem
 

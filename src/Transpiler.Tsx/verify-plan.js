@@ -41,15 +41,18 @@ function values(input, path) {
 }
 
 function readStep(step, path, count) {
-  record(step, path, ["name", "times", "instance", ...actions]);
+  record(step, path, ["name", "times", "at", "instance", ...actions]);
   const [action, ...others] = actions.filter(key => step[key] !== undefined);
   if (!action || others.length) fail(path, `use exactly one of ${actions.join(", ")}.`);
   if (action === "set") values(step.set, `${path}.set`);
   else if (typeof step[action] !== "string" || !step[action]) fail(`${path}.${action}`, "expected a text.");
   const { times = 1, instance = 0 } = step;
   if (!Number.isInteger(times) || times < 1 || times > 20) fail(`${path}.times`, "use a number from 1 to 20.");
+  if (step.at !== undefined && (times < 2 || !(step.at >= 0 && step.at <= 60000))) {
+    fail(`${path}.at`, "use a time in milliseconds in a step that repeats.");
+  }
   if (!Number.isInteger(instance) || instance < 0 || instance >= count) fail(`${path}.instance`, "the instance does not exist.");
-  return { name: step.name, action, value: step[action], times, instance };
+  return { name: step.name, action, value: step[action], times, instance, ...(step.at === undefined ? {} : { at: step.at }) };
 }
 
 function readFolder(folder) {

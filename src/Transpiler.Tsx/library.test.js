@@ -98,9 +98,9 @@ test("two clean destinations receive the same library, which builds without the 
 test("unsupported exports are counted and reported without entering the library", async t => {
   const source = folder(t, {
     "package.json": '{"name":"sample","main":"index.tsx"}',
-    "index.tsx": `import { useRef } from "react"; import { Other } from "remote-ui";
+    "index.tsx": `import { useEffect, useRef } from "react"; import { Other } from "remote-ui";
       export function Good() { return <p>ok</p>; }
-      export function Focus() { const ref = useRef(null); return <input ref={ref}/>; }
+      export function Focus() { const ref = useRef<HTMLInputElement>(null); useEffect(() => ref.current?.focus()); return <input ref={ref}/>; }
       export function Remote() { return <img src="https://example.com/a.png"/>; }
       export function Outer() { return <Other/>; }
       export const size = 3;`
@@ -118,6 +118,31 @@ test("unsupported exports are counted and reported without entering the library"
   assert.deepEqual(codes.Outer, ["external-component"]);
   assert.deepEqual(codes.size, ["not-a-component"]);
   assert.deepEqual(readdirSync(join(output, "src/MinhaUI/Components")), ["Good.razor"]);
+});
+
+test("animations use a local module, keep their names isolated and are refused without JavaScript", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"motion","main":"index.js","license":"MIT"}',
+    "index.js": 'import "./ui.html"; import "./ui.css"; import "./ui.js";',
+    "ui.css": "@keyframes spin { to { rotate: 1turn } } .a { animation: spin 1s }",
+    "ui.html": '<template id="still"><i style="animation: spin 2s; color: red"></i></template><template id="active"><button><b></b></button></template>',
+    "ui.js": `import html from "./ui.html"; const page = new DOMParser().parseFromString(html, "text/html");
+      const button = page.getElementById("active").content.firstElementChild.cloneNode(true); const mark = button.querySelector("b");
+      button.addEventListener("click", () => mark.animate({ opacity: [0, 1] }, 200)); document.body.append(button);`
+  });
+  const [output, plain] = [folder(t), folder(t)];
+  const full = await convertLibrary(source, { output, name: "MinhaUI", compile: approve });
+  assert.deepEqual([full.exitCode, full.totals.complete], [0, 2], JSON.stringify(full));
+  const read = (root, path) => readFileSync(join(root, "src/MinhaUI", path), "utf8");
+  assert.match(read(output, "Components/Still.razor"), /animation: minha-ui-spin 2s; color: red/);
+  assert.match(read(output, "Components/Active.razor"), /"import", "\.\/_content\/minha-ui\/motion\.js"/);
+  assert.match(read(output, "wwwroot/motion.js"), /export function animate/);
+
+  const restricted = await convertLibrary(source, { output: plain, name: "MinhaUI", isScriptAllowed: false, compile: approve });
+  assert.equal(restricted.exitCode, 2);
+  assert.deepEqual(restricted.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code }) => code)]),
+    [["Active", "blocked", ["script-required"]], ["Still", "complete", []]]);
+  assert.equal(existsSync(join(plain, "src/MinhaUI/wwwroot/motion.js")), false);
 });
 
 test("a failed build keeps the previous version", async t => {
@@ -160,7 +185,7 @@ test("components from other files are linked through barrels, aliases and defaul
       export default Button;`,
     "glyph/index.tsx": "export default function G() { return <i>*</i>; }",
     "ui/icon.tsx": 'import type { ReactNode } from "react"; export function Icon({children}: {children: ReactNode}) { return <svg>{children}</svg>; }',
-    "ui/broken.tsx": 'import { useRef } from "react"; export function Broken() { const r = useRef(null); return <i ref={r}/>; }',
+    "ui/broken.tsx": 'import { useEffect } from "react"; export function Broken() { useEffect(() => {}); return <i/>; }',
     "loop.tsx": 'import { Back } from "./back"; export function Loop() { return <Back/>; }',
     "back.tsx": 'import { Loop } from "./loop"; export function Back() { return <Loop/>; }',
     "card.tsx": `import { Button, Icon, Broken } from "@/ui"; import Direct from "./ui/button";

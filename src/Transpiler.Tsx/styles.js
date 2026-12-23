@@ -218,11 +218,26 @@ export async function convertStyles(input, { scope, classes = [], resolveUrl } =
     }).join(", ");
   }
 
-  root.walkDecls(decl => {
+  function scopeAnimation(decl) {
     if (animated.has(decl.prop) || /^(?:-\w+-)?animation(?:-name)?$/i.test(decl.prop)) {
       decl.value = decl.value.replace(/((?:^|[\s,])["']?)([\w-]+)(?=$|[\s,)"'])/g,
         (match, before, name) => keyframes.has(name) ? `${before}${scope}-${name}` : match);
     }
+  }
+
+  function scopeInline(text) {
+    try {
+      const inline = postcss.parse(text);
+      const before = inline.toString();
+      inline.walkDecls(scopeAnimation);
+      return inline.toString() === before ? text : inline.toString();
+    } catch {
+      return text;
+    }
+  }
+
+  root.walkDecls(decl => {
+    scopeAnimation(decl);
     const property = decl.prop.toLowerCase();
     if (property === "font-family" || property === "font" || fontVariables.has(decl.prop)) {
       decl.value = isFace(decl) ? `"${scope}-${familyName(decl.value)}"`
@@ -426,6 +441,6 @@ export async function convertStyles(input, { scope, classes = [], resolveUrl } =
       ids: [...ids].sort(), resources: [...resources], classes: [...known].sort(),
       unmatchedClasses: [...known].filter(name => !names.has(name)).sort(), pageStyles
     },
-    diagnostics
+    scopeInline, diagnostics
   };
 }

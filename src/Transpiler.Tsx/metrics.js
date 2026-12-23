@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { PNG } from "pngjs";
 
 export const limits = Object.freeze({
-  channel: 16, pixelFraction: 0.005, edge: 1, positionP95: 2, opacityP95: 0.03, matrix: 0.001
+  channel: 16, pixelFraction: 0.005, edge: 1, positionP95: 2, opacityP95: 0.03, matrix: 0.001, value: 0.02, time: 0.5
 });
 
 export function crop(screen, [left, top, right, bottom]) {
@@ -52,23 +52,33 @@ function p95(errors) {
   return errors.sort((a, b) => a - b)[Math.ceil(errors.length * 0.95) - 1];
 }
 
+function drift(expected = [], actual = []) {
+  if (expected.length !== actual.length) return Infinity;
+  return Math.max(0, ...expected.map((value, i) => {
+    const size = Math.max(Math.abs(value), Math.abs(actual[i]));
+    return Math.abs(value - actual[i]) / (size > 10 ? Math.max(1, size * limits.value) : limits.value);
+  }));
+}
+
 function movement(a, b) {
-  if (a.period !== b.period || !a.frames.length || a.frames.length !== b.frames.length) {
+  if ((a.period === null) !== (b.period === null) || Math.abs(a.period - b.period) > limits.time || !a.frames.length || a.frames.length !== b.frames.length) {
     return { failed: true, expectedPeriod: a.period, actualPeriod: b.period };
   }
-  const position = [], opacity = [];
+  const position = [], opacity = [], values = [];
   let matrix = 0;
   for (const [i, frame] of a.frames.entries()) {
     const other = b.frames[i];
-    if (frame.time !== other.time) return { failed: true, reason: "timeline" };
+    if (Math.abs(frame.time - other.time) > limits.time * 2) return { failed: true, reason: "timeline" };
     position.push(distance(frame.position, other.position));
     opacity.push(distance([frame.opacity].flat(), [other.opacity].flat()));
+    values.push(drift(frame.values, other.values));
     matrix = Math.max(matrix, distance(frame.matrix, other.matrix));
   }
   const positionP95 = p95(position);
   const opacityP95 = p95(opacity);
-  return { positionP95, opacityP95, matrix,
-    failed: positionP95 > limits.positionP95 || opacityP95 > limits.opacityP95 || matrix > limits.matrix };
+  const valuesP95 = p95(values);
+  return { positionP95, opacityP95, matrix, valuesP95,
+    failed: positionP95 > limits.positionP95 || opacityP95 > limits.opacityP95 || matrix > limits.matrix || valuesP95 > 1 };
 }
 
 export function compare(reference, candidate, saveDiff) {
@@ -85,6 +95,11 @@ export function compare(reference, candidate, saveDiff) {
     if (state.edge > limits.edge) state.differences.push("geometry");
     for (const key of ["events", "focus", "aria", "semantics", "styles"]) {
       if (!isDeepStrictEqual(expected[key], actual[key])) state.differences.push(key);
+    }
+    if (expected.motion || actual.motion) {
+      const still = { period: null, frames: [] };
+      state.motion = movement(expected.motion ?? still, actual.motion ?? still);
+      if (state.motion.failed) state.differences.push("motion");
     }
     for (const key of ["screen", "region"]) {
       state[key] = pixels(expected[key], actual[key],

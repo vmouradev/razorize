@@ -10,10 +10,20 @@ const card = {
   }]
 };
 const activity = { name: "Activity", cases: [{ name: "pair", instances: [{}, {}] }] };
+const pulse = {
+  name: "Pulse",
+  cases: [{
+    name: "motion",
+    steps: [
+      { name: "focus", press: "Tab" }, { name: "started", press: "Enter" }, { name: "returned", tap: "button" },
+      { name: "interrupted", press: "Space", times: 2, at: 250 }, { name: "resumed", press: "Enter", times: 3, at: 180 }
+    ]
+  }]
+};
 const still = (name, exportName) => ({ name, export: exportName, cases: [{ name: "static", steps: [{ name: "focus", press: "Tab" }] }] });
 
 const properties = [
-  card, activity,
+  card, activity, pulse,
   {
     name: "ActionButton",
     cases: [{
@@ -42,7 +52,7 @@ export const items = {
   react: properties,
   vue: properties,
   html: [
-    { ...card, export: "Card" }, { ...activity, cases: [{ name: "static" }] }, still("ActionButton", "Action"), still("Disclosure", "Panel"),
+    pulse, { ...card, export: "Card" }, { ...activity, cases: [{ name: "static" }] }, still("ActionButton", "Action"), still("Disclosure", "Panel"),
     {
       name: "Option",
       cases: [{ name: "local", steps: [{ name: "focus", press: "Tab" }, { name: "selected", press: "Space" }, { name: "cleared", tap: "button" }] }]

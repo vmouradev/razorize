@@ -102,6 +102,28 @@ public sealed record UiAttributeBinding
         };
 }
 
+public sealed record UiAnimation
+{
+    public string TargetElementId { get; }
+    public string Keyframes { get; }
+    public string Timing { get; }
+    public bool IsMotionReducible { get; }
+    public SourceSpan Span { get; }
+
+    public UiAnimation(string targetElementId, string keyframes, string timing, bool isMotionReducible, SourceSpan span)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetElementId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(keyframes);
+        ArgumentException.ThrowIfNullOrWhiteSpace(timing);
+        ArgumentNullException.ThrowIfNull(span);
+        TargetElementId = targetElementId;
+        Keyframes = keyframes;
+        Timing = timing;
+        IsMotionReducible = isMotionReducible;
+        Span = span;
+    }
+}
+
 public sealed record UiEvent
 {
     public string Name { get; }
@@ -109,15 +131,18 @@ public sealed record UiEvent
     public SourceSpan Span { get; }
 
     public string? Toggle { get; }
+    public IReadOnlyList<UiAnimation> Animations { get; }
 
-    public UiEvent(string name, string handlerParameter, SourceSpan span, string? toggle = null)
+    public UiEvent(string name, string handlerParameter, SourceSpan span, string? toggle = null,
+        IEnumerable<UiAnimation>? animations = null)
     {
+        Animations = ComponentModel.CopyNonNull(animations ?? [], nameof(animations));
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (toggle is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(toggle);
         }
-        if (toggle is null || handlerParameter != "")
+        if (toggle is null && Animations.Count == 0 || handlerParameter != "")
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(handlerParameter);
         }
