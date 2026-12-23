@@ -223,6 +223,7 @@ function catalog(folder, origin) {
     const origins = report.origins[name];
     if (origins?.length !== 1) return false;
     const [[path, local]] = origins;
+    if (report.modules.some(m => m.id === path && m.reader === "angular")) return true;
     if (!/\.(?:jsx|tsx|vue|svelte)$/.test(path)) return false;
     if (!components.has(path)) {
       const text = fs.readFileSync(join(folder,path),"utf8");
