@@ -246,12 +246,13 @@ export function connect(host, events) {
   function scan(id, key, { groups, nodes }) {
     const target = find(id);
     if (target === undefined || target === null) return { r: { u: 1 }, s: [] };
-    const targets = new Set([target, window, document, ...chain(target), ...nodes.map(find).flatMap(chain)]);
+    const known = nodes.map(find).filter(Boolean);
     const result = pack(evaluate(target, key));
-    const seen = [...targets].map(item => {
-      const values = {};
-      for (const name of (item === target && id.includes("/") ? groups["Element/" + id.split("/")[1]] : groups[groupOf(item)]) ?? []) try { values[name] = pack(evaluate(item, name)); } catch { continue; }
-      return [item === target ? id : idOf(item), item instanceof CSSStyleDeclaration || item instanceof DOMTokenList || item instanceof DOMStringMap ? [] : kinds(item), values];
+    const styles = new Map(known.filter(item => item instanceof Element && item.style && item.style !== target).map(item => [item.style, idOf(item) + "/style"]));
+    const seen = [...new Set([target, window, document, ...styles.keys(), ...known.filter(item => !(item instanceof Element)), ...chain(target), ...known.flatMap(chain)])].map(item => {
+      const values = {}, own = item === target ? id : styles.get(item) ?? idOf(item);
+      for (const name of (own.includes("/") ? groups["Element/" + own.split("/")[1]] : groups[groupOf(item)]) ?? []) try { values[name] = pack(evaluate(item, name)); } catch { continue; }
+      return [own, item instanceof CSSStyleDeclaration || item instanceof DOMTokenList || item instanceof DOMStringMap ? [] : kinds(item), values];
     });
     let room = messageLimit - JSON.stringify(result ?? null).length;
     return { r: result, s: seen.filter(item => Object.keys(item[2]).length && (room -= JSON.stringify(item).length) > 0) };

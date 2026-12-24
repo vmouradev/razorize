@@ -307,6 +307,7 @@ public sealed class JsHost
             ("window", "document") => Remote("document", []),
             ("document", "activeElement") when Pressed() is { } pressed => pressed,
             (_, "ownerDocument") when target.IsKind("Element") => Remote("document", []),
+            (not "document", "ownerDocument") when !target.IsKind("Node") => Js.Undefined,
             _ => Fetch(target, "get\0" + name)
         };
     JsRemote? Pressed() => current is null || isFocusMoved ? null : since switch
