@@ -93,6 +93,20 @@ const Shared = () => {
   useEffect(() => { const hear = event => { const at = event.currentTarget === document ? "d" : event.currentTarget === window ? "w" : "?"; setHeard(value => value + at); document.removeEventListener("apito", hear); }; document.addEventListener("apito", hear); window.addEventListener("apito", hear); return () => window.removeEventListener("apito", hear); }, []);
   return jsxs("div", { children: [jsx("button", { id: "apitar", onClick: () => { document.dispatchEvent(new CustomEvent("apito", { bubbles: true })); setKept(kept + 1); }, children: "apitar" }), jsx("output", { id: "apitos", children: heard + kept })] });
 };
+const Slide = () => {
+  const [at, setAt] = useState(0), box = useRef(null), held = useRef(false), frame = useRef(0);
+  useEffect(() => {
+    const move = event => { const x = event.clientX; cancelAnimationFrame(frame.current); frame.current = requestAnimationFrame(() => { if (held.current) setAt(Math.round(x - box.current.getBoundingClientRect().left)); }); };
+    const up = () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); };
+    const down = event => { document.addEventListener("mousemove", move); document.addEventListener("mouseup", up); move(event); };
+    const node = box.current; node.addEventListener("mousedown", down); return () => node.removeEventListener("mousedown", down);
+  }, []);
+  return jsx("div", { id: "trilho", ref: box, onMouseDownCapture: () => { held.current = true; }, onMouseUpCapture: () => { held.current = false; }, style: { width: 200, height: 10 }, children: jsx("output", { id: "posicao", children: at }) });
+};
+const Hold = () => {
+  const [seen, setSeen] = useState(""), one = useRef(null);
+  return jsxs("div", { onKeyDownCapture: () => { const at = document.activeElement.id; setSeen(value => value + at + " "); if (!at) one.current.focus(); }, children: [jsx("button", { id: "segura-1", ref: one, children: "1" }), jsx("button", { id: "segura-2", children: "2" }), jsx("output", { id: "segurado", children: seen })] });
+};
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
@@ -129,7 +143,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -214,6 +228,8 @@ test("translated effects, refs and events act on the browser like the original",
     await page.click("#arraste"); await read("press and release");
     await page.click("#rotulo"); await read("event order");
     await page.click("#apitar"); await read("shared listener"); await page.click("#apitar"); await read("shared listener again");
+    const rail = await page.locator("#trilho").boundingBox(); await page.mouse.move(rail.x + 10, rail.y + 5); await page.mouse.down(); await page.mouse.move(rail.x + 60, rail.y + 5, { steps: 3 }); await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))); await page.mouse.up(); await read("quick drag");
+    await page.focus("#segura-1"); await page.keyboard.press("Tab"); await page.keyboard.press("Tab"); await read("focus when pressed");
     await page.click("#abrir"); await read("outside open");
     await page.focus("#um"); await page.keyboard.press("ArrowDown"); await read("outside arrow");
     await page.evaluate(() => document.querySelector("#guardado").click()); await read("outside closure"); await page.click("#abrir"); await page.waitForTimeout(300); await page.focus("#dois");
@@ -241,6 +257,13 @@ test("translated effects, refs and events act on the browser like the original",
   await distant.goto(address);
   await distant.waitForSelector("#loja");
   await distant.waitForTimeout(1500);
+  const rail = await distant.locator("#trilho").boundingBox();
+  await distant.mouse.move(rail.x + 10, rail.y + 5);
+  await distant.mouse.down();
+  await distant.mouse.move(rail.x + 60, rail.y + 5, { steps: 3 });
+  await distant.mouse.up();
+  await distant.waitForTimeout(2000);
+  assert.equal(await distant.textContent("#posicao"), "60", "A drag that ends before the server answers must stop where the pointer was released");
   await distant.click("#cursor");
   await distant.keyboard.type("12345678", { delay: 50 });
   await distant.keyboard.press("Tab");

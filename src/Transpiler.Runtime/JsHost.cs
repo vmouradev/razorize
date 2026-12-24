@@ -27,7 +27,9 @@ public sealed class JsHost
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
     TaskCompletionSource rendered = new();
-    Task events = Task.CompletedTask;
+    readonly List<(double Order, TaskCompletionSource Turn)> waiting = [];
+    bool isHandling;
+    bool isFocusMoved;
     readonly HashSet<JsTag> radios = [];
     readonly Dictionary<double, CancellationTokenSource> timers = [];
     readonly SynchronizationContext? context = SynchronizationContext.Current;
@@ -119,13 +121,19 @@ public sealed class JsHost
         }
     }
 
-    public async Task HandleAsync(Action body, object? moment = null)
+    public async Task HandleAsync(Action body, object? moment = null, double order = double.PositiveInfinity, bool isAhead = false)
     {
-        Task previous = events;
-        TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        events = turn.Task;
-        await previous;
+        if (isHandling)
+        {
+            TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int index = isAhead ? waiting.FindIndex(item => item.Order > order) : -1;
+            waiting.Insert(index < 0 ? waiting.Count : index, (order, turn));
+            await turn.Task;
+        }
+
+        isHandling = true;
         since = moment;
+        isFocusMoved = false;
         try
         {
             await RunAsync(body);
@@ -134,7 +142,16 @@ public sealed class JsHost
         finally
         {
             since = null;
-            turn.SetResult();
+            if (waiting.Count == 0)
+            {
+                isHandling = false;
+            }
+            else
+            {
+                TaskCompletionSource next = waiting[0].Turn;
+                waiting.RemoveAt(0);
+                next.SetResult();
+            }
         }
     }
 
@@ -287,9 +304,16 @@ public sealed class JsHost
             ("window", "window" or "self") or ("document", "defaultView") => Remote("window", []),
             ("window", "ownerDocument") => Js.Undefined,
             ("window", "document") => Remote("document", []),
+            ("document", "activeElement") when Pressed() is { } pressed => pressed,
             (_, "ownerDocument") when target.IsKind("Element") => Remote("document", []),
             _ => Fetch(target, "get\0" + name)
         };
+    JsRemote? Pressed() => current is null || isFocusMoved ? null : since switch
+    {
+        "keydown" => LastEvent("keydown")?.Read("target") as JsRemote,
+        JsRemote source when source.Cache.GetValueOrDefault("type") is "keydown" => source.Cache.GetValueOrDefault("target") as JsRemote,
+        _ => null
+    };
     public object? Has(JsRemote target, string name) => Fetch(target, "has\0" + name);
     public void Write(JsRemote target, string name, object? value) => Queue(new("set", target.Id, name, [Pack(value)], false));
     public void Open(string slot, JsRemote target) => Queue(new("open", target.Id, slot, [], false));
@@ -337,6 +361,7 @@ public sealed class JsHost
             return Fetch(target, JsReads.CallKey(name, PackAll(this, args)));
         }
 
+        isFocusMoved |= name is "focus" or "blur" or "click";
         if (name is "addEventListener" or "removeEventListener" && Js.Arg(args, 1) is JsFunction listener)
         {
             object?[] packed = PackAll(this, args);
@@ -379,7 +404,7 @@ public sealed class JsHost
             "window" or "globalThis" => Remote("window", ["Window", "EventTarget"]),
             "document" => Remote("document", ["HTMLDocument", "Document", "Node", "EventTarget"]),
             "setTimeout" => Js.Fn(name, args => Delay(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
-            "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], 16, [Environment.TickCount64 * 1d])),
+            "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], 16, [Environment.TickCount64 * 1d], since is not null)),
             "clearTimeout" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
             _ when char.IsUpper(name[0]) && name is not ("CSS" or "URL") => Js.Fn(name, _ => throw Js.Error($"Class constructor {name} cannot be invoked without 'new'")),
             "URL" => Remote("window/URL", []),
@@ -387,7 +412,7 @@ public sealed class JsHost
         };
     }
 
-    double Delay(object? body, double time, object?[] args)
+    double Delay(object? body, double time, object?[] args, bool isAhead = false)
     {
         double id = ++serial;
         CancellationTokenSource source = new();
@@ -400,8 +425,12 @@ public sealed class JsHost
         {
             try
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, time)), source.Token);
-                await HandleAsync(() => { if (Cancel(id) is true) { _ = Js.Call(body, args); } });
+                if (!isAhead)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, time)), source.Token);
+                }
+
+                await HandleAsync(() => { if (Cancel(id) is true) { _ = Js.Call(body, args); } }, null, double.NegativeInfinity, isAhead);
             }
             catch (OperationCanceledException)
             {
@@ -409,7 +438,19 @@ public sealed class JsHost
             }
         }
 
-        Defer(() => { Post(Start); return Task.CompletedTask; });
+        Defer(() =>
+        {
+            if (isAhead)
+            {
+                Start(null);
+            }
+            else
+            {
+                Post(Start);
+            }
+
+            return Task.CompletedTask;
+        });
         return id;
     }
 
@@ -477,7 +518,7 @@ public sealed class JsHost
 
                         _ = function.Body(values);
                     }
-                }, source);
+                }, source, source?.Cache.GetValueOrDefault("arrival") as double? ?? double.PositiveInfinity, source?.Cache.GetValueOrDefault("isLate") is true);
                 done.SetResult();
             }
             catch (Exception error)

@@ -175,7 +175,7 @@ const plain = (value, names) => ({ o: Object.fromEntries(names.map(name => [name
 const isPrimitive = value => value === null || ["string", "number", "boolean"].includes(typeof value);
 
 function packEvent(event) {
-  const cached = {};
+  const cached = { arrival: arrivals.get(event) ?? null, isLate: Object.hasOwn(event, "currentTarget") };
   for (const name in event) if (isPrimitive(event[name]) && name !== name.toUpperCase()) cached[name] = pack(event[name]);
   for (const name of ["target", "currentTarget", "relatedTarget"]) if (event[name]) cached[name] = pack(event[name]);
   for (const name of ["touches", "changedTouches", "targetTouches"]) if (event[name]) cached[name] = pack(event[name]);
