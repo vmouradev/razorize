@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Text;
 using System.Text.Json;
 using Microsoft.JSInterop;
 
@@ -39,6 +40,8 @@ public sealed class JsHost
     List<JsOperation> operations = [];
     List<Func<Task>> deferred = [];
     IJSObjectReference? bridge;
+    readonly Dictionary<int, StringBuilder> parcels = [];
+    const int parcelLimit = 8_000_000;
     JsWorker? worker;
     Task tail = Task.CompletedTask;
     int serial;
@@ -225,7 +228,7 @@ public sealed class JsHost
         operations = [];
         try
         {
-            return await bridge!.InvokeAsync<JsonElement>("run", batch);
+            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch));
         }
         catch (JSDisconnectedException error)
         {
@@ -498,6 +501,27 @@ public sealed class JsHost
     }
 
     [JSInvokable]
+    public void Receive(int id, string part)
+    {
+        if (parcels.Values.Sum(item => item.Length) + part.Length > parcelLimit)
+        {
+            parcels.Clear();
+            throw new InvalidOperationException("The browser sent too much data.");
+        }
+
+        if (!parcels.TryGetValue(id, out StringBuilder? text))
+        {
+            parcels[id] = text = new();
+        }
+
+        _ = text.Append(part);
+    }
+
+    JsonElement Unwrap(JsonElement value) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty("parcel", out JsonElement id)
+        ? parcels.Remove(id.GetInt32(), out StringBuilder? text) ? JsonSerializer.Deserialize<JsonElement>(text.ToString()) : throw Js.Error("The browser data is incomplete.")
+        : value;
+
+    [JSInvokable]
     public Task Raise(int id, JsonElement[] args)
     {
         if (!functions.TryGetValue(id, out JsFunction? function))
@@ -521,7 +545,7 @@ public sealed class JsHost
         {
             try
             {
-                object?[] values = args.Select(item => Unpack(item, null)).ToArray();
+                object?[] values = (args is [JsonElement only] && Unwrap(only) is { ValueKind: JsonValueKind.Array } list ? list.EnumerateArray() : args.AsEnumerable()).Select(item => Unpack(item, null)).ToArray();
                 JsRemote? source = values.FirstOrDefault() as JsRemote;
                 object? target = source?.Cache.GetValueOrDefault("currentTarget");
                 await HandleAsync(() =>
