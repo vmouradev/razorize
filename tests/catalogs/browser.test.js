@@ -271,3 +271,65 @@ export function App() {
   assert.deepEqual(await read(address), expected);
   assert.deepEqual(await read(address), expected);
 });
+
+const frameworks = {
+  vue: { source: `import { createApp, h, ref, computed, Transition, TransitionGroup } from "vue";
+const App = { setup() {
+  const count = ref(0), name = ref(""), open = ref(false), double = computed(() => count.value * 2);
+  return () => h("main", { class: ["app", { cheio: count.value > 1 }], "data-tipo": Object.prototype.toString.call(document.body) }, [
+    h("button", { id: "somar", onClick: () => { count.value++; } }, "Somar " + count.value + "/" + double.value),
+    h("input", { id: "nome", value: name.value, onInput: event => { name.value = event.target.value; } }),
+    h("output", "Olá " + name.value),
+    h("button", { id: "abrir", onClick: () => { open.value = !open.value; } }, "Abrir"),
+    h(Transition, { name: "suave" }, { default: () => open.value ? h("p", { class: "aviso", style: { color: "rgb(1, 2, 3)" } }, "Aviso") : null }),
+    h(TransitionGroup, { tag: "ul" }, { default: () => Array.from({ length: count.value }, (_, index) => h("li", { key: count.value - index }, "item " + (count.value - index))) }),
+    h("style", ".suave-enter-active, .suave-leave-active { transition: opacity 80ms } .suave-enter-from, .suave-leave-to { opacity: 0 }")
+  ]);
+} };
+export function mount(element) { const app = createApp(App); app.mount(element); return () => app.unmount(); }`, steps: ["#somar", "#somar", "texto", "#abrir", "#abrir", "#somar"] },
+  plain: { source: `export function mount(element) {
+  const list = document.createElement("ul"), field = document.createElement("input"), add = document.createElement("button");
+  field.id = "nome"; add.id = "somar"; add.textContent = "Somar";
+  add.addEventListener("click", function (event) { const item = document.createElement("li"); item.textContent = field.value + list.children.length + this.id + (event.currentTarget === this); list.prepend(item); });
+  field.addEventListener("input", () => { field.value = field.value.toUpperCase(); });
+  const styles = document.createElement("style"); styles.textContent = Array.from({ length: 150 }, (_, index) => ".r" + index + " { --cor" + index + ": " + index + "px }").join("");
+  const total = document.createElement("output");
+  element.append(styles, field, add, list, total);
+  for (const sheet of Array.from(document.styleSheets)) for (const rule of Array.from(sheet.cssRules)) for (const name of Array.from(rule.style)) if (name === "--cor149") total.textContent = rule.style.getPropertyValue(name).trim();
+}`, steps: ["#somar", "texto", "#somar"] }
+};
+
+for (const [name, { source, steps }] of Object.entries(frameworks)) test(`a ${name} page mounts without a framework binding and follows the original`, { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, name, source, "mount");
+  const snapshot = page => page.evaluate(() => {
+    const read = node => node.nodeType === 3 ? node.data : node.nodeType !== 1 || node.tagName === "SCRIPT" ? null
+      : [node.tagName, node.value ?? "", [...node.attributes].filter(item => !/^_bl_/.test(item.name) && !(item.name === "class" && !item.value)).map(item => item.name + "=" + item.value).sort(), [...node.childNodes].map(read).filter(item => item !== null && item !== "")];
+    return [read(document.getElementById("root")), document.activeElement.id];
+  });
+  const errors = [];
+  const pages = await Promise.all([react, address].map(async url => {
+    const page = await browser.newPage();
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => message.type() === "error" && !/favicon/.test(message.text()) && errors.push(message.text()));
+    await page.goto(url);
+    await page.locator("#somar").waitFor({ timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output()].join("\n")); });
+    return page;
+  }));
+  const compare = async step => {
+    let states;
+    for (const limit = Date.now() + 5000; Date.now() < limit;) {
+      await pages[0].waitForTimeout(150);
+      states = await Promise.all(pages.map(snapshot));
+      if (isDeepStrictEqual(...states)) break;
+    }
+    assert.deepEqual(states[1], states[0], step + output().slice(-1000));
+  };
+  await compare("mount");
+  for (const step of steps) {
+    await Promise.all(pages.map(page => step === "texto" ? page.locator("#nome").pressSequentially("digitado", { delay: 25 }) : page.click(step)));
+    await compare(step);
+  }
+  await Promise.all(pages.map(page => page.click("#fechar")));
+  await Promise.all(pages.map(page => page.locator("#root").waitFor({ state: "detached" })));
+  assert.deepEqual(errors, []);
+});

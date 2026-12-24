@@ -1,6 +1,7 @@
 const objects = new Map([["window", new WeakRef(window)], ["document", new WeakRef(document)]]);
 const ids = new WeakMap([[window, "window"], [document, "document"]]);
 const strong = new Set();
+const detached = new Set();
 const last = new Map();
 const pathEvents = new Set(["mousedown", "mouseup", "touchstart", "touchend", "click", "pointerdown", "pointerup", "focusin", "focusout", "keydown"]);
 let serial = 0;
@@ -39,6 +40,18 @@ let left = null;
 for (const type of ["click", "keydown"]) window.addEventListener(type, () => { left = null; }, { capture: true, passive: true });
 const fieldState = new Set(["value", "selectionStart", "selectionEnd"]);
 const styles = new WeakMap();
+const edits = new WeakMap();
+window.addEventListener("input", event => {
+  if (!(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) return;
+  edits.set(event.target, [...(edits.get(event.target) ?? []).slice(-50), { event, value: event.target.value }]);
+}, true);
+
+// Code that answers an edit by writing the same text back must not undo the letters typed since then.
+function isOutdated(element, value, source) {
+  const known = edits.get(element) ?? [];
+  const index = known.findIndex(item => item.event === source);
+  return index >= 0 && index < known.length - 1 && known[index].value === value && known.at(-1).value === element.value;
+}
 
 function pathOf(event) {
   const path = nativePath.call(event);
@@ -188,6 +201,14 @@ function reactPath() {
   return path;
 }
 
+// The page does not hold a new node until it is inserted.
+// shortcut: 10000 nodes outside the page stay alive, release them from C# if a library keeps more
+function keepDetached(node) {
+  if (detached.add(node).size % 1000) return;
+  for (const item of detached) if (item.isConnected) detached.delete(item);
+  while (detached.size > 10000) detached.delete(detached.values().next().value);
+}
+
 function idOf(value) {
   if (ids.has(value)) return ids.get(value);
   const own = value instanceof Element && value.getAttributeNames().find(name => name.startsWith("_bl_"));
@@ -195,7 +216,8 @@ function idOf(value) {
   ids.set(value, id);
   objects.set(id, new WeakRef(value));
   // shortcut: only the last 1000 browser objects without a page reference stay alive, release them from C# if one is needed for longer
-  if (!(value instanceof Node) && strong.add(value).size > 1000) strong.delete(strong.values().next().value);
+  if (!(value instanceof Node)) { if (strong.add(value).size > 1000) strong.delete(strong.values().next().value); }
+  else if (!value.isConnected) keepDetached(value);
   return id;
 }
 
@@ -262,6 +284,9 @@ function pack(value) {
 
 const messageLimit = 16000;
 const partLimit = 12000;
+const listLimit = 200000;
+const families = new WeakMap();
+const isList = value => value !== null && typeof value === "object" && !(value instanceof Node) && !Array.isArray(value) && typeof value.length === "number" && typeof value[Symbol.iterator] === "function";
 const chain = node => { const nodes = []; for (let item = node; item instanceof Element && nodes.length < 16; item = item.assignedSlot ?? item.parentElement ?? item.getRootNode().host) nodes.push(item); return nodes; };
 const groupOf = value => value === window ? "window" : value === document ? "document" : value instanceof Element ? "Element" : value.constructor.name;
 
@@ -338,11 +363,40 @@ export function connect(host, events) {
     return name in style ? style[name] : style.getPropertyValue(name);
   }
 
+  // Loops over browser lists read one field at a time, so an answer brings the whole list and the same field of its siblings.
+  function relatives(target, key, value) {
+    const found = [], [kind, name] = key.split("\0");
+    let room = listLimit;
+    const add = (item, values) => {
+      const entry = [idOf(item), kinds(item), values];
+      room -= JSON.stringify(entry).length;
+      if (room > 0) found.push(entry);
+    };
+    const expand = list => {
+      if (!isList(list)) return;
+      const items = [...list];
+      add(list, { "get\0length": items.length, ...Object.fromEntries(items.map((item, index) => ["get\0" + index, pack(item)])) });
+      for (const item of items) if (item !== null && typeof item === "object") families.set(item, new WeakRef(list));
+    };
+    expand(value);
+    const family = kind === "get" && families.get(target)?.deref();
+    for (const item of family ? [...family].slice([...family].indexOf(target) + 1) : []) {
+      if (room <= 0) break;
+      if (!(name in item)) continue;
+      try {
+        add(item, { [key]: pack(item[name]) });
+        expand(item[name]);
+      } catch { continue; }
+    }
+    return found;
+  }
+
   function scan(id, key, { groups, nodes }) {
     const target = find(id);
     if (target === undefined || target === null) return { r: { u: 1 }, s: [] };
-    const result = pack(evaluate(target, key));
+    const value = evaluate(target, key), result = pack(value);
     if (Object.hasOwn(target, "constructor")) return { r: result, s: [] };
+    const listed = id.includes("/") ? [] : relatives(target, key, value);
     const known = nodes.map(find).filter(Boolean);
     const styles = new Map(known.filter(item => item instanceof Element && item.style && item.style !== target).map(item => [item.style, idOf(item) + "/style"]));
     const seen = [...new Set([target, window, document, ...styles.keys(), ...known.filter(item => !(item instanceof Element)), ...chain(target), ...known.flatMap(chain)])].map(item => {
@@ -351,7 +405,7 @@ export function connect(host, events) {
       return [own, item instanceof CSSStyleDeclaration || item instanceof DOMTokenList || item instanceof DOMStringMap ? [] : kinds(item), values];
     });
     let room = messageLimit - JSON.stringify(result ?? null).length;
-    return { r: result, s: seen.filter(item => Object.keys(item[2]).length && (room -= JSON.stringify(item).length) > 0) };
+    return { r: result, s: [...seen.filter(item => Object.keys(item[2]).length && (room -= JSON.stringify(item).length) > 0), ...listed] };
   }
 
   function listen(target, [since, ...args]) {
@@ -391,7 +445,7 @@ export function connect(host, events) {
     }
     switch (kind) {
       case "get": return read(target, name);
-      case "set": target[name] = unpack(args[0]); return undefined;
+      case "set": if (name === "value" && args.length > 1 && isOutdated(target, unpack(args[0]), unpack(args[1]))) return undefined; target[name] = unpack(args[0]); return undefined;
       case "has": return name in target;
       default: return name === "composedPath" ? pathOf(target) : target[name](...args.map(unpack));
     }

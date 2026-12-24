@@ -8,7 +8,27 @@ import { chromium } from "playwright";
 import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js";
 
 const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
-const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
+const hosts = {
+  App: id => `public sealed class Host : JsComponent
+{
+    protected override object? ScriptType => Library.For(ScriptServices).${id};
+    protected override void WriteProps(JsObject props) { }
+}`,
+  mount: id => `public sealed class Host : ComponentBase
+{
+    bool isClosed;
+    protected override void BuildRenderTree(RenderTreeBuilder b)
+    {
+        b.OpenElement(0, "button"); b.AddAttribute(1, "id", "fechar"); b.AddAttribute(2, "onclick", EventCallback.Factory.Create(this, () => isClosed = true)); b.CloseElement();
+        if (!isClosed) { b.OpenComponent<JsMount>(3); b.AddComponentParameter(4, "Script", (Func<IServiceProvider, object?>)(services => Library.For(services).${id})); b.AddComponentParameter(5, "id", "root"); b.CloseComponent(); }
+    }
+}`
+};
+const originals = {
+  App: `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; createRoot(document.getElementById("root")).render(jsx(App, {}));`,
+  mount: `import { mount } from "./components.mjs"; const clean = mount(document.getElementById("root")); document.getElementById("fechar").onclick = () => { clean?.(); document.getElementById("root").remove(); };`
+};
+const program = host => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseStaticWebAssets();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
@@ -25,32 +45,29 @@ app.Run();
         b.AddMarkupContent(4, "<script src=\\"_framework/blazor.web.js\\"></script>"); b.CloseElement(); b.CloseElement();
     }
 }
-public sealed class Host : JsComponent
-{
-    protected override object? ScriptType => Library.For(ScriptServices).${id};
-    protected override void WriteProps(JsObject props) { }
-}`;
+${host}`;
 
-export async function openApp(t, name, source) {
+// "App" is a React component. "mount" is any function that fills an element, so its framework is translated too.
+export async function openApp(t, name, source, kind = "App") {
   mkdirSync(join(import.meta.dirname, "artifacts"), { recursive: true });
   const root = mkdtempSync(join(import.meta.dirname, `artifacts/${name}-`));
   const closing = [() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })];
   t.after(async () => { for (const close of closing.reverse()) await close(); });
   const file = join(root, "components.mjs");
   writeFileSync(file, source);
-  writeFileSync(join(root, "react.mjs"), `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; createRoot(document.getElementById("root")).render(jsx(App, {}));`);
-  const translator = createTranslator();
-  const entry = translator.add(file, "App");
+  writeFileSync(join(root, "react.mjs"), originals[kind]);
+  const translator = createTranslator(kind === "mount" ? { bindings: [] } : {});
+  const entry = translator.add(file, kind);
   assert.deepEqual(translator.reach(entry).flatMap(item => item.issues), []);
   writeFileSync(join(root, "Library.g.cs"), translator.emit("Generated", "Library"));
-  writeFileSync(join(root, "Program.cs"), program(entry.id));
+  writeFileSync(join(root, "Program.cs"), program(hosts[kind](entry.id)));
   writeFileSync(join(root, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultContentItems>false</EnableDefaultContentItems><RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
 <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
 <ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
   const compiled = spawnSync("dotnet", ["build", root, "-c", "Release", "-v", "q", "--nologo"], { encoding: "utf8", windowsHide: true });
   assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
-  const bundle = (await build({ entryPoints: [join(root, "react.mjs")], bundle: true, write: false, minify: true, logLevel: "error" })).outputFiles[0].text;
-  const server = createServer((request, response) => { response.setHeader("content-type", request.url === "/" ? "text/html" : "text/javascript"); response.end(request.url === "/" ? `<!DOCTYPE html><html><body><div id="root"></div><script src="react.js"></script></body></html>` : bundle); });
+  const bundle = (await build({ entryPoints: [join(root, "react.mjs")], bundle: true, write: false, minify: true, define: { "process.env.NODE_ENV": '"production"' }, logLevel: "error" })).outputFiles[0].text;
+  const server = createServer((request, response) => { response.setHeader("content-type", request.url === "/" ? "text/html" : "text/javascript"); response.end(request.url === "/" ? `<!DOCTYPE html><html><body>${kind === "mount" ? "<button id=fechar></button>" : ""}<div id="root"></div><script src="react.js"></script></body></html>` : bundle); });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   closing.push(() => { server.closeAllConnections(); server.close(); });
   const app = spawn("dotnet", [join(root, "bin/Release/net11.0/App.dll"), "--urls", "http://127.0.0.1:0"], { cwd: root, windowsHide: true });

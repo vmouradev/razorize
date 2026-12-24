@@ -90,7 +90,7 @@ public sealed class JsHost
 
     internal Task LoadAsync() => loads.IsEmpty ? Task.CompletedTask : RunAsync(() => { });
 
-    void RunLoads()
+    internal void RunLoads()
     {
         while (loads.TryDequeue(out Func<object?>? effect))
         {
@@ -508,13 +508,13 @@ public sealed class JsHost
         _ => null
     };
     public object? Has(JsRemote target, string name) => Fetch(target, "has\0" + name);
-    public void Write(JsRemote target, string name, object? value) => Queue(new("set", target.Id, name, [Pack(value)], false));
+    public void Write(JsRemote target, string name, object? value) => Queue(new("set", target.Id, name, name == "value" && since is JsRemote ? [Pack(value), Pack(since)] : [Pack(value)], false));
     public void Open(string slot, JsRemote target) => Queue(new("open", target.Id, slot, [], false));
     public void TrackTyping(JsRemote field) => Queue(new("track", field.Id, "", [], false));
     public void EnterTyping(JsRemote field, string type) => Queue(new("enter", field.Id, type, [], false));
     public void SettleTyping(JsRemote field, string value) => Queue(new("settle", field.Id, "", [value], false));
     public void Close(string slot) => Queue(new("close", "", slot, [], false));
-    public void Report(string message) => Queue(new("call", "window/console", "error", [message], false));
+    public void Report(string message, string level = "error") => Queue(new("call", "window/console", level, [message], false));
     public object? New(string type, object?[] args)
     {
         object? made = Request(new("new", "", type, PackAll(this, args), true));
@@ -940,7 +940,7 @@ public sealed class JsHost
                     _ = source!.P("currentTarget", owner);
                     foreach (JsFunction receiver in Receivers(id, function, source!, owner))
                     {
-                        _ = receiver.Body(values);
+                        _ = receiver.Run(owner, values);
                     }
                 }, source, source?.Cache.GetValueOrDefault("arrival") as double? ?? double.PositiveInfinity, source?.Cache.GetValueOrDefault("isLate") is true);
                 done.SetResult();
@@ -1101,6 +1101,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     public int Epoch { get; set; } = -1;
     public string Group => Id is "window" or "document" ? Id : Id.Contains('/') ? "Element/" + Id.Split('/')[1] : IsKind("Element") ? "Element" : kinds.FirstOrDefault("");
     public bool IsKind(string name) => kinds.Contains(name);
+    internal string Name => kinds.FirstOrDefault("Object");
 
     public override object? Read(string key)
     {
