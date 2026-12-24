@@ -66,6 +66,13 @@ const Motion = () => {
   const [n, setN] = useState(0), name = event => log(event.type + (event.animationName ?? event.propertyName));
   return jsxs("section", { children: [jsx("style", { children: "@keyframes surge { to { opacity: 1 } }" }), button("animar", () => setN(n + 1)), n > 0 && jsx("i", { style: { display: "block", animation: "surge 60ms" }, onAnimationStart: name, onAnimationEnd: name, children: "i" })] });
 };
+const Pace = () => {
+  const [n, setN] = useState(0), field = useRef(null), then = useRef([]);
+  const after = body => { then.current.push(body); setN(value => value + 1); };
+  useLayoutEffect(() => { then.current.splice(0).forEach(body => body()); });
+  const run = () => { after(() => setTimeout(() => { field.current.focus(); log("relogio"); })); after(() => after(() => after(() => requestAnimationFrame(() => { field.current.blur(); log("quadro"); })))); };
+  return jsxs("section", { children: [button("ritmo", run), jsx("input", { id: "ritmado", ref: field })] });
+};
 const Extra = ({ name }) => { const [n, setN] = useState(0); useEffect(() => () => log("raiz-saiu"), []); return jsxs("p", { children: [jsx("output", { children: name + n }), button("mais", () => setN(n + 1))] }); };
 const Roots = () => {
   const place = useRef(null), root = useRef(null);
@@ -73,9 +80,9 @@ const Roots = () => {
 };
 export function App() {
   const [tone, setTone] = useState("claro");
-  return jsxs("main", { children: [jsx(Late, {}), jsx(Events, {}), jsx(Focus, {}), jsx(Roots, {}), jsx(Motion, {}), button("tom", () => setTone("escuro")), button("cliques", () => log(pressed.join())), jsx(Tone.Provider, { value: tone, children: createElement(Tone.Consumer, null, value => jsx("output", { children: value })) })] });
+  return jsxs("main", { children: [jsx(Late, {}), jsx(Events, {}), jsx(Focus, {}), jsx(Roots, {}), jsx(Motion, {}), jsx(Pace, {}), button("tom", () => setTone("escuro")), button("cliques", () => log(pressed.join())), jsx(Tone.Provider, { value: tone, children: createElement(Tone.Consumer, null, value => jsx("output", { children: value })) })] });
 }`;
-const clicks = ["enviar", "proprios", "copiar", "abrir", "enviar", "abrir", "raiz", "mais", "raiz", "desfazer", "animar", "tom", "cliques"];
+const clicks = ["enviar", "proprios", "copiar", "abrir", "enviar", "abrir", "raiz", "mais", "raiz", "desfazer", "animar", "ritmo", "tom", "cliques"];
 
 test("translated code that talks to the browser follows the original", { timeout: 180000 }, async t => {
   const { react, address, browser, output } = await openApp(t, "browser", source);

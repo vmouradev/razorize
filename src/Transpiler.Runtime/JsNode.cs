@@ -50,7 +50,18 @@ public sealed class JsNode : ComponentBase, IDisposable
     public void Refresh()
     {
         version++;
-        _ = InvokeAsync(StateHasChanged);
+        host?.Redraw(1);
+        _ = InvokeAsync(() =>
+        {
+            try
+            {
+                StateHasChanged();
+            }
+            finally
+            {
+                host?.Redraw(-1);
+            }
+        });
     }
 
     public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Type)), Type) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Props)), Props)

@@ -35,6 +35,7 @@ public sealed class JsHost
     object? since;
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
+    int requested;
     TaskCompletionSource rendered = new();
     readonly List<(double Order, TaskCompletionSource Turn)> waiting = [];
     bool isHandling;
@@ -239,6 +240,10 @@ public sealed class JsHost
             {
                 await tail;
             }
+            else if (Volatile.Read(ref requested) > 0)
+            {
+                continue;
+            }
             else if (rendering.Count == 0)
             {
                 return;
@@ -249,6 +254,8 @@ public sealed class JsHost
             }
         }
     }
+
+    internal void Redraw(int change) => _ = Interlocked.Add(ref requested, change);
 
     public void Rendering(JsNode node)
     {
@@ -782,11 +789,11 @@ public sealed class JsHost
                     }
 
                     Fire();
-                }, null, double.NegativeInfinity, isAhead);
+                }, null, isAhead ? double.NegativeInfinity : double.MinValue, isAhead);
                 if (!frame.IsCompleted)
                 {
                     await frame;
-                    await HandleAsync(Fire, null, double.NegativeInfinity);
+                    await HandleAsync(Fire, null, double.MinValue);
                 }
             }
             catch (Exception error) when (error is OperationCanceledException or JSDisconnectedException or ObjectDisposedException)
