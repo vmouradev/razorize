@@ -56,20 +56,36 @@ public sealed class JsHost
     public static JsHost? Current => current;
     public static JsHost? For(IServiceProvider services) => services.GetService(typeof(IJSRuntime)) is IJSRuntime runtime ? hosts.GetValue(runtime, key => new JsHost(key)) : null;
 
-    public Task Schedule(int phase, string path, Action body)
+    public Task Schedule(int phase, string path, Action body, Action<Exception>? failed = null, bool isLeaving = false)
     {
-        queue.Add((phase, path, body));
+        queue.Add((phase, isLeaving ? path : "\uffff" + path + "\uffff", failed is null ? body : () =>
+        {
+            try
+            {
+                body();
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                failed(error);
+            }
+        }
+        ));
         return queue.Count == 1 ? FlushAsync() : Task.CompletedTask;
     }
 
     async Task FlushAsync()
     {
         await Task.Yield();
+        for (long limit = Environment.TickCount64 + 1000; rendering.Count > 0 && Environment.TickCount64 < limit;)
+        {
+            await rendered.Task.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        }
+
         List<(int Phase, string Path, Action Body)> items = queue;
         queue = [];
         await RunAsync(() =>
         {
-            foreach (IGrouping<bool, (int Phase, string Path, Action Body)> group in items.OrderBy(item => item.Phase).ThenBy(item => item.Path + "\uffff", StringComparer.Ordinal).GroupBy(item => item.Phase > 4))
+            foreach (IGrouping<bool, (int Phase, string Path, Action Body)> group in items.OrderBy(item => item.Phase).ThenBy(item => item.Path, StringComparer.Ordinal).GroupBy(item => item.Phase > 4))
             {
                 group.ToList().ForEach(item => item.Body());
                 JsTasks.Drain();
@@ -140,7 +156,17 @@ public sealed class JsHost
         isFocusMoved = false;
         try
         {
-            await RunAsync(body);
+            await RunAsync(() =>
+            {
+                try
+                {
+                    body();
+                }
+                catch (JsException error)
+                {
+                    Report("Uncaught " + Js.Describe(error.Value));
+                }
+            });
             await SettleAsync(Environment.TickCount64 + 5000);
         }
         finally

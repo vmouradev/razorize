@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import { openApp } from "./script-app.js";
+
+const source = `
+import React, { Component, PureComponent, createContext, createRef, useEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
+const Tone = createContext("neutro");
+const button = (id, onClick) => jsx("button", { id, onClick, children: id });
+class Life extends Component {
+  static defaultProps = { tone: "claro", tail: null };
+  static getDerivedStateFromProps(props, state) { return props.value === state.last ? null : { last: props.value, changes: state.changes + 1 }; }
+  state = { last: undefined, changes: 0, count: 0 };
+  box = createRef();
+  constructor(props) { super(props); this.first = props.tone + this.props.value; }
+  componentDidMount() { log("m" + this.props.name + this.box.current.textContent.length); }
+  getSnapshotBeforeUpdate(props) { return props.name + this.box.current.textContent.length; }
+  componentDidUpdate(props, state, snapshot) { log("u" + props.value + state.count + snapshot + "/" + this.box.current.textContent.length); }
+  componentWillUnmount() { log("d" + this.props.name + (this.box.current ? "vivo" : "morto")); }
+  add = () => { this.setState({ count: this.state.count + 1 }); this.setState((state, props) => ({ count: state.count + props.step }), () => log("cb" + this.state.count)); this.setState(() => null); log("antes" + this.state.count); };
+  label() { return [this.first, this.props.tone, this.state.changes, this.state.count].join("-"); }
+  render() { return jsxs("div", { children: [jsx("output", { ref: this.box, children: this.label() + "x".repeat(this.state.count) }), button("somar-" + this.props.name, this.add), this.props.children] }); }
+}
+class Early extends React.Component {
+  constructor(props) { super(props); this.state = { value: props.value, seen: "" }; }
+  UNSAFE_componentWillMount() { this.setState({ seen: "wm" }); }
+  UNSAFE_componentWillReceiveProps(next) { if (next.value !== this.props.value) this.setState(state => ({ seen: state.seen + this.props.value + next.value })); }
+  UNSAFE_componentWillUpdate(props, state) { this.next = props.value + state.seen; }
+  render() { return jsx("output", { children: this.state.seen + "|" + this.next }); }
+}
+class Still extends PureComponent { count = 0; render() { this.count++; return jsx("output", { children: "puro" + this.props.value + this.count }); } }
+class Picky extends Component { count = 0; shouldComponentUpdate(props, state) { return props.value % 2 === 0 || state?.on; } render() { this.count++; return jsxs("p", { children: [jsx("output", { children: "exigente" + this.props.value + this.count }), button("forcar", () => this.forceUpdate(() => log("forcado")))] }); } }
+class Toned extends Component { static contextType = Tone; componentDidUpdate() { log("tom" + this.context); } render() { return jsx("output", { children: this.context }); } }
+class Wall extends Component { shouldComponentUpdate() { return false; } render() { return this.props.children; } }
+class Counter extends Component { state = { n: 1 }; componentWillUnmount() { log("solto"); } double() { this.setState({ n: this.state.n * 2 }); return this.state.n; } render() { return jsx("output", { children: "ref" in this.props ? "vazou" : this.state.n }); } }
+const Holder = () => { const ref = useRef(null); const [shown, setShown] = useState(true); return jsxs("section", { children: [shown && jsx(Counter, { ref: item => { ref.current = item; log(item ? "ref" + item.state.n : "refnulo"); } }), button("dobrar", () => log("d" + ref.current.double())), button("sumir", () => setShown(false))] }); };
+const Bomb = ({ when, where, name }) => { useEffect(() => { if (when && where === "efeito") throw new Error("falha no efeito"); }, [when]); if (when && where === "desenho") throw new Error("falha no desenho"); return jsx("output", { children: "inteira" + name }); };
+class Guard extends Component {
+  state = { error: null };
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error, info) { log("pegou:" + error.message + typeof info.componentStack); }
+  render() { return this.state.error ? jsxs("p", { children: [jsx("output", { children: this.props.name + this.state.error.message }), button("refazer-" + this.props.name, () => this.setState({ error: null }))] }) : this.props.children; }
+}
+class Stubborn extends Component { static getDerivedStateFromError() { return { failed: true }; } render() { return this.props.children; } }
+class Catcher extends Component { state = { text: "" }; componentDidCatch(error) { this.setState({ text: error.message }); } render() { return this.state.text ? jsx("output", { children: "tardio" + this.state.text }) : this.props.children; } }
+const Trouble = ({ name, where, wrap: Wrap = "div" }) => { const [when, setWhen] = useState(false); return jsxs("section", { children: [button("estourar-" + name, () => setWhen(!when)), jsx(Guard, { name, children: jsxs(Wrap, { children: [jsx(Bomb, { when, where, name }), jsx(Bomb, { when, where, name: name + "2" })] }) })] }); };
+class Clicks extends Component { state = { n: 0 }; render() { return jsxs("p", { children: [jsx("output", { children: "cliques" + this.state.n }), button("errar", () => { this.setState({ n: this.state.n + 1 }); throw new Error("falha no clique"); })] }); } }
+export function App() {
+  const [step, setStep] = useState(0);
+  return jsxs("main", { children: [button("passo", () => setStep(step + 1)), step < 3 && jsx(Life, { name: "a", value: step, step: 2, children: jsx(Life, { name: "b", value: 0, step: 1, tone: undefined }) }), jsx(Early, { value: step }), jsx(Still, { value: step > 1 ? 1 : 0 }), jsx(Picky, { value: step }),
+    jsx(Tone, { value: step > 1 ? "escuro" : "claro", children: jsx(Wall, { children: jsx(Toned, {}) }) }), jsx(Toned, {}), jsx(Holder, {}), jsx(Trouble, { name: "d", where: "desenho" }), jsx(Trouble, { name: "e", where: "efeito" }), jsx(Trouble, { name: "t", where: "desenho", wrap: Stubborn }), jsx(Trouble, { name: "c", where: "desenho", wrap: Catcher }), jsx(Guard, { name: "clique", children: jsx(Clicks, {}) })] });
+}`;
+const clicks = ["passo", "somar-a", "somar-b", "passo", "forcar", "passo", "dobrar", "dobrar", "sumir", "estourar-d", "refazer-d", "estourar-d", "refazer-d", "estourar-e", "estourar-t", "estourar-c", "errar", "errar", "passo"];
+
+test("translated class components follow the life cycle of the original", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "classes", source);
+
+  async function run(url, target) {
+    const page = await browser.newPage();
+    const errors = [], states = [];
+    page.on("pageerror", error => !error.message.includes("falha") && errors.push(error.message));
+    page.on("console", message => message.type() === "error" && !/favicon|falha/.test(message.text()) && errors.push(message.text()));
+    const snapshot = () => page.evaluate(() => ({ log: document.body.getAttribute("data-log"), text: [...document.querySelectorAll("output")].map(item => item.textContent), buttons: [...document.querySelectorAll("button")].map(item => item.id) }));
+    const read = async name => {
+      for (const limit = Date.now() + 5000; target && Date.now() < limit && !isDeepStrictEqual(await snapshot(), target[states.length][1]);) await page.waitForTimeout(50);
+      await page.waitForTimeout(200);
+      states.push([name, await snapshot()]);
+      if (target) assert.deepEqual([...states.at(-1), errors], [...target[states.length - 1], []], output().slice(-1500));
+      await page.evaluate(() => document.body.removeAttribute("data-log"));
+    };
+    await page.goto(url);
+    await page.waitForSelector("main", { timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output()].join("\n")); });
+    await read("mount");
+    for (const id of clicks) { await page.click("#" + id, { timeout: 5000 }); await read(id); }
+    assert.deepEqual(errors, []);
+    return states;
+  }
+
+  const expected = await run(react);
+  if (process.env.SHOW_STATES) console.log(JSON.stringify(expected, null, 1));
+  await run(address, expected);
+});

@@ -14,7 +14,7 @@ export function createTranslator() {
     "KeyboardEvent", "MouseEvent", "PointerEvent", "ResizeObserver", "MutationObserver", "IntersectionObserver"]);
   const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
   const provides = new Set(["Fragment", "Activity", "StrictMode", "Suspense", "version", "jsx", "jsxs", "createElement", "createContext", "use", "useContext", "useState", "useReducer", "useRef", "createRef", "useMemo", "useCallback", "useId", "useEffect", "useLayoutEffect",
-    "useInsertionEffect", "useImperativeHandle", "useDebugValue", "useEffectEvent", "useSyncExternalStore", "forwardRef", "memo", "isValidElement", "cloneElement", "createPortal", "flushSync", "startTransition", "useTransition", "useDeferredValue", "Children"]);
+    "useInsertionEffect", "useImperativeHandle", "useDebugValue", "useEffectEvent", "useSyncExternalStore", "forwardRef", "memo", "Component", "PureComponent", "isValidElement", "cloneElement", "createPortal", "flushSync", "startTransition", "useTransition", "useDeferredValue", "Children"]);
   const modules = new Map();
   const entries = new Map();
   const isFile = path => existsSync(path) && statSync(path).isFile();
@@ -428,7 +428,6 @@ export function createTranslator() {
     function classOf(node, scope, name) {
       const heritage = node.heritageClauses?.[0]?.types[0].expression;
       const root = heritage && (ts.isPropertyAccessExpression(heritage) ? heritage.expression : heritage);
-      if (root && ts.isIdentifier(root) && local(module, root.text)?.react && /Component$/.test(heritage.getText(module.source))) return issue(node, "React class components cannot be translated.");
       if (root && ts.isIdentifier(root) && !scope.get(root.text) && !local(module, root.text) && (globals.has(root.text) || constructible.has(root.text)) && !native.has(root.text)) return issue(node, `Class '${root.text}' of the browser cannot be extended.`);
       const strange = node.members.find(item => has(item, K.AccessorKeyword) || item.modifiers?.some(ts.isDecorator)) ?? (node.modifiers?.some(ts.isDecorator) ? node : null);
       if (strange) return issue(strange, "Decorators cannot be translated.");

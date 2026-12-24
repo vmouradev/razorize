@@ -81,6 +81,17 @@ public sealed class JsNode : ComponentBase, IDisposable
             _ = InvokeAsync(ComputeAsync);
         }
 
+        if (slots.FirstOrDefault() is JsInstance { IsBoundary: true } owner)
+        {
+            builder.OpenComponent<JsBoundary>(0);
+            builder.AddComponentParameter(1, "Owner", owner);
+            builder.AddComponentParameter(2, "Content", output);
+            builder.AddComponentParameter(3, "Scope", Scope);
+            builder.AddComponentParameter(4, "Path", Path + '\u0001');
+            builder.CloseComponent();
+            return;
+        }
+
         JsRender.Within(Path, () => JsRender.Value(builder, output, Scope));
     }
 
@@ -91,7 +102,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         int count = slots.Count;
         try
         {
-            return JsReact.Run(this, () => Js.Call(Type, [Props]));
+            return JsReact.Run(this, () => JsInstance.IsClass(Type) ? JsInstance.Render(this, (JsFunction)Type!, Props) : Js.Call(Type, [Props]));
         }
         catch (JsPending)
         {
@@ -113,6 +124,11 @@ public sealed class JsNode : ComponentBase, IDisposable
                 readyVersion = current;
             });
         }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            await DispatchExceptionAsync(error);
+            return;
+        }
         finally
         {
             isComputing = false;
@@ -124,6 +140,23 @@ public sealed class JsNode : ComponentBase, IDisposable
         }
     }
 
+    internal void Fail(Exception error)
+    {
+        if (IsDisposed)
+        {
+            host!.Report("Uncaught " + Js.Describe(Js.Caught(error)));
+            return;
+        }
+
+        if (Find(JsReact.Boundary) is JsInstance owner)
+        {
+            owner.Catch(Js.Caught(error));
+            return;
+        }
+
+        _ = InvokeAsync(() => DispatchExceptionAsync(error));
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         IsInteractive = true;
@@ -131,7 +164,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         {
             host.Rendered(this);
             bool isHidden = JsScope.IsHidden(Scope);
-            await Task.WhenAll(slots.OfType<JsEffect>().Where(item => item.IsPending != (isHidden && !item.IsInsertion)).Select(item => isHidden && !item.IsInsertion ? item.Pause(host, Path) : item.Start(host, Path)).ToArray());
+            await Task.WhenAll(slots.OfType<JsEffect>().Where(item => item.IsPending != (isHidden && !item.IsInsertion)).Select(item => isHidden && !item.IsInsertion ? item.Pause(host, Path, Fail) : item.Start(host, Path, Fail)).ToArray());
         }
     }
 
@@ -146,7 +179,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         if (host is not null)
         {
             host.Rendered(this);
-            _ = Task.WhenAll(slots.OfType<JsEffect>().Select(item => item.Stop(host, Path)).ToArray());
+            _ = Task.WhenAll(slots.OfType<JsEffect>().Select(item => item.Stop(host, Path, Fail, true)).ToArray());
         }
     }
 }

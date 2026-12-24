@@ -1,15 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { join, resolve } from "node:path";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { build } from "esbuild";
-import { chromium } from "playwright";
-import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js";
+import { openApp } from "./script-app.js";
 
-const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
 const source = `
 import { Activity, Fragment, createContext, createElement, useContext, forwardRef, useCallback, useEffect, useImperativeHandle, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
@@ -174,62 +167,13 @@ export function App() {
   return jsxs("main", { children: [
     jsx("button", { id: "passo", onClick: () => setStep(step + 1), children: "passo" }),
     jsx(Watch, { name: "a", value: step }), jsx(Watch, { name: "b", value: 0, children: jsx(Watch, { name: "c", value: step }) }),
-    step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
+    step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx(Watch, { name: "e", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
     jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Paint, {}), jsx(Many, {}), jsx(Supplier, { children: jsx(Between, {}) }), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
-const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
-var builder = WebApplication.CreateBuilder(args);
-builder.WebHost.UseStaticWebAssets();
-builder.Services.AddRazorComponents().AddInteractiveServerComponents();
-var app = builder.Build();
-app.UseAntiforgery();
-app.MapStaticAssets();
-app.MapRazorComponents<Page>().AddInteractiveServerRenderMode();
-app.Run();
-[Route("/")] public sealed class Page : ComponentBase
-{
-    protected override void BuildRenderTree(RenderTreeBuilder b)
-    {
-        b.AddMarkupContent(0, "<!DOCTYPE html>"); b.OpenElement(1, "html"); b.OpenElement(2, "body"); b.OpenComponent<Host>(3); b.AddComponentRenderMode(new InteractiveServerRenderMode(prerender: false)); b.CloseComponent();
-        b.AddMarkupContent(4, "<script src=\\"_framework/blazor.web.js\\"></script>"); b.CloseElement(); b.CloseElement();
-    }
-}
-public sealed class Host : ComponentBase
-{
-    [Inject] private IServiceProvider Services { get; set; } = default!;
-    protected override void BuildRenderTree(RenderTreeBuilder b) { b.OpenComponent<JsNode>(0); b.AddComponentParameter(1, "Type", Library.For(Services).${id}); b.AddComponentParameter(2, "Props", new JsObject()); b.CloseComponent(); }
-}`;
-
 test("translated effects, refs and events act on the browser like the original", { timeout: 180000 }, async t => {
-  mkdirSync(join(import.meta.dirname, "artifacts"), { recursive: true });
-  const root = mkdtempSync(join(import.meta.dirname, "artifacts/effects-"));
-  const closing = [() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })];
-  t.after(async () => { for (const close of closing.reverse()) await close(); });
-  const file = join(root, "components.mjs");
-  writeFileSync(file, source);
-  writeFileSync(join(root, "react.mjs"), `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; createRoot(document.getElementById("root")).render(jsx(App, {}));`);
-  const translator = createTranslator();
-  const entry = translator.add(file, "App");
-  assert.deepEqual(translator.reach(entry).flatMap(item => item.issues), []);
-  writeFileSync(join(root, "Library.g.cs"), translator.emit("Generated", "Library"));
-  writeFileSync(join(root, "Program.cs"), program(entry.id));
-  writeFileSync(join(root, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultContentItems>false</EnableDefaultContentItems><RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
-<EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
-<ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
-  const compiled = spawnSync("dotnet", ["build", root, "-c", "Release", "-v", "q", "--nologo"], { encoding: "utf8", windowsHide: true });
-  assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
-  const bundle = (await build({ entryPoints: [join(root, "react.mjs")], bundle: true, write: false, minify: true, logLevel: "error" })).outputFiles[0].text;
-  const server = createServer((request, response) => { response.setHeader("content-type", request.url === "/" ? "text/html" : "text/javascript"); response.end(request.url === "/" ? `<!DOCTYPE html><html><body><div id="root"></div><script src="react.js"></script></body></html>` : bundle); });
-  await new Promise(done => server.listen(0, "127.0.0.1", done));
-  closing.push(() => { server.closeAllConnections(); server.close(); });
-  const app = spawn("dotnet", [join(root, "bin/Release/net11.0/App.dll"), "--urls", "http://127.0.0.1:0"], { cwd: root, windowsHide: true });
-  closing.push(() => app.exitCode !== null || new Promise(done => { app.once("exit", done); app.kill(); }));
-  let output = "";
-  const address = await new Promise((done, fail) => { const read = data => { output += data; const found = output.match(/Now listening on: (\S+)/); if (found) done(found[1]); }; app.stdout.on("data", read); app.stderr.on("data", read); app.once("exit", () => fail(new Error(output))); });
-  const browser = await chromium.launch();
-  closing.push(() => browser.close());
+  const { react, address, browser, output } = await openApp(t, "effects", source);
 
   async function run(url, target) {
     const page = await browser.newPage();
@@ -240,14 +184,14 @@ test("translated effects, refs and events act on the browser like the original",
       for (const limit = Date.now() + 10000; target && Date.now() < limit && !isDeepStrictEqual(await snapshot(), target[states.length][1]);) await page.waitForTimeout(50);
       await page.waitForTimeout(400);
       states.push([name, await snapshot()]);
-      if (target) assert.deepEqual([...states.at(-1), errors], [...target[states.length - 1], []], output);
+      if (target) assert.deepEqual([...states.at(-1), errors], [...target[states.length - 1], []], output());
       await page.evaluate(() => document.body.removeAttribute("data-log"));
     };
-    const snapshot = () => page.evaluate(() => { const log = ["ih ", "ced0 "].reduce((text, late) => text?.includes(late) ? text.replace(late, "") + late : text, document.body.getAttribute("data-log"));
+    const snapshot = () => page.evaluate(() => { const log = ["ih "].reduce((text, late) => text?.includes(late) ? text.replace(late, "") + late : text, document.body.getAttribute("data-log"));
         return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, area: document.querySelector("#arrumar").value, balloon: [document.querySelector("#balao")?.namespaceURI, document.querySelector("#balao")?.offsetWidth, document.querySelector("#desenho circle")?.namespaceURI], checked: document.querySelector("#fixo-x").checked,
           portal: document.querySelector("#destino")?.innerHTML.replace(/<script-portal.*?<\/script-portal>|<!--.*?-->| _bl_[^ >]*| style="[^"]*"/g, ""), outside: [...document.body.children].filter(item => item.id).map(item => item.id).filter(id => id !== "root"), kept: [...document.querySelectorAll("#fora > div")].map(item => [item.offsetWidth, item.offsetHeight, getComputedStyle(item).color].join()), nested: document.querySelector("#dentro")?.parentNode === document.body }; });
     await page.goto(url);
-    await page.waitForSelector("main", { timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output].join("\n")); });
+    await page.waitForSelector("main", { timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output()].join("\n")); });
     await read("mount");
     await page.click("#passo"); await read("update");
     await page.click("#passo"); await read("unmount");
@@ -284,10 +228,10 @@ test("translated effects, refs and events act on the browser like the original",
     return { states, errors };
   }
 
-  const expected = await run(`http://127.0.0.1:${server.address().port}/`);
+  const expected = await run(react);
   const actual = await run(address, expected.states);
   assert.deepEqual(expected.errors, []);
-  assert.deepEqual(actual, expected, output);
+  assert.deepEqual(actual, expected, output());
   const other = await browser.newPage();
   await other.goto(address);
   await other.waitForSelector("#loja");

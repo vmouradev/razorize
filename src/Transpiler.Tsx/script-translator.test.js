@@ -168,24 +168,24 @@ test("constructs without a translation are reported with file and line", t => {
   const root = mkdtempSync(join(tmpdir(), "script-translator-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, "index.mjs");
-  writeFileSync(file, `import { gone } from "absent"; import { Component } from "react";
+  writeFileSync(file, `import { gone } from "absent"; import { Component, lazy as slow } from "react";
 export async function* load() { yield 1; }
 export function* steps() { yield 1; }
-export const self = () => { class Own extends Component {} return 1; };
+export const self = () => { class Own extends Component {} class Tag extends HTMLElement {} return 1; };
 export const made = () => new Widget();
 export const used = () => gone();
 export const late = () => { const out = []; for (let i = 0; i < 2; i++) { out.push(() => i); i += 0; } return out; };
 export const swap = () => new Date().getDay();
 export const probe = () => typeof ausente !== "undefined" ? ausente : 1;
-export const fine = () => self; export const lazy = () => Component;
+export const fine = () => self; export const lazy = () => slow;
 export const { a: [deep], ...others } = { a: [1], b: 2 };`);
   const translator = createTranslator();
   const issues = name => translator.reach(translator.add(file, name)).flatMap(item => item.issues.map(({ line, message }) => `${line} ${message}`));
   assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "probe", "fine", "deep", "others", "lazy"].map(issues), [
     [], [],
-    ["4 React class components cannot be translated."], ["5 Name 'Widget' is not available."], ["6 Package 'absent' is not available."],
-    ["7 A function inside this loop captures its counter."], [], [], ["4 React class components cannot be translated."],
-    ["11 This module-level destructuring cannot be translated."], ["11 This module-level destructuring cannot be translated."], ["10 React 'Component' is not available."]
+    ["4 Class 'HTMLElement' of the browser cannot be extended."], ["5 Name 'Widget' is not available."], ["6 Package 'absent' is not available."],
+    ["7 A function inside this loop captures its counter."], [], [], ["4 Class 'HTMLElement' of the browser cannot be extended."],
+    ["11 This module-level destructuring cannot be translated."], ["11 This module-level destructuring cannot be translated."], ["10 React 'lazy' is not available."]
   ]);
   assert.equal(translator.add(file, "nothing"), null);
 });
