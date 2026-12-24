@@ -20,11 +20,48 @@ public abstract class JsComponent : ComponentBase, IDisposable
     protected override void BuildRenderTree(RenderTreeBuilder builder)
     {
         builder.OpenRegion(0);
-        JsRender.Value(builder, ToElement(null), ScriptScope);
+        try
+        {
+            JsElement element = JsReact.Root(RendererInfo.IsInteractive, () => ToElement(null));
+            JsRender.Value(builder, element, ScriptScope);
+        }
+        catch (JsPending pending) when (pending.Load is not null)
+        {
+            _ = InvokeAsync(() => LoadAsync(pending.Load));
+        }
+
         builder.CloseRegion();
         builder.OpenRegion(1);
         JsHost.For(ScriptServices)?.RenderRoots(this, builder);
         builder.CloseRegion();
+    }
+
+    async Task LoadAsync(Action load)
+    {
+        try
+        {
+            await JsHost.For(ScriptServices)!.RunAsync(load);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            await DispatchExceptionAsync(error);
+            return;
+        }
+
+        StateHasChanged();
+    }
+
+    object? ReadType()
+    {
+        try
+        {
+            return JsHost.Current is null && JsReact.IsInteractive && JsHost.For(ScriptServices)?.Loading > 0 ? throw new JsPending() : ScriptType;
+        }
+        catch (JsPending pending)
+        {
+            pending.Load ??= () => _ = ScriptType;
+            throw;
+        }
     }
 
     internal void Refresh() => _ = InvokeAsync(StateHasChanged);
@@ -50,7 +87,7 @@ public abstract class JsComponent : ComponentBase, IDisposable
             _ = props.P("className", own + " " + css);
         }
 
-        return new JsElement(ScriptType, key, props);
+        return new JsElement(ReadType(), key, props);
     }
 
     protected void Set(JsObject props, string name, object? value)

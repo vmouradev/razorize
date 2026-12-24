@@ -107,14 +107,13 @@ function writeTyping(element, kind, name, args) {
   return true;
 }
 
-function moveFocus(target, name, [ids, ...args]) {
+function moveFocus(target, name, [ids, ...args], entryOf) {
   const known = new Map(ids.map(id => [find(id), id]));
-  const moves = [];
   const follow = event => {
     const path = portals.size ? reactPath.call(event) : nativePath.call(event);
     const own = path.filter(item => known.has(item));
     if (!own.length) return;
-    moves.push({ type: event.type === "focusin" ? "focus" : "blur", path: own.map(item => known.get(item)) });
+    entryOf(event).path = own.map(item => known.get(item));
     event.composedPath = () => path.filter(item => !known.has(item));
   };
   for (const type of ["focusin", "focusout"]) window.addEventListener(type, follow, true);
@@ -123,7 +122,6 @@ function moveFocus(target, name, [ids, ...args]) {
   } finally {
     for (const type of ["focusin", "focusout"]) window.removeEventListener(type, follow, true);
   }
-  return moves;
 }
 
 function openPortal(id, slot, target) {
@@ -264,17 +262,21 @@ export function connect(host, events) {
     return { parcel: id };
   }
 
+  // Events caused by C# code reach its listeners in C#, before the call that caused them returns.
+  const focusTypes = new Set(["focus", "blur", "focusin", "focusout"]);
   let emitting = null;
-  function emit(target, event) {
-    const outer = emitting, { heard } = emitting = { event, heard: [] };
-    try { target.dispatchEvent(event); } finally { emitting = outer; }
-    return [event, heard];
+  function emit(event, body) {
+    const outer = emitting, entries = new Map();
+    const entryOf = item => entries.get(item) ?? entries.set(item, { event: item, type: item.type, before: [], path: [], after: [] }).get(item);
+    emitting = { hears: item => event ? item === event : item instanceof FocusEvent && focusTypes.has(item.type), entryOf };
+    try { body(entryOf); } finally { emitting = outer; }
+    return [...entries.values()];
   }
 
   function callback({ f: id, p: isPreventing, s: isStopping }) {
     const known = callbacks.get(id)?.deref();
     if (known) return known;
-    const created = (...args) => { if (emitting && args[0] === emitting.event) return void emitting.heard.push([args[0].currentTarget, id]); if (isPreventing && args[0]?.cancelable) args[0].preventDefault(); if (isStopping) args[0]?.stopPropagation?.(); host.invokeMethodAsync("Raise", id, [carry(args.map(pack))].flat()).catch(error => console.error(error)); };
+    const created = (...args) => { if (emitting?.hears(args[0])) return void emitting.entryOf(args[0])[args[0].eventPhase === 1 || args[0].currentTarget instanceof Element ? "before" : "after"].push([args[0].currentTarget, id]); if (isPreventing && args[0]?.cancelable) args[0].preventDefault(); if (isStopping) args[0]?.stopPropagation?.(); host.invokeMethodAsync("Raise", id, [carry(args.map(pack))].flat()).catch(error => console.error(error)); };
     callbacks.set(id, new WeakRef(created));
     collected.register(created, id);
     return created;
@@ -357,9 +359,9 @@ export function connect(host, events) {
     const target = find(id);
     if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return undefined;
     if (kind === "listen") return listen(target, args);
-    if (kind === "emit") return emit(target, unpack(args[0]));
+    if (kind === "emit") return emit(unpack(args[0]), () => target.dispatchEvent(unpack(args[0])));
     if (name === "focus" && isLateFocus(target)) return undefined;
-    if (kind === "focus") return moveFocus(target, name, [args[0], ...args.slice(1).map(unpack)]);
+    if (kind === "focus") return emit(null, entryOf => moveFocus(target, name, [args[0], ...args.slice(1).map(unpack)], entryOf));
     if (typing.has(target) && (kind === "set" && fieldState.has(name) || name === "setSelectionRange") && writeTyping(target, kind, name, args.map(unpack))) return undefined;
     if (id.endsWith("/style") && (kind === "set" && name !== "cssText" || /^(set|remove)Property$/.test(name))) {
       const write = () => kind === "set" ? void (target[name] = unpack(args[0])) : target[name](...args.map(unpack));

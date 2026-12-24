@@ -25,10 +25,10 @@ app.Run();
         b.AddMarkupContent(4, "<script src=\\"_framework/blazor.web.js\\"></script>"); b.CloseElement(); b.CloseElement();
     }
 }
-public sealed class Host : ComponentBase
+public sealed class Host : JsComponent
 {
-    [Inject] private IServiceProvider Services { get; set; } = default!;
-    protected override void BuildRenderTree(RenderTreeBuilder b) { b.OpenComponent<JsNode>(0); b.AddComponentParameter(1, "Type", Library.For(Services).${id}); b.AddComponentParameter(2, "Props", new JsObject()); b.CloseComponent(); }
+    protected override object? ScriptType => Library.For(ScriptServices).${id};
+    protected override void WriteProps(JsObject props) { }
 }`;
 
 export async function openApp(t, name, source) {

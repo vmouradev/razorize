@@ -20,6 +20,7 @@ public sealed record JsScope(JsContext Context, object? Value, JsScope? Parent)
 public sealed class JsEffect(int phase) : JsObject
 {
     JsFunction? cleanup;
+    object? waiting;
     public object? Body { get; set; }
     public object? Deps { get; set; }
     public bool IsPending { get; set; }
@@ -29,7 +30,21 @@ public sealed class JsEffect(int phase) : JsObject
     {
         IsPending = false;
         Task cleaning = Stop(host, path, failed);
-        Task running = host.Schedule(phase, path, () => cleanup = Js.Call(Body, Js.None) as JsFunction, failed);
+        object? body = Body;
+        JsObject own = new();
+        waiting = own;
+        Task running = host.Schedule(phase, path, () =>
+        {
+            Clean();
+            cleanup = Js.Call(body, Js.None) as JsFunction;
+            if (waiting == own)
+            {
+                waiting = null;
+                return;
+            }
+
+            Clean();
+        }, failed);
         return cleaning.IsCompleted ? running : cleaning;
     }
 
@@ -39,12 +54,18 @@ public sealed class JsEffect(int phase) : JsObject
         return Stop(host, path, failed);
     }
 
-    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false) => cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, () =>
+    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false)
+    {
+        waiting = null;
+        return cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, Clean, failed, isLeaving);
+    }
+
+    void Clean()
     {
         JsFunction? own = cleanup;
         cleanup = null;
         _ = own?.Body(Js.None);
-    }, failed, isLeaving);
+    }
 }
 
 public static class JsReact
@@ -57,7 +78,15 @@ public static class JsReact
     public static readonly JsContext Boundary = new(null);
     static int serial;
 
-    public static bool IsInteractive => current is { IsConnected: true };
+    [ThreadStatic] static bool isRooted;
+    public static bool IsInteractive => isRooted || current is { IsConnected: true };
+
+    internal static T Root<T>(bool isInteractive, Func<T> body)
+    {
+        bool outer = isRooted;
+        isRooted = isInteractive;
+        try { return body(); } finally { isRooted = outer; }
+    }
 
     internal static JsHost? Host => current?.Host;
 

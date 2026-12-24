@@ -89,14 +89,7 @@ public sealed class JsHost
     {
         while (loads.TryDequeue(out Func<object?>? effect))
         {
-            try
-            {
-                _ = effect();
-            }
-            catch (JsException error)
-            {
-                Report("Uncaught " + Js.Describe(error.Value));
-            }
+            Guard(() => _ = effect());
         }
     }
 
@@ -500,10 +493,21 @@ public sealed class JsHost
 
     bool Emit(JsRemote target, JsRemote source)
     {
-        foreach (object? heard in Js.Each(Js.Get(Request(new("emit", target.Id, "dispatchEvent", [Pack(source)], true)), 1d)))
+        foreach (object? entry in Js.Each(Request(new("emit", target.Id, "dispatchEvent", [Pack(source)], true))))
         {
-            JsRemote owner = (JsRemote)Js.Get(heard, 0d)!;
-            int id = (int)Js.ToNumber(Js.Get(heard, 1d));
+            Hear(source, [.. Js.Each(Js.Get(entry, "before")), .. Js.Each(Js.Get(entry, "after"))]);
+        }
+
+        _ = source.Fields.Remove("$stopped");
+        return source.Read("defaultPrevented") is not true;
+    }
+
+    void Hear(JsRemote source, IEnumerable<object?> calls)
+    {
+        foreach (object? call in calls)
+        {
+            JsRemote owner = (JsRemote)Js.Get(call, 0d)!;
+            int id = (int)Js.ToNumber(Js.Get(call, 1d));
             if (source.Fields.GetValueOrDefault("$stopped") is string stopped && (stopped.Length == 0 || stopped != owner.Id))
             {
                 break;
@@ -512,21 +516,25 @@ public sealed class JsHost
             source.Fields["currentTarget"] = owner;
             foreach (JsFunction receiver in functions.TryGetValue(id, out JsFunction? function) ? Receivers(id, function, source, owner) : [])
             {
-                try
-                {
-                    _ = receiver.Run(owner, [source]);
-                }
-                catch (JsException error)
-                {
-                    Report("Uncaught " + Js.Describe(error.Value));
-                }
+                Guard(() => _ = receiver.Run(owner, [source]));
             }
         }
 
         _ = source.Fields.Remove("currentTarget");
-        _ = source.Fields.Remove("$stopped");
-        return source.Read("defaultPrevented") is not true;
     }
+
+    void Guard(Action body)
+    {
+        try
+        {
+            body();
+        }
+        catch (JsException error)
+        {
+            Report("Uncaught " + Js.Describe(error.Value));
+        }
+    }
+
     public void Dispatch(string type, string path, JsFunction handler, JsEvent item)
     {
         string args = JsonSerializer.Serialize(item.Args, item.Args.GetType());
@@ -605,7 +613,7 @@ public sealed class JsHost
             return Js.Undefined;
         }
 
-        if (name is "focus" or "blur" && focusable.Keys.Where(tag => tag.Node is not null).ToDictionary(tag => tag.Node!.Id) is { Count: > 0 } tags)
+        if (name is "focus" or "blur" && focusable.Keys.Where(tag => tag.Node is not null).ToDictionary(tag => tag.Node!.Id) is var tags && (tags.Count > 0 || listeners.Any(item => item.Value.Count > 0 && item.Key.Type is "focus" or "blur" or "focusin" or "focusout")))
         {
             MoveFocus(target, name, args, tags);
             return Js.Undefined;
@@ -622,11 +630,12 @@ public sealed class JsHost
 
     void MoveFocus(JsRemote target, string name, object?[] args, Dictionary<string, JsTag> tags)
     {
-        object? moves = Request(new("focus", target.Id, name, [tags.Keys.ToArray(), .. PackAll(this, args)], true));
-        foreach (object? move in Js.Each(moves))
+        foreach (object? entry in Js.Each(Request(new("focus", target.Id, name, [tags.Keys.ToArray(), .. PackAll(this, args)], true))))
         {
-            string type = Js.Str(Js.Get(move, "type"));
-            foreach (JsTag tag in Js.Each(Js.Get(move, "path")).Select(id => tags[Js.Str(id)]))
+            JsRemote source = (JsRemote)Js.Get(entry, "event")!;
+            string type = Js.Get(entry, "type") is "focusin" ? "focus" : "blur";
+            Hear(source, Js.Each(Js.Get(entry, "before")));
+            foreach (JsTag tag in source.Fields.ContainsKey("$stopped") ? [] : Js.Each(Js.Get(entry, "path")).Select(id => tags[Js.Str(id)]))
             {
                 if (tag.Element?.Props.Read(type == "focus" ? "onFocus" : "onBlur") is not JsFunction handler)
                 {
@@ -634,21 +643,19 @@ public sealed class JsHost
                 }
 
                 JsEvent item = new(type, new FocusEventArgs { Type = type == "focus" ? "focusin" : "focusout" }, tag.Element.Props, tag.Node);
-                try
+                Guard(() =>
                 {
                     tag.Enter(type);
                     _ = handler.Body([item]);
-                }
-                catch (JsException error)
-                {
-                    Report("Uncaught " + Js.Describe(error.Value));
-                }
+                });
 
                 if (handler.IsStopping || item.Fields.ContainsKey("cancelBubble"))
                 {
                     break;
                 }
             }
+
+            Hear(source, Js.Each(Js.Get(entry, "after")));
         }
     }
 
@@ -1045,7 +1052,10 @@ public readonly struct JsLoading : IDisposable
     public void Dispose() => _ = host?.Loading -= 1;
 }
 
-public sealed class JsPending() : OperationCanceledException("The browser is needed to render this component.");
+public sealed class JsPending() : OperationCanceledException("The browser is needed to render this component.")
+{
+    internal Action? Load { get; set; }
+}
 
 public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
 {
@@ -1074,7 +1084,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
 
     public override void Write(string key, object? value)
     {
-        if (JsHost.Current is null || (value is JsFunction && !key.StartsWith("on", StringComparison.Ordinal)))
+        if (JsHost.Current is null || (value is JsFunction && !key.StartsWith("on", StringComparison.Ordinal)) || (value is JsObject and not (JsFunction or JsRemote or JsArray or JsDate)))
         {
             Fields[key] = value;
             return;
