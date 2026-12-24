@@ -141,3 +141,39 @@ export function App() {
     await page.close();
   }
 });
+
+test("a layout update commits before its deferred DOM measurement", { timeout: 180000 }, async t => {
+  const source = `
+import { useLayoutEffect, useRef, useState } from "react";
+import { jsx } from "react/jsx-runtime";
+export function App() {
+  const [measuring, setMeasuring] = useState(false);
+  const target = useRef(null);
+  useLayoutEffect(() => {
+    if (measuring) {
+      Promise.resolve().then(() => {
+        target.current.style.width = "96px";
+        target.current.setAttribute("data-measured", "yes");
+      });
+      setMeasuring(false);
+    }
+  }, [measuring]);
+  return jsx("button", { ref: target, style: {width: measuring ? undefined : "max-content"},
+    onClick: () => setMeasuring(true), children: measuring ? "Wait" : "Size" });
+}`;
+  const { react, address, browser } = await openApp(t, "layout", source);
+  async function read(url) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    const button = page.locator("button");
+    await button.click({ timeout: 15000 });
+    await page.locator('[data-measured="yes"]').waitFor({ timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector("button").textContent === "Size");
+    const width = await button.evaluate(node => node.style.width);
+    await page.close();
+    return width;
+  }
+  const expected = await read(react);
+  assert.equal(expected, "96px");
+  assert.equal(await read(address), expected);
+});
