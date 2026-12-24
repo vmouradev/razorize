@@ -528,7 +528,18 @@ O primeiro teste compara os valores calculados pelo Node e pelo C#. O segundo co
 
 ### Converter um pacote npm
 
-Com `--package`, o comando `convert` usa essa tradução. A pasta de entrada é um projeto com o pacote e `@types/react` instalados. Os parâmetros vêm das declarações de tipos do pacote.
+Com `--package`, o comando `convert` lê o pacote instalado na pasta de entrada e identifica os componentes pelas declarações TypeScript. Para componentes React, instale também `@types/react`.
+
+O conversor também reconhece funções de apresentação que retornam texto sem depender de um framework. A função deve ter nome iniciado por maiúscula, uma assinatura e um único parâmetro do tipo de objeto exportado `NomeDaFuncaoProps`. Uma função `Amount(props: AmountProps): string` gera um componente `Amount`. O Blazor exibe o resultado como texto e escapa marcação HTML.
+
+```ts
+export interface AmountProps { label: string; count: number }
+export declare function Amount(props: AmountProps): string;
+```
+
+O adaptador de tipos reconhece o contrato de cada exportação. O tradutor de scripts usa os módulos fornecidos pelos adaptadores ativos. Um conflito entre contratos gera `ambiguous-component`. Os adaptadores são registrados pelo código do conversor. Pacotes de entrada não executam código de configuração.
+
+#### Exemplo com contexto React
 
 ```powershell
 node src/Transpiler.Tsx/cli.js convert ./meu-projeto --package @mantine/core --provider MantineProvider --out ./saida --name MantineUI

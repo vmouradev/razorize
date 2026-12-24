@@ -97,6 +97,69 @@ function workspace(t) {
   return { root, input: join(root, "in"), options: { packageName: "@acme/ui", provider: "Provider", output: join(root, "out"), name: "Demo.Ui" } };
 }
 
+test("package contracts can be supplied independently and conflicting matches are rejected", t => {
+  const root = mkdtempSync(join(tmpdir(), "component-contract-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const file = join(root, "index.d.ts");
+  writeFileSync(file, "export declare function Score(props: { points: number }): number;");
+  const numeric = ({ checker }) => ({
+    match(name, type) {
+      const [signature] = type.getCallSignatures();
+      if (!signature || checker.typeToString(signature.getReturnType()) !== "number") return null;
+      return { props: checker.getTypeOfSymbol(signature.getParameters()[0]) };
+    }
+  });
+  assert.equal(readPackageTypes(file).describe("Score"), null);
+  const described = readPackageTypes(file, [numeric]);
+  assert.deepEqual(described.bindings, []);
+  assert.equal(described.describe("Score").parameters[0].kind, "number");
+  assert.throws(() => readPackageTypes(file, [numeric, numeric]).describe("Score"), { code: "ambiguous-component" });
+});
+
+test("typed text components render without a framework or its type declarations", async t => {
+  const root = mkdtempSync(join(tmpdir(), "plain-ui-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const input = join(root, "in"), home = join(input, "node_modules", "sample-ui");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "package.json"), JSON.stringify({ name: "sample-ui", version: "1.0.0", license: "MIT", types: "index.d.ts", module: "index.mjs" }));
+  writeFileSync(join(home, "index.d.ts"), `
+export interface AmountProps { label: string; count: number; active?: boolean }
+export declare function Amount(props: AmountProps): string;
+export declare function Format(value: string): string;
+export declare function Unknown(props: AmountProps): unknown;`);
+  writeFileSync(join(home, "index.mjs"), `
+export function Amount({ label, count, active }) { return active ? label + " " + count * 2 : label; }
+export function Format(value) { return value; }
+export function Unknown(props) { return props; }`);
+  const output = join(root, "out");
+  const options = { packageName: "sample-ui", name: "Demo.Ui", output };
+  const result = await convertPackage(input, options);
+  assert.equal(result.exitCode, 0, JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.exports.map(item => item.export), ["Amount"]);
+  assert.deepEqual(result.exports[0].parameters, { label: "Label", count: "Count", active: "Active" });
+  assert.doesNotMatch(readFileSync(join(output, "src/Demo.Ui/Scripts/Library.cs"), "utf8"), /JsReact/);
+  await assert.rejects(convertPackage(input, { ...options, selection: ["Unknown"] }), { code: "unknown-export" });
+  const app = join(root, "app");
+  mkdirSync(app);
+  writeFileSync(join(app, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+<ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /><ProjectReference Include="../out/src/Demo.Ui/Demo.Ui.csproj" /></ItemGroup></Project>`);
+  writeFileSync(join(app, "Program.cs"), `using Demo.Ui.Components;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+await using var services = new ServiceCollection().BuildServiceProvider();
+await using var renderer = new HtmlRenderer(services, NullLoggerFactory.Instance);
+await renderer.Dispatcher.InvokeAsync(async () => {
+    var parameters = ParameterView.FromDictionary(new Dictionary<string, object?> { ["Label"] = "<qty>", ["Count"] = 3d, ["Active"] = true });
+    var root = await renderer.RenderComponentAsync<Amount>(parameters);
+    Console.WriteLine(root.ToHtmlString());
+});`);
+  const run = spawnSync("dotnet", ["run", "-c", "Release", "--project", app], { encoding: "utf8", windowsHide: true });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout.trim().split("\n").at(-1), "&lt;qty&gt; 6");
+});
+
 test("a published package becomes a typed library that reads Blazor content", async t => {
   const { root, input, options } = workspace(t);
   const result = await convertPackage(input, options);
