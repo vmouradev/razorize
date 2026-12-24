@@ -52,6 +52,9 @@ public sealed class JsNode : ComponentBase, IDisposable
         _ = InvokeAsync(StateHasChanged);
     }
 
+    public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Type)), Type) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Props)), Props)
+        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? Task.CompletedTask : base.SetParametersAsync(parameters);
+
     protected override void OnParametersSet() => version++;
 
     protected override void OnInitialized() => host = JsHost.For(Services);

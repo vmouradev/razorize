@@ -11,7 +11,7 @@ import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js"
 
 const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
 const source = `
-import { Activity, Fragment, createElement, forwardRef, useCallback, useEffect, useImperativeHandle, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Activity, Fragment, createContext, createElement, useContext, forwardRef, useCallback, useEffect, useImperativeHandle, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { jsx, jsxs } from "react/jsx-runtime";
 const Plain = forwardRef(({ mark, other }) => mark + "-" + other);
@@ -128,6 +128,10 @@ const Hint = () => {
   return jsx("output", { id: "dica", ref: box, style: { display: "block", width: 100, height: 20 }, children: open ? "aberta" : "fechada" });
 };
 const Balloon = () => { const [target, setTarget] = useState(null); useEffect(() => setTarget(document.body), []); return jsx("svg", { id: "desenho", width: 20, height: 20, children: jsxs("g", { children: [jsx("circle", { r: 5 }), target && createPortal(jsx("div", { id: "balao", onClick: () => {}, style: { width: 30, height: 10 }, children: "balao" }), target)] }) }); };
+const Mode = createContext("a");
+const Still = () => { const count = useRef(0); count.current++; return jsx("output", { id: "parado", children: count.current }); };
+const Reader = () => jsx("output", { id: "contexto", children: useContext(Mode) });
+const Frame = ({ still, reader }) => { const [count, setCount] = useState(0); return jsxs("div", { children: [jsx("button", { id: "refazer", onClick: () => setCount(count + 1), children: count }), still, jsx(Mode, { value: count > 1 ? "b" : "a", children: reader })] }); };
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
@@ -164,7 +168,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -254,6 +258,7 @@ test("translated effects, refs and events act on the browser like the original",
     await page.click("#arrumar"); await page.keyboard.press("End"); await page.keyboard.type("bc", { delay: 30 }); await page.keyboard.press("Tab"); await read("text set after typing");
     await page.focus("#na-camada"); await page.keyboard.press("a"); await page.waitForTimeout(300); await page.keyboard.press("b"); await read("target of each listener");
     await page.click("#demorar"); await read("timer after a slow render");
+    for (const turn of [1, 2]) { await page.click("#refazer"); await read(`children kept by the parent ${turn}`); }
     await page.focus("#segura-1"); await page.keyboard.press("Tab"); await page.keyboard.press("Tab"); await read("focus when pressed");
     await page.click("#abrir"); await read("outside open");
     await page.focus("#um"); await page.keyboard.press("ArrowDown"); await read("outside arrow");
