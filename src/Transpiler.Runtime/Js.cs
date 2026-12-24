@@ -46,8 +46,10 @@ public static partial class Js
     }
 
     public static object? Fail(string message) => throw new NotSupportedException(message);
+    public static object? Missing(string name) => throw new JsException(NewError("ReferenceError", $"{name} is not defined"));
     public static Exception Error(string message) => new JsException(NewError("Error", message));
     public static JsObject NewError(string type, object? message) => new JsError(type).P("name", type).P("message", message);
+    public static string Describe(object? error) => error is JsObject item && item.Read("stack") is string stack ? stack : Str(error);
     public static Exception Thrown(object? value) => new JsException(value);
     public static object? Caught(Exception error) => error is JsException own ? own.Value : NewError("Error", error.Message);
 

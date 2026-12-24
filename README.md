@@ -485,9 +485,15 @@ const code = translator.emit("MinhaUi", "Library");
 
 O componente fica em `Library.For(services).<entry.id>`, com o `IServiceProvider` injetado na página, e é usado com `<JsNode Type="..." Props="..." />`. `issues` traz arquivo, linha e motivo de cada construção sem tradução. O trecho correspondente lança uma exceção quando é executado.
 
-Funções assíncronas, `Promise`, `this`, acessores, `BigInt`, datas e `Intl.NumberFormat` em inglês são traduzidos. Classes também, com herança, campos privados, membros estáticos e `super`, assim como geradores, iteradores próprios e expressões regulares.
+Funções assíncronas, `Promise`, `this`, acessores, `BigInt`, datas e `Intl.NumberFormat` em inglês são traduzidos. Classes também, com herança, campos privados, membros estáticos e `super`, assim como geradores, inclusive assíncronos, `for await`, iteradores próprios e expressões regulares.
 
-Ainda não há tradução para geradores assíncronos, decorators, componentes React escritos como classe e classes que estendem uma classe do navegador, como `HTMLElement`. Um recurso do React que o runtime não oferece, como `lazy`, aparece em `issues`. `startTransition` e `useDeferredValue` aplicam a mudança na hora, sem adiar a renderização.
+Componentes React escritos como classe (`Component` e `PureComponent`) seguem o ciclo de vida do original: estado, `defaultProps`, `contextType`, `ref` para a instância, `shouldComponentUpdate`, `getSnapshotBeforeUpdate` e barreiras de erro. Sem uma barreira na biblioteca, um erro de renderização ou de efeito segue para o `ErrorBoundary` do Blazor. Erros em eventos vão para o console do navegador.
+
+Classes compiladas para ES5 pelo Babel também são lidas. Trechos reservados ao modo de desenvolvimento (`process.env.NODE_ENV`) ficam de fora do resultado.
+
+Datas criadas ou lidas por campos separados, como `new Date(2026, 4, 10)`, dependem do fuso do navegador e ainda falham durante a execução. Isso impede o uso de calendários como o do `react-datepicker`.
+
+Ainda não há tradução para decorators nem para classes que estendem uma classe do navegador, como `HTMLElement`. Um recurso do React que o runtime não oferece, como `lazy`, aparece em `issues`. `startTransition` e `useDeferredValue` aplicam a mudança na hora, sem adiar a renderização.
 
 Instruções soltas no topo de um módulo são executadas junto com a variável local que aparece primeiro nelas. As que não citam nenhuma variável do módulo são ignoradas.
 

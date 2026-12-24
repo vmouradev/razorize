@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Components;
@@ -49,10 +50,11 @@ public static class JsRender
         }
     }
 
+    [SuppressMessage("Usage", "ASP0006", Justification = "React identifies a child without a key by its position in the list.")]
     static void Items(RenderTreeBuilder builder, IEnumerable<object?> items, JsScope? scope)
     {
         HashSet<(object?, object?)> keys = [];
-        foreach (object? item in items)
+        foreach ((int index, object? item) in items.Index())
         {
             if (item is JsElement { Key: not null, Type: string or JsFunction or JsContext } keyed && keys.Add((keyed.Type, keyed.Key)))
             {
@@ -60,7 +62,7 @@ public static class JsRender
                 continue;
             }
 
-            builder.OpenRegion(2);
+            builder.OpenRegion(100 + index);
             if (item is JsElement element)
             {
                 Element(builder, element, scope);

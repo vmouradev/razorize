@@ -25,26 +25,26 @@ public sealed class JsEffect(int phase) : JsObject
     public bool IsPending { get; set; }
     public bool IsInsertion => phase == 1;
 
-    public Task Start(JsHost host, string path)
+    public Task Start(JsHost host, string path, Action<Exception> failed)
     {
         IsPending = false;
-        Task cleaning = Stop(host, path);
-        Task running = host.Schedule(phase, path, () => cleanup = Js.Call(Body, Js.None) as JsFunction);
+        Task cleaning = Stop(host, path, failed);
+        Task running = host.Schedule(phase, path, () => cleanup = Js.Call(Body, Js.None) as JsFunction, failed);
         return cleaning.IsCompleted ? running : cleaning;
     }
 
-    public Task Pause(JsHost host, string path)
+    public Task Pause(JsHost host, string path, Action<Exception> failed)
     {
         IsPending = true;
-        return Stop(host, path);
+        return Stop(host, path, failed);
     }
 
-    public Task Stop(JsHost host, string path) => cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, () =>
+    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false) => cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, () =>
     {
         JsFunction? own = cleanup;
         cleanup = null;
         _ = own?.Body(Js.None);
-    });
+    }, failed, isLeaving);
 }
 
 public static class JsReact
@@ -54,6 +54,7 @@ public static class JsReact
     public static readonly object Activity = new JsSymbol("react.activity");
     public static readonly object Portal = new JsSymbol("react.portal");
     public static readonly JsContext Visibility = new(null);
+    public static readonly JsContext Boundary = new(null);
     static int serial;
 
     public static bool IsInteractive => current is { IsConnected: true };
@@ -148,7 +149,7 @@ public static class JsReact
     }
     static object? Context(object?[] args) => Node.Find((JsContext)args[0]!);
     static IEnumerable<object?> Children(object? value) => value is JsArray list ? list.Items.SelectMany(Children) : [Js.Nullish(value) || value is bool ? null : value];
-    static object? Effect(int phase, object? body, object? deps)
+    internal static object? Effect(int phase, object? body, object? deps)
     {
         JsEffect slot = (JsEffect)Node.Slot(() => new JsEffect(phase));
         if (slot.Body is null || !IsStable(slot.Deps, deps))
@@ -208,6 +209,7 @@ public static class JsReact
         JsObject module = new();
         void Add(string name, Func<object?[], object?> body) => module.P(name, Js.Fn(name, body));
         module.P("Fragment", Fragment).P("Activity", Activity).P("StrictMode", Fragment).P("Suspense", Fragment).P("version", "19.0.0");
+        module.P("Component", JsInstance.Component).P("PureComponent", JsInstance.PureComponent);
         Add("jsx", Element); Add("jsxs", Element); Add("createElement", Create);
         Add("createContext", args => { JsContext context = new(Js.Arg(args, 0)); context.P("Provider", context); return context; });
         Add("use", Context); Add("useContext", Context); Add("useState", State); Add("useReducer", Reduce);

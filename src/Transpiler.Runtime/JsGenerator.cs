@@ -34,7 +34,7 @@ public sealed class JsGenerator(Func<JsGenerator, Task<object?>> body) : JsObjec
         isDone |= task is null && kind != "next";
         if (isDone)
         {
-            return kind == "throw" ? throw Js.Thrown(value) : Result(kind == "return" ? value : Js.Undefined, true);
+            return kind == "throw" ? throw Js.Thrown(value) : Js.Step(kind == "return" ? value : Js.Undefined, true);
         }
 
         isRunning = true;
@@ -47,7 +47,7 @@ public sealed class JsGenerator(Func<JsGenerator, Task<object?>> body) : JsObjec
                 if (Continue())
                 {
                     isDone = true;
-                    return Result(Finish(), true);
+                    return Js.Step(Finish(), true);
                 }
 
                 if (inner is null)
@@ -58,15 +58,13 @@ public sealed class JsGenerator(Func<JsGenerator, Task<object?>> body) : JsObjec
                 (mode, sent) = ("next", Js.Undefined);
             }
 
-            return Result(current, false);
+            return Js.Step(current, false);
         }
         finally
         {
             isRunning = false;
         }
     }
-
-    static JsObject Result(object? value, bool isDone) => new JsObject().P("value", value).P("done", isDone);
 
     bool Continue()
     {

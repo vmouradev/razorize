@@ -61,7 +61,19 @@ const registry = [];
 registry.push("um");
 for (const item of ["dois", "tres"]) registry.push(item);
 if (registry.length > 2) { registry.push("fim"); }
+function setParent(own, parent) { return setParent = Object.setPrototypeOf ? Object.setPrototypeOf.bind() : function (own, parent) { return own.__proto__ = parent, own; }, setParent(own, parent); }
+function isNativeConstruct() { try { var made = !Boolean.prototype.valueOf.call(Reflect.construct(Boolean, [], function () {})); } catch (made) {} return (isNativeConstruct = function () { return !!made; })(); }
+function inherit(own, parent) { own.prototype = Object.create(parent && parent.prototype, { constructor: { value: own, writable: !0, configurable: !0 } }), Object.defineProperty(own, "prototype", { writable: !1 }), parent && setParent(own, parent); }
+function describeAll(target, items) { for (var index = 0; index < items.length; index++) { var item = items[index]; item.enumerable = item.enumerable || !1, item.configurable = !0, "value" in item && (item.writable = !0), Object.defineProperty(target, item.key, item); } }
+function makeClass(own, members, statics) { return members && describeAll(own.prototype, members), statics && describeAll(own, statics), Object.defineProperty(own, "prototype", { writable: !1 }), own; }
+function makeSuper(own) { var isNative = isNativeConstruct(); return function () { var made, parent = Object.getPrototypeOf(own); if (isNative) { var target = Object.getPrototypeOf(this).constructor; made = Reflect.construct(parent, arguments, target); } else made = parent.apply(this, arguments); return made && typeof made === "object" ? made : this; }; }
+function checkClass(self, own) { if (!{}.isPrototypeOf.call(own.prototype, self)) throw new TypeError("Cannot call a class as a function"); }
+var Old = function () { function Old(name) { checkClass(this, Old); this.name = name; } return makeClass(Old, [{ key: "read", value: function () { return "lido " + this.name; } }, { key: "size", get: function () { return this.name.length; }, set: function (value) { this.name = "x".repeat(value); } }], [{ key: "make", value: function (name) { return new this(name); } }]); }();
+var Newer = function (parent) { inherit(Newer, parent); var above = makeSuper(Newer); function Newer() { var self; checkClass(this, Newer); for (var count = arguments.length, args = new Array(count), index = 0; index < count; index++) args[index] = arguments[index]; self = above.call.apply(above, [this].concat(args)); self.extra = args.length; return self; } return makeClass(Newer, [{ key: "read", value: function () { return Object.getPrototypeOf(Newer.prototype).read.call(this) + "!"; } }]); }(Old);
+var Fresh = function (parent) { inherit(Fresh, parent); var above = makeSuper(Fresh); function Fresh() { checkClass(this, Fresh); return above.apply(this, arguments); } return makeClass(Fresh); }(Shape);
 export const cases = {
+  compiled: () => { const old = new Old("ab"), newer = Newer.make("abc", 1), fresh = new Fresh("novo"); newer.size = 2; let failed; try { Old("x"); } catch (error) { failed = error.message; } const seen = {}; Object.defineProperty(seen, "oculto", { value: 1, configurable: true }); Object.defineProperty(seen, "claro", { get: () => 2, enumerable: true }); Object.defineProperties(seen, { outro: { value: 3, enumerable: true } }); seen.depois = 4;
+    return [old.read(), old.size, newer.read(), newer.extra, newer instanceof Old, newer instanceof Newer, newer.constructor === Newer, fresh.label(), fresh instanceof Shape, fresh instanceof Fresh, failed, Object.keys(old), Object.keys(seen), JSON.stringify(seen), { ...seen }, seen.oculto, "oculto" in seen, seen.hasOwnProperty("oculto"), Object.getOwnPropertyNames(seen), Object.keys(Old.prototype), Reflect.ownKeys(seen).length, Reflect.apply(Math.max, null, [1, 5]), Reflect.has(seen, "claro")]; },
   numbers: () => [0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, -0, 5 % 3, -5 % 3, 7 / 0, 0 / 0, 2 ** 10, 1.5e300, 100, 0.000001, 1 / 3].map(String),
   conversions: () => [+"12px", +" 7 ", +"", +"0x1f", +true, +null, +undefined, "5" * "2", "5" + 2, 1 + null, [] + {}, [1, [2, 3]] + ""].map(String),
   bits: () => [5 & 3, 5 | 3, 5 ^ 3, ~5, 1 << 31, -8 >> 1, -8 >>> 28, 2 ** 32 | 0],
@@ -109,6 +121,11 @@ export const cases = {
   patterns: () => { const out = [], search = /(\\w)(\\d)?/g; let found; while ((found = search.exec("a1 b")) !== null) out.push([found[0], found[2], found.index, search.lastIndex]); const sticky = /b/y; sticky.lastIndex = 1; const named = "2026-12".match(/(?<ano>\\d+)-(?<mes>\\d+)/).groups;
     return [out, search.lastIndex, sticky.test("abc"), sticky.lastIndex, sticky.test("abc"), named.ano, [..."a1b22".matchAll(/[a-z](\\d+)/g)].map(item => [item[1], item.index]), "a\\n".replace(/a$/, "x"), "a\\nb".replace(/^b$/m, "x"), "é b".split(/\\b/), "a1b".split(/(\\d)|(x)/), "abc".split(/(?:)/), "".split(/x/), ",a,".split(/,/), /^[\\w-.]+$/.test("a-.b"), "ação".normalize("NFD").replace(/\\p{M}/gu, ""), /a.c/s.test("a\\nc"), /a.c/.test("a\\rc"), /[^]/.test("\\n"), "٣".search(/\\d/), String(/a\\/b/gi), /x/gi.flags, new RegExp(/x/g).global, "a.b".match(".").index, Math.hypot(3, 4), Number.isSafeInteger(2 ** 53)]; },
   json: () => { const data = { a: 1, b: [1, { c: "x" }], d: [], e: {}, f: undefined, g: () => 1 }; return [JSON.stringify(data, null, 2), JSON.stringify(data, null, "--"), JSON.stringify(data, ["b", "c"]), JSON.stringify(data, (key, value) => typeof value === "number" ? value + 1 : value), JSON.stringify([undefined, NaN], null, 1), String(JSON.stringify(undefined)), JSON.stringify({ at: { toJSON: key => "k" + key } })]; },
+  builds: () => { const out = []; if (process.env.NODE_ENV !== "production") { out.push(ausente.dev()); } else out.push("final"); if (process.env.NODE_ENV === "development") out.push(ausente); process.env.NODE_ENV !== "production" && ausente(); process.env.NODE_ENV === "production" || ausente(); let kept = "nada"; try { kept = require("opcional"); } catch (error) { kept = error.name + error.message; } const lost = new ReferenceError("sumiu"); return [out, process.env.NODE_ENV !== "production" ? ausente : "curto", kept.startsWith("ReferenceError"), lost instanceof ReferenceError, String(lost), size]; },
+  exits: () => { const log = []; const wins = mode => { try { if (mode === 1) return log.push("dentro"); if (mode === 2) throw new Error("erro"); log.push("corpo"); } catch (error) { if (mode === 2) return "tratado" + error.message; } finally { if (mode < 3) { log.push("fim"); if (mode) return "final" + mode; } } return "depois"; };
+    const keeps = flag => { try { return "valor"; } finally { if (flag) return "troca"; log.push("limpa"); } }; const fails = flag => { try { throw new Error("sobe"); } finally { if (flag) return "engole"; } }; const loops = () => { for (let i = 0; i < 3; i++) { try { throw new Error("x"); } finally { if (i < 2) continue; break; } } return "saiu"; };
+    const limit = (list, count) => { let step, run, done = true, failed = false, error; const out = [], source = list[Symbol.iterator](); try { if (count === 0) { if (Object(source) !== source) return; done = false; } else for (; !(done = (step = source.next()).done) && (out.push(step.value), out.length !== count); done = true); } catch (item) { failed = true; error = item; } finally { try { if (!done && source.return != null && (run = source.return(), Object(run) !== run)) return; } finally { if (failed) throw error; } } return out; };
+    let raised; try { fails(false); } catch (error) { raised = error.message; } return [wins(0), wins(1), wins(2), wins(3), keeps(true), keeps(false), fails(true), raised, loops(), limit(new Set([1, 2, 3]), 2), limit([4], 3), log]; },
   encoding: () => [encodeURI("a b/é?x=1&y"), encodeURIComponent("a b/é?x=1&y'(z)!*")]
 };
 const wait = (value, times = 1) => times ? Promise.resolve().then(() => wait(value, times - 1)) : value;
@@ -118,7 +135,14 @@ export const later = {
   errors: async out => { const fail = async () => { throw new Error("ops"); }; try { await fail(); } catch (error) { out.push(error.message); } finally { await null; out.push("fim"); } await fail().catch(error => out.push("c:" + error.message)); await Promise.reject(3).finally(() => out.push("f")).then(null, value => out.push(value)); },
   returns: async out => { const early = async flag => { try { if (flag) return "cedo"; await null; } finally { out.push("fecha"); } return "tarde"; }; out.push(await early(true), await early(false)); },
   groups: async out => { out.push(await Promise.all([1, wait(2, 3), Promise.resolve(3)]), await Promise.race([wait("lento", 5), wait("rapido", 1)]), await Promise.allSettled([wait(1), Promise.reject("r")])); try { await Promise.all([wait(1, 4), Promise.reject("x")]); } catch (error) { out.push(error); } },
+  exits: async out => { const run = async flag => { try { return await wait("a"); } finally { await null; if (flag) return "b"; } }; out.push(await run(true), await run(false)); },
   loops: async out => { for (const item of [1, 2]) out.push(await wait(item, item)); for (let i = 0; i < 3; i++) { if (i === 1) continue; out.push(await i); } let { a, b = await wait(4) } = await { a: 3 }; ({ a } = await wait({ a: a + 1 })); out.push(a, b, [await 1, await 2], \`\${await wait("m")}\`, (await wait({ x: () => 9 })).x()); },
+  streams: async out => { const log = []; async function* count(to) { try { for (let n = 0; n < to; n++) { const got = yield wait(n, 2); if (got) log.push(got); } return wait("fim"); } finally { await null; log.push("fecha"); } }
+    const run = count(3); out.push(await Promise.all([run.next(), run.next("x"), run.next(), run.next("y"), run.next()])); const early = count(9); await early.next(); out.push(await early.return(wait("cedo")), await early.next(), await count(2).return("antes")); const failed = count(9); await failed.next(); try { await failed.throw(new Error("ops")); } catch (error) { out.push(error.message); } out.push(await failed.next(), log, typeof run.next, run[Symbol.asyncIterator]() === run); },
+  awaiting: async out => { async function* letters() { try { yield "a"; yield "b"; yield "c"; } finally { out.push("solta"); } } for await (const item of letters()) { if (item === "b") continue; out.push(item); } for await (const item of letters()) { out.push(item); break; } try { for await (const item of letters()) throw new Error(item); } catch (error) { out.push(error.message); }
+    for await (const [key, value] of [wait(["k", 1], 2), ["j", 2]]) out.push(key + value); class Feed { items = [1, 2]; async *[Symbol.asyncIterator]() { for (const item of this.items) yield item * 2; } } let last; for await (last of new Feed()) out.push(last); const own = { [Symbol.asyncIterator]() { let n = 0; return { next: async () => ({ value: n++, done: n > 3 }), return: async () => { out.push("fechou"); return {}; } }; } }; for await (const n of own) if (n === 1) break; const read = async () => { for await (const n of own) if (n === 2) return "saiu" + n; }; out.push(await read()); },
+  handing: async out => { async function* inner() { try { out.push("r:" + (yield 1)); yield 2; } catch (error) { out.push("c:" + error.message); yield "tratado"; } finally { out.push("f"); } return "valor"; } async function* outer() { out.push(yield* inner()); yield* [wait(7), 8]; } const first = outer(); out.push(await first.next(), await first.next("enviado"), await first.throw(new Error("falha")), await first.next(), await first.next(), await first.next()); const second = outer(); await second.next(); out.push(await second.return("r"), await second.next()); },
+  turns: async out => { async function* two() { out.push("i"); yield 1; out.push("m"); yield 2; } const run = two(); out.push("antes"); const ended = run.next().then(step => out.push(step)); out.push("depois"); Promise.resolve().then(() => out.push("t1")).then(() => out.push("t2")).then(() => out.push("t3")); await ended; const broken = (async function* () { throw new Error("quebra"); })(); await broken.next().catch(error => out.push(error.message)); out.push(await broken.next()); },
   custom: async out => { out.push(await { then(done) { done("proprio"); } }); out.push(await new Promise((done, fail) => { done(1); fail(2); })); await new Promise(() => { throw new Error("no executor"); }).catch(error => out.push(error.message)); const item = { n: 4, async read() { await null; return this.n; } }; out.push(await item.read()); await new Promise(done => queueMicrotask(done)); out.push("fila"); }
 };`;
 const parts = `export function half(value) { return value / 2; }
@@ -130,7 +154,8 @@ test("translated scripts give the same values as Node", async t => {
   const root = mkdtempSync(join(tmpdir(), "script-translator-"));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   mkdirSync(join(root, "node_modules/pack/dist"), { recursive: true });
-  writeFileSync(join(root, "node_modules/pack/package.json"), '{"name":"pack","type":"module","exports":{".":{"require":"./no.cjs","import":"./dist/index.js"}}}');
+  writeFileSync(join(root, "node_modules/pack/package.json"), '{"name":"pack","type":"module","exports":{".":{"require":"./no.cjs","import":"./node.mjs","module":"./dist/index.js"}}}');
+  writeFileSync(join(root, "node_modules/pack/node.mjs"), 'import { readFileSync } from "node:fs"; export const size = readFileSync ? 12 : 0;');
   writeFileSync(join(root, "node_modules/pack/dist/index.js"), 'export { size } from "./size.js";');
   writeFileSync(join(root, "node_modules/pack/dist/size.js"), "export const size = 12;");
   writeFileSync(join(root, "values.mjs"), values);
@@ -152,6 +177,9 @@ foreach (string name in Js.Keys(library.${later.id})) { var seen = Js.Arr([]); J
   const run = spawnSync("dotnet", ["run", "-c", "Release", "--project", app], { encoding: "utf8", windowsHide: true });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const actual = Object.fromEntries(run.stdout.trim().split(/\r?\n/).map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+  const mode = process.env.NODE_ENV;
+  t.after(() => { if (mode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = mode; });
+  process.env.NODE_ENV = "production";
   const { cases, later: tasks } = await import(pathToFileURL(join(root, "values.mjs")));
   const expected = Object.fromEntries(Object.entries(cases).map(([name, body]) => [name, JSON.stringify(body())]));
   for (const [name, body] of Object.entries(tasks)) { const seen = []; await body(seen); expected["later." + name] = JSON.stringify(seen); }
@@ -162,24 +190,24 @@ test("constructs without a translation are reported with file and line", t => {
   const root = mkdtempSync(join(tmpdir(), "script-translator-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, "index.mjs");
-  writeFileSync(file, `import { gone } from "absent"; import { Component } from "react";
+  writeFileSync(file, `import { gone } from "absent"; import { Component, lazy as slow } from "react";
 export async function* load() { yield 1; }
 export function* steps() { yield 1; }
-export const self = () => { class Own extends Component {} return 1; };
+export const self = () => { class Own extends Component {} class Tag extends HTMLElement {} return 1; };
 export const made = () => new Widget();
 export const used = () => gone();
 export const late = () => { const out = []; for (let i = 0; i < 2; i++) { out.push(() => i); i += 0; } return out; };
 export const swap = () => new Date().getDay();
 export const probe = () => typeof ausente !== "undefined" ? ausente : 1;
-export const fine = () => self; export const lazy = () => Component;
+export const fine = () => self; export const lazy = () => slow;
 export const { a: [deep], ...others } = { a: [1], b: 2 };`);
   const translator = createTranslator();
   const issues = name => translator.reach(translator.add(file, name)).flatMap(item => item.issues.map(({ line, message }) => `${line} ${message}`));
   assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "probe", "fine", "deep", "others", "lazy"].map(issues), [
-    ["2 Async generator functions cannot be translated."], [],
-    ["4 React class components cannot be translated."], ["5 Name 'Widget' is not available."], ["6 Package 'absent' is not available."],
-    ["7 A function inside this loop captures its counter."], [], [], ["4 React class components cannot be translated."],
-    ["11 This module-level destructuring cannot be translated."], ["11 This module-level destructuring cannot be translated."], ["10 React 'Component' is not available."]
+    [], [],
+    ["4 Class 'HTMLElement' of the browser cannot be extended."], ["5 Name 'Widget' is not available."], ["6 Package 'absent' is not available."],
+    ["7 A function inside this loop captures its counter."], [], [], ["4 Class 'HTMLElement' of the browser cannot be extended."],
+    ["11 This module-level destructuring cannot be translated."], ["11 This module-level destructuring cannot be translated."], ["10 React 'lazy' is not available."]
   ]);
   assert.equal(translator.add(file, "nothing"), null);
 });

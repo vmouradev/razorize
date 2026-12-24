@@ -165,13 +165,13 @@ public sealed class JsTag : ComponentBase, IDisposable
         else if (attached is not null and not JsUndefined)
         {
             JsRemote? node = Node;
-            _ = Host.Schedule(3, Path, () =>
+            _ = Host.Schedule(2, Path, () =>
             {
                 if (attached is JsFunction || ReferenceEquals(Js.Get(attached, "current"), node))
                 {
                     Clear(attached, detach);
                 }
-            });
+            }, isLeaving: true);
         }
     }
 }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { convertPackage } from "./package-library.js";
+import { readPackageTypes } from "./package-types.js";
 
 const source = {
   "node_modules/@types/react/package.json": '{"name":"@types/react","version":"19.0.0","types":"index.d.ts"}',
@@ -13,11 +14,13 @@ export type ReactNode = ReactElement | string | number | boolean | null | undefi
 export interface SyntheticEvent { type: string }
 export interface MouseEvent extends SyntheticEvent { clientX: number }
 export interface HTMLAttributes { title?: string; onClick?: (event: MouseEvent) => void; children?: ReactNode }
+export class Component<P = {}, S = {}> { constructor(props: P); readonly props: Readonly<P>; state: Readonly<S>; setState(state: Partial<S>): void; render(): ReactNode }
 export interface Context<T> { Provider: any; (props: { value: T }): ReactElement }`,
   "node_modules/@acme/ui/package.json": '{"name":"@acme/ui","version":"2.1.0","license":"MIT","author":"Acme","exports":{".":{"import":{"types":"./index.d.ts","default":"./index.mjs"}},"./styles.css":"./styles.css"}}',
   "node_modules/@acme/ui/LICENSE": "MIT License",
   "node_modules/@acme/ui/styles.css": ".tab { color: red }",
-  "node_modules/@acme/ui/index.d.ts": `import type { Context, HTMLAttributes, ReactElement, ReactNode } from "react";
+  "node_modules/@acme/ui/index.d.ts": `import { Component } from "react";
+import type { Context, HTMLAttributes, ReactElement, ReactNode } from "react";
 type Space = "sm" | "md" | (string & {}) | number;
 export interface ProviderProps { tone?: string; children?: ReactNode }
 export declare function Provider(props: ProviderProps): ReactElement;
@@ -28,10 +31,13 @@ export interface TabProps { name: string; isActive?: boolean; onPick?: () => voi
 export declare const Tab: (props: TabProps) => ReactElement;
 export declare function Portal(props: { children?: ReactNode }): ReactElement;
 export declare function Loader(props: { url: string }): ReactElement;
+export interface MeterProps { label: string; unit: string; onRead?: (value: string) => void }
+export declare class Meter extends Component<MeterProps, { count: number }> { static defaultProps: { unit: string }; read(): void }
+export declare class Store { constructor(name: string); name: string }
 export declare const Tone: Context<string>;
 export declare function toTone(value: string): string;
 export declare const VERSION: string;`,
-  "node_modules/@acme/ui/index.mjs": `import { Children, cloneElement, createContext, isValidElement, useContext, useEffect, useState } from "react";
+  "node_modules/@acme/ui/index.mjs": `import { Children, Component, cloneElement, createContext, isValidElement, useContext, useEffect, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 import { createPortal } from "react-dom";
 export const Tone = createContext("none");
@@ -46,7 +52,9 @@ export function Tabs({ value: initial, gap, size, loop, items, legend, tabs, onP
   return jsxs(Root, { ...rest, "data-gap": typeof gap === "object" ? gap.base : typeof gap + gap, "data-tone": useContext(Tone), "data-count": Children.count(children), "data-items": items?.join(), "data-size": size, children: [legend && jsx("b", { children: legend }), list] });
 }
 export function Portal({ children }) { return createPortal(children, document.body); }
-export async function* Loader({ url }) { yield url; }`
+export function Loader({ url }) { class Own extends HTMLElement {} return new Own(url); }
+export class Store { constructor(name) { this.name = name; } }
+export class Meter extends Component { static defaultProps = { unit: "cm" }; state = { count: 1 }; render() { return jsx("s", { children: this.props.label + this.state.count + this.props.unit }); } }`
 };
 
 const program = `using Demo.Ui.Components; using Demo.Ui.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.RenderTree; using Microsoft.AspNetCore.Components.Web; using Microsoft.Extensions.DependencyInjection; using Microsoft.Extensions.Logging.Abstractions;
@@ -70,7 +78,7 @@ sealed class Page : ComponentBase
                 t.OpenElement(9, "input"); t.AddAttribute(10, "value", "v"); t.AddAttribute(11, "onclick", EventCallback.Factory.Create<MouseEventArgs>(this, _ => log += "!")); t.CloseElement();
             })); c.CloseComponent();
             c.OpenComponent<Tabs>(12); c.AddComponentParameter(13, "GapObject", new { @base = "sm" }); c.AddComponentParameter(14, "Component", "nav"); c.CloseComponent();
-        })); b.CloseComponent(); b.AddContent(20, log);
+        })); b.CloseComponent(); b.AddContent(20, log); b.OpenComponent<Meter>(21); b.AddComponentParameter(22, "Label", "alto"); b.CloseComponent();
     }
 }
 sealed class Probe(IServiceProvider services) : StaticHtmlRenderer(services, NullLoggerFactory.Instance)
@@ -94,12 +102,15 @@ test("a published package becomes a typed library that reads Blazor content", as
   const result = await convertPackage(input, options);
   assert.equal(result.exitCode, 2, JSON.stringify(result.diagnostics));
   assert.equal(result.isPromoted, true, JSON.stringify(result.diagnostics));
-  assert.deepEqual(result.totals, { exports: 5, complete: 4, blocked: 1 });
+  assert.deepEqual(result.totals, { exports: 6, complete: 5, blocked: 1 });
   assert.deepEqual(result.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code, line }) => `${code}:${line}`)]), [
-    ["Loader", "blocked", ["unsupported-script:16"]], ["Portal", "complete", []], ["Provider", "complete", []], ["Tab", "complete", []], ["Tabs", "complete", []]]);
+    ["Loader", "blocked", ["unsupported-script:16"]], ["Meter", "complete", []], ["Portal", "complete", []], ["Provider", "complete", []], ["Tab", "complete", []], ["Tabs", "complete", []]]);
   const tabs = readFileSync(join(root, "out/src/Demo.Ui/Components/Tabs.cs"), "utf8");
   assert.deepEqual([...tabs.matchAll(/\[Parameter\] public (\S+) (\w+) /g)].map(match => match.slice(1).join(" ")), ["string? Value", "string? Gap", "object? GapObject", "double? Size", "bool? Loop", "object? Items",
     "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component"]);
+  assert.match(readFileSync(join(root, "out/src/Demo.Ui/Components/Meter.cs"), "utf8"), /string\? Label [\s\S]*string\? Unit [\s\S]*EventCallback<string\?> OnRead /);
+  const meter = readPackageTypes(join(input, "node_modules/@acme/ui/index.d.ts")).describe("Meter");
+  assert.deepEqual(meter.parameters.map(item => [item.name, item.isRequired]), [["Label", true], ["Unit", false], ["OnRead", false]]);
   assert.match(readFileSync(join(root, "out/THIRD-PARTY-NOTICES.txt"), "utf8"), /@acme\/ui@2\.1\.0[\s\S]*MIT License/);
   assert.equal(readFileSync(join(root, "out/src/Demo.Ui/wwwroot/demo-ui.css"), "utf8"), source["node_modules/@acme/ui/styles.css"]);
 
@@ -112,7 +123,7 @@ test("a published package becomes a typed library that reads Blazor content", as
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const html = (active, log) => `<div class="tabs" style="margin-top:2px;--x:1" data-id="7" data-gap="number8" data-tone="dark" data-count="6" data-items="a,b" data-size="2.5"><b><u>Legenda</u></b>` +
     `<button type="button" aria-pressed="${active === "first"}">first</button><button type="button" aria-pressed="${active === "second"}">Segunda</button>` +
-    `<a class="link extra" href="/x?a=1&amp;b=2">Um &lt;b&gt;</a><hr class=" extra" /><i>solto</i><input value="v" class=" extra" /></div><nav data-gap="sm" data-tone="dark" data-count="0"></nav>${log}`;
+    `<a class="link extra" href="/x?a=1&amp;b=2">Um &lt;b&gt;</a><hr class=" extra" /><i>solto</i><input value="v" class=" extra" /></div><nav data-gap="sm" data-tone="dark" data-count="0"></nav>${log}<s>alto1cm</s>`;
   const lines = run.stdout.trim().split(/\r?\n/);
   const sorted = text => text.replace(/<(\w+)((?: [\w-]+="[^"]*")+)/g, (_, tag, attributes) => `<${tag} ${attributes.match(/[\w-]+="[^"]*"/g).sort().join(" ")}`).replaceAll(" />", ">").replaceAll('class=" extra"', 'class="extra"');
   assert.deepEqual(lines.map(sorted), [html("first", ""), html("second", "secondTrue"), html("second", "secondTrue!")].map(sorted));

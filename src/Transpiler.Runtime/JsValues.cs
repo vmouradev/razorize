@@ -14,6 +14,7 @@ public class JsObject
     internal JsObject? Parent { get; set; }
     internal JsObject? Private { get; set; }
     internal virtual JsObject Self => this;
+    internal HashSet<string>? Hidden { get; private set; }
 
     public JsObject P(object? key, object? value) { Fields[Js.Str(key)] = value; return this; }
 
@@ -56,19 +57,53 @@ public class JsObject
         }
         else
         {
+            if (Hidden is not null && !Fields.ContainsKey(key))
+            {
+                _ = Hidden.Remove(key);
+            }
+
             Fields[key] = value;
         }
     }
 
-    public virtual IEnumerable<string> Names()
+    internal void Define(string key, JsObject descriptor)
     {
-        List<string> numeric = Fields.Keys.Where(IsIndex).ToList();
-        if (numeric.Count == 0)
+        bool isKnown = Fields.ContainsKey(key);
+        JsFunction? getter = descriptor.Read("get") as JsFunction;
+        JsFunction? setter = descriptor.Read("set") as JsFunction;
+        if (getter is not null || setter is not null)
         {
-            return Fields.Keys.ToList();
+            Fields[key] = new JsAccessor(getter, setter);
+        }
+        else if (descriptor.TryFind("value", out _) || (!isKnown && Read(key) is JsUndefined))
+        {
+            _ = Fields.Remove(key);
+            object? value = descriptor.Read("value");
+            if (this is JsArray)
+            {
+                Write(key, value);
+            }
+            else
+            {
+                Fields[key] = value;
+            }
         }
 
-        return numeric.OrderBy(uint.Parse).Concat(Fields.Keys.Where(key => !IsIndex(key))).ToList();
+        if (descriptor.TryFind("enumerable", out object? isShown) ? Js.True(isShown) : isKnown && Hidden?.Contains(key) is not true)
+        {
+            _ = Hidden?.Remove(key);
+        }
+        else
+        {
+            _ = (Hidden ??= []).Add(key);
+        }
+    }
+
+    public virtual IEnumerable<string> Names() => Hidden is { Count: > 0 } hidden ? OwnNames().Where(key => !hidden.Contains(key)).ToList() : OwnNames();
+    internal IEnumerable<string> OwnNames()
+    {
+        List<string> shown = Fields.Keys.ToList();
+        return shown.Exists(IsIndex) ? shown.Where(IsIndex).OrderBy(uint.Parse).Concat(shown.Where(key => !IsIndex(key))).ToList() : shown;
     }
 
     static bool IsIndex(string key) => key.Length is > 0 and < 10 && key.All(char.IsAsciiDigit) && (key.Length == 1 || key[0] != '0');
@@ -98,9 +133,22 @@ public sealed class JsFunction(string name, Func<object?[], object?> body) : JsO
     public Func<object?[], object?> Body { get; } = body;
     public Func<object?, object?[], object?>? Receiver { get; init; }
     public Func<object?[], JsFunction, object?>? Builder { get; set; }
-    public JsObject Prototype => field ??= new JsObject().P("constructor", this);
+    public JsObject Prototype
+    {
+        get
+        {
+            if (field is null)
+            {
+                field = new JsObject();
+                field.Define("constructor", new JsObject().P("value", this));
+            }
+
+            return field;
+        }
+    }
     public object? Run(object? self, object?[] args) => Receiver is null ? Body(args) : Receiver(self, args);
     public string? Method { get; init; }
+    public override IEnumerable<string> Names() => base.Names().Where(key => key != "prototype");
     public bool IsPreventing { get; init; }
     public bool IsStopping { get; init; }
     public override object? Read(string key) => key is not ("name" or "prototype") || Fields.ContainsKey(key) ? base.Read(key) : key == "name" ? name : Prototype;
