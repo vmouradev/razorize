@@ -49,7 +49,15 @@ public sealed class JsTag : ComponentBase, IDisposable
 
         if (trackedId is not null && Node is { } field)
         {
-            await Host!.RunAsync(() => Host.SettleTyping(field, Text(Element!.Props.Read("value"))));
+            await Host!.RunAsync(() =>
+            {
+                string text = Text(Element!.Props.Read("value"));
+                Host.SettleTyping(field, text);
+                if (HasTextDefault && typing == 0)
+                {
+                    Host.Write(field, "defaultValue", text);
+                }
+            });
         }
 
         if (typing == 0 && IsRadio)
@@ -62,6 +70,7 @@ public sealed class JsTag : ComponentBase, IDisposable
     static string Text(object? value) => Js.Nullish(value) ? "" : Js.Str(value);
     bool IsControlled => Element!.Type is string tag && JsEvents.IsTyping(tag, Element) && (Element.Props.Read("onChange") is JsFunction || Element.Props.Read("onInput") is JsFunction) && !Js.Nullish(Element.Props.Read("value"));
     bool IsRadio => Element!.Props.Read("type") is "radio" && Element.Props.Read("checked") is bool;
+    bool HasTextDefault => Element!.Type is "input" && (Js.Nullish(Element.Props.Read("type")) || Element.Props.Read("type") is "text" or "search" or "tel" or "url" or "email");
 
     internal void Capture(ElementReference value) => reference = value;
 
@@ -100,8 +109,7 @@ public sealed class JsTag : ComponentBase, IDisposable
         if (trackedId is not null && IsControlled)
         {
             string value = Text(Element!.Props.Read("value"));
-            object? type = Element.Props.Read("type");
-            if (Element.Type is "input" && shown != value && (Js.Nullish(type) || type is "text" or "search" or "tel" or "url" or "email"))
+            if (HasTextDefault && typing == 0 && shown != value)
             {
                 JsRemote field = Node!;
                 _ = Host.Schedule(0, Path, () => Host.Write(field, "defaultValue", value));
