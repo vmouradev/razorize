@@ -22,7 +22,8 @@ public sealed class JsHost
     readonly ConditionalWeakTable<JsFunction, object> functionIds = [];
     readonly Dictionary<string, object?> globals = [];
     readonly JsReads reads = new();
-    readonly HashSet<(int Id, string Type, string Target)> removed = [];
+    readonly Dictionary<(int Id, string Type, string Target), int> removed = [];
+    readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
     object? since;
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
@@ -366,7 +367,18 @@ public sealed class JsHost
         {
             object?[] packed = PackAll(this, args);
             (int Id, string Type, string Target) key = (IdOf(listener), Js.Str(args[0]), target.Id);
-            _ = name == "addEventListener" ? removed.Remove(key) : removed.Add(key);
+            List<Listener> known = listeners.TryGetValue((key.Type, key.Target), out List<Listener>? own) ? own : listeners[(key.Type, key.Target)] = [];
+            if (name == "removeEventListener")
+            {
+                _ = known.RemoveAll(item => item.Id == key.Id);
+                removed[key] = ++serial;
+            }
+            else if (known.TrueForAll(item => item.Id != key.Id))
+            {
+                _ = removed.Remove(key);
+                known.Add(new(key.Id, ++serial, listener, Js.Arg(args, 2) is JsObject options && options.Read("once") is true, []));
+            }
+
             Queue(name == "addEventListener" ? new("listen", target.Id, name, [since is JsRemote ? Pack(since) : since, .. packed], false) : new("call", target.Id, name, packed, false));
             return Js.Undefined;
         }
@@ -509,14 +521,16 @@ public sealed class JsHost
                 object? target = source?.Cache.GetValueOrDefault("currentTarget");
                 await HandleAsync(() =>
                 {
-                    if (source is null || !removed.Contains((id, Js.Str(source.Cache.GetValueOrDefault("type")), (target as JsRemote)?.Id ?? "")))
+                    if (target is not JsRemote owner)
                     {
-                        if (target is not null)
-                        {
-                            _ = source!.P("currentTarget", target);
-                        }
-
                         _ = function.Body(values);
+                        return;
+                    }
+
+                    _ = source!.P("currentTarget", owner);
+                    foreach (JsFunction receiver in Receivers(id, function, source!, owner))
+                    {
+                        _ = receiver.Body(values);
                     }
                 }, source, source?.Cache.GetValueOrDefault("arrival") as double? ?? double.PositiveInfinity, source?.Cache.GetValueOrDefault("isLate") is true);
                 done.SetResult();
@@ -532,8 +546,49 @@ public sealed class JsHost
     public void Release(int id)
     {
         _ = functions.TryRemove(id, out _);
-        Post(_ => removed.RemoveWhere(item => item.Id == id));
+        Post(_ =>
+        {
+            foreach ((int Id, string Type, string Target) key in removed.Keys.Where(item => item.Id == id).ToArray())
+            {
+                _ = removed.Remove(key);
+            }
+
+            foreach ((string Type, string Target) key in listeners.Keys.ToArray())
+            {
+                _ = listeners[key].RemoveAll(item => item.Id == id);
+                if (listeners[key].Count == 0)
+                {
+                    _ = listeners.Remove(key);
+                }
+            }
+        });
     }
+
+    JsFunction[] Receivers(int id, JsFunction function, JsRemote source, JsRemote target)
+    {
+        string type = Js.Str(source.Cache.GetValueOrDefault("type"));
+        List<Listener> known = listeners.GetValueOrDefault((type, target.Id)) ?? [];
+        if (!removed.TryGetValue((id, type, target.Id), out int moment))
+        {
+            Listener? own = known.Find(item => item.Id == id);
+            if (own is { IsOnce: true })
+            {
+                _ = known.Remove(own);
+            }
+
+            return own?.Seen.Contains(source.Id) is true ? [] : [function];
+        }
+
+        Listener[] successors = known.Where(item => item.Order > moment && item.Seen.Add(source.Id)).ToArray();
+        foreach (Listener item in successors.Where(item => item.IsOnce))
+        {
+            _ = Call(target, "removeEventListener", [type, item.Function]);
+        }
+
+        return successors.Select(item => item.Function).ToArray();
+    }
+
+    sealed record Listener(int Id, int Order, JsFunction Function, bool IsOnce, HashSet<string> Seen);
 
     int IdOf(JsFunction function) => (int)functionIds.GetValue(function, _ => ++serial);
 

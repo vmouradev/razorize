@@ -118,6 +118,15 @@ const Nested = () => {
 };
 const Slow = ({ at }) => { for (const end = Date.now() + 1300; Date.now() < end;); return jsx("input", { id: "demorado", ref: at }); };
 const Late = () => { const [open, setOpen] = useState(false), field = useRef(null); return jsxs("div", { children: [jsx("button", { id: "demorar", onClick: () => { setOpen(!open); setTimeout(() => field.current?.focus(), 0); }, children: "demorar" }), open && jsx(Slow, { at: field })] }); };
+const Hint = () => {
+  const [open, setOpen] = useState(false), box = useRef(null), timer = useRef(0);
+  useEffect(() => {
+    const node = box.current, enter = () => { timer.current = setTimeout(() => setOpen(true), 50); }, leave = () => { clearTimeout(timer.current); if (open) setOpen(false); };
+    node.addEventListener("mouseenter", enter); node.addEventListener("mouseleave", leave);
+    return () => { node.removeEventListener("mouseenter", enter); node.removeEventListener("mouseleave", leave); };
+  }, [open]);
+  return jsx("output", { id: "dica", ref: box, style: { display: "block", width: 100, height: 20 }, children: open ? "aberta" : "fechada" });
+};
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
@@ -154,7 +163,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -279,6 +288,13 @@ test("translated effects, refs and events act on the browser like the original",
   await distant.mouse.up();
   await distant.waitForFunction(() => document.querySelector("#posicao").textContent === "60", null, { timeout: 8000 }).catch(() => {});
   assert.equal(await distant.textContent("#posicao"), "60", "A drag that ends before the server answers must stop where the pointer was released");
+  for (const stay of [90, 110, 130]) {
+    await distant.hover("#dica");
+    await distant.waitForTimeout(stay);
+    await distant.mouse.move(900, 5);
+    await distant.waitForTimeout(1500);
+    assert.equal(await distant.textContent("#dica"), "fechada", `The pointer left after ${stay} ms, while the listeners were being replaced`);
+  }
   await distant.click("#cursor");
   await distant.keyboard.type("12345678", { delay: 50 });
   await distant.keyboard.press("Tab");
