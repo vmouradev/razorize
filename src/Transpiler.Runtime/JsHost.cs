@@ -25,6 +25,7 @@ public sealed class JsHost
     readonly ConditionalWeakTable<JsFunction, object> functionIds = [];
     readonly Dictionary<string, object?> globals = [];
     readonly List<JsPrototype> prototypes = [];
+    readonly ConcurrentQueue<Func<object?>> loads = new();
     readonly List<JsComponent> outlets = [];
     readonly ConcurrentDictionary<int, JsElement> roots = new();
     int rootSerial;
@@ -73,6 +74,31 @@ public sealed class JsHost
     public int Loading { get; set; }
     public JsZone? Zone => field ??= current == this ? JsZone.Read(Ask(new("zone", "", "", [], true))) : null;
     public static JsHost? For(IServiceProvider services) => services.GetService(typeof(IJSRuntime)) is IJSRuntime runtime ? hosts.GetValue(runtime, key => new JsHost(key)) : null;
+
+    internal void Load(IEnumerable<Func<object?>> effects)
+    {
+        foreach (Func<object?> effect in effects)
+        {
+            loads.Enqueue(effect);
+        }
+    }
+
+    internal Task LoadAsync() => loads.IsEmpty ? Task.CompletedTask : RunAsync(() => { });
+
+    void RunLoads()
+    {
+        while (loads.TryDequeue(out Func<object?>? effect))
+        {
+            try
+            {
+                _ = effect();
+            }
+            catch (JsException error)
+            {
+                Report("Uncaught " + Js.Describe(error.Value));
+            }
+        }
+    }
 
     public Task Schedule(int phase, string path, Action body, Action<Exception>? failed = null, bool isLeaving = false)
     {
@@ -126,7 +152,7 @@ public sealed class JsHost
             }
 
             await ConnectAsync();
-            using JsWorker own = JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(body); } finally { current = null; } });
+            using JsWorker own = JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(() => { RunLoads(); body(); }); } finally { current = null; } });
             worker = own;
             while (own.Step())
             {

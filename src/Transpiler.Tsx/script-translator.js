@@ -799,7 +799,7 @@ ${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${err
       return [...byKey].map(item => entries.get(item));
     },
     resolve: (from, spec) => resolve(from, spec).file,
-    emit: (namespace, name, kept = entries.values()) => `#nullable enable\nusing Transpiler.Runtime;\nnamespace ${namespace};\npublic sealed class ${name}\n{\n    public static ${name} For(System.IServiceProvider services) => JsLibrary.For<${name}>(services);\n${[...kept].map(item => item.code).join("\n")}\n}\n`,
+    emit: (namespace, name, kept = [...entries.values()]) => `#nullable enable\nusing Transpiler.Runtime;\nnamespace ${namespace};\npublic sealed class ${name} : IJsModules\n{\n    public System.Collections.Generic.IEnumerable<System.Func<object?>> Effects => [${[...kept].filter(item => item.key.endsWith("#$effects")).map(item => `() => ${item.id}`).join(", ")}];\n    public static ${name} For(System.IServiceProvider services) => JsLibrary.For<${name}>(services);\n${[...kept].map(item => item.code).join("\n")}\n}\n`,
     entries
   };
 }
