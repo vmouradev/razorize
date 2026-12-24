@@ -128,7 +128,7 @@ public sealed class JsArray(List<object?> items) : JsObject
     public override IEnumerable<string> Names() => Enumerable.Range(0, Items.Count).Select(index => index.ToString(CultureInfo.InvariantCulture)).Concat(base.Names());
 }
 
-public sealed class JsFunction(string name, Func<object?[], object?> body) : JsObject
+public class JsFunction(string name, Func<object?[], object?> body) : JsObject
 {
     public Func<object?[], object?> Body { get; } = body;
     public Func<object?, object?[], object?>? Receiver { get; init; }
@@ -146,18 +146,50 @@ public sealed class JsFunction(string name, Func<object?[], object?> body) : JsO
             return field;
         }
     }
-    public object? Run(object? self, object?[] args) => Receiver is null ? Body(args) : Receiver(self, args);
+    public object? Run(object? self, object?[] args) => Method is not null && !Js.Nullish(self) ? Js.Invoke(self, Method, args) : Receiver is null ? Body(args) : Receiver(self, args);
     public string? Method { get; init; }
+    public int Length { get; init; }
     public override IEnumerable<string> Names() => base.Names().Where(key => key != "prototype");
     public bool IsPreventing { get; init; }
     public bool IsStopping { get; init; }
-    public override object? Read(string key) => key is not ("name" or "prototype") || Fields.ContainsKey(key) ? base.Read(key) : key == "name" ? name : Prototype;
+    public override object? Read(string key) => Fields.ContainsKey(key) ? base.Read(key) : key switch { "name" => name, "length" => (double)Length, "prototype" => Prototype, _ => base.Read(key) };
 }
 
 public sealed class JsMap(bool isSet) : JsObject
 {
     public bool IsSet { get; } = isSet;
-    public List<(object? Key, object? Value)> Entries { get; } = [];
+    long last;
+    public List<(object? Key, object? Value, long Order)> Entries { get; } = [];
+    public void Set(int index, object? key, object? value)
+    {
+        if (index < 0)
+        {
+            Entries.Add((key, value, ++last));
+            return;
+        }
+
+        Entries[index] = (Entries[index].Key, value, Entries[index].Order);
+    }
+    public IEnumerable<(object? Key, object? Value)> Live()
+    {
+        long seen = 0;
+        for (int index = 0; ; index++)
+        {
+            index = Math.Min(index, Entries.Count);
+            while (index > 0 && Entries[index - 1].Order > seen)
+            {
+                index--;
+            }
+
+            if (index == Entries.Count)
+            {
+                yield break;
+            }
+
+            (object? key, object? value, seen) = Entries[index];
+            yield return (key, value);
+        }
+    }
     public int Find(object? key) => Entries.FindIndex(item => Js.IsSame(item.Key, key));
     public override object? Read(string key) => key == "size" ? (double)Entries.Count : base.Read(key);
 }

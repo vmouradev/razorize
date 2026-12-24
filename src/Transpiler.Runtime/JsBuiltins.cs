@@ -8,8 +8,8 @@ namespace Transpiler.Runtime;
 
 public static partial class Js
 {
-    static readonly HashSet<string> arrays = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex", "findLast", "indexOf", "lastIndexOf", "includes", "join", "slice", "splice", "concat", "push", "pop", "shift", "unshift", "reverse", "sort", "flat", "flatMap", "fill", "at", "keys", "entries", "values"];
-    static readonly HashSet<string> texts = ["split", "replace", "replaceAll", "includes", "startsWith", "endsWith", "indexOf", "lastIndexOf", "slice", "substring", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "codePointAt", "match", "matchAll", "padStart", "padEnd", "repeat", "normalize", "concat", "localeCompare", "at", "search"];
+    static readonly HashSet<string> arrays = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex", "findLast", "indexOf", "lastIndexOf", "includes", "join", "slice", "splice", "concat", "push", "pop", "shift", "unshift", "reverse", "sort", "flat", "flatMap", "fill", "at", "keys", "entries", "values", "findLastIndex", "reduceRight", "toSorted", "toReversed", "toSpliced", "with", "copyWithin"];
+    static readonly HashSet<string> texts = ["split", "replace", "replaceAll", "includes", "startsWith", "endsWith", "indexOf", "lastIndexOf", "slice", "substring", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "codePointAt", "match", "matchAll", "padStart", "padEnd", "repeat", "normalize", "concat", "localeCompare", "at", "search", "substr", "toLocaleLowerCase", "toLocaleUpperCase", "trimLeft", "trimRight", "isWellFormed", "toWellFormed"];
     static readonly HashSet<string> maps = ["get", "set", "has", "delete", "add", "clear", "forEach", "keys", "values", "entries"];
 
     static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (name == asyncIteratorKey && target is JsAsyncGenerator) || (target is JsObject && name is "hasOwnProperty" or "propertyIsEnumerable" or "isPrototypeOf") || target switch
@@ -18,10 +18,9 @@ public static partial class Js
         string => texts.Contains(name),
         JsMap => maps.Contains(name),
         JsRegex => name is "test" or "exec",
-        double => name is "toFixed" or "toLocaleString",
+        double => name is "toFixed" or "toLocaleString" or "toPrecision" or "toExponential",
         JsGenerator or JsAsyncGenerator => name is "next" or "return" or "throw",
         JsPromise => name is "then" or "catch" or "finally",
-        JsDate => JsDate.IsMethod(name),
         JsFunction => name is "call" or "apply" or "bind",
         _ => false
     };
@@ -42,7 +41,7 @@ public static partial class Js
     {
         if (name == "valueOf")
         {
-            return target is JsDate own ? own.Value : target;
+            return target;
         }
 
         if (name == "toString")
@@ -76,21 +75,21 @@ public static partial class Js
             string text => TextMethod(text, name, args),
             JsMap map => MapMethod(map, name, args),
             JsRegex regex => name == "test" ? regex.Exec(Str(Arg(args, 0))) is not null : MatchResult(regex, regex.Exec(Str(Arg(args, 0))), Str(Arg(args, 0))),
-            double value => name == "toFixed" ? Fixed(value, (int)ToNumber(args.Length > 0 ? args[0] : 0d)) : Str(value),
+            double value => name is "toPrecision" or "toExponential" ? Digits(value, name, Arg(args, 0)) : name == "toFixed" ? Fixed(value, (int)ToNumber(args.Length > 0 ? args[0] : 0d)) : Invoke(JsIntl.Create("NumberFormat", args), "format", [value]),
             JsGenerator generator => generator.Step(name, Arg(args, 0)),
             JsAsyncGenerator stream => stream.Step(name, Arg(args, 0)),
             JsPromise promise => name == "then" ? promise.Then(Arg(args, 0), Arg(args, 1)) : name == "catch" ? promise.Then(null, Arg(args, 0)) : promise.Finally(Arg(args, 0)),
-            JsDate date => date.Call(name),
-            JsFunction { Method: string method } when name is "call" or "apply" => Invoke(args[0], method, name == "call" ? args.Skip(1).ToArray() : args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
             JsFunction function => name switch
             {
                 "call" => function.Run(Arg(args, 0), args.Skip(1).ToArray()),
                 "apply" => function.Run(Arg(args, 0), args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
-                _ => Fn("bound", rest => function.Run(Arg(args, 0), [.. args.Skip(1), .. rest]))
+                _ => Fn("bound", rest => function.Run(Arg(args, 0), [.. args.Skip(1), .. rest]), Math.Max(0, function.Length - Math.Max(0, args.Length - 1)))
             },
             _ => Fail(name)
         };
     }
+
+    static JsFunction Detached(string name) => new(name, _ => throw Error($"Function.prototype.{name} was called on undefined")) { Method = name };
 
     static string Radix(double number, int radix)
     {
@@ -104,6 +103,19 @@ public static partial class Js
             for (int count = 0; fraction > 0 && count < 52; count++) { fraction *= radix; int digit = (int)fraction; text.Append("0123456789abcdefghijklmnopqrstuvwxyz"[digit]); fraction -= digit; }
         }
         return number < 0 ? "-" + text : text.ToString();
+    }
+
+    static string Digits(double value, string name, object? digits)
+    {
+        if (!double.IsFinite(value) || (name == "toPrecision" && digits is JsUndefined))
+        {
+            return Str(value);
+        }
+
+        int size = digits is JsUndefined ? -1 : (int)ToNumber(digits) - (name == "toPrecision" ? 1 : 0);
+        string[] parts = value.ToString(size < 0 ? "0.####################e+0" : size == 0 ? "0e+0" : "0." + new string('0', size) + "e+0", CultureInfo.InvariantCulture).Split('e');
+        int power = int.Parse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        return name == "toExponential" || power < -6 || power > size ? string.Join('e', parts) : decimal.Parse(value.ToString("e" + size, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture).ToString("F" + Math.Max(0, size - power), CultureInfo.InvariantCulture);
     }
 
     static string Fixed(double value, int digits) => Math.Abs(value) >= 1e21 ? Str(value) : ((decimal)value == 0 ? 0m : Math.Round(new decimal(value), digits, MidpointRounding.AwayFromZero)).ToString("F" + digits, CultureInfo.InvariantCulture);
@@ -158,9 +170,16 @@ public static partial class Js
                 }
 
                 return total;
-            case "indexOf": return (double)items.FindIndex(item => IsSame(item, first));
-            case "lastIndexOf": return (double)items.FindLastIndex(item => IsSame(item, first));
-            case "includes": return items.Any(item => IsSame(item, first) || item is double.NaN && first is double.NaN);
+            case "findLastIndex": for (int index = items.Count - 1; index >= 0; index--) { if (True(Run(items[index], index))) { return (double)index; } } return -1d;
+            case "reduceRight": return ArrayMethod(new JsArray([.. items.AsEnumerable().Reverse()]), "reduce", [Fn("reduce", input => Call(first, [input[0], input[1], items.Count - 1 - ToNumber(input[2]), list])), .. args.Skip(1)]);
+            case "toSorted": return ArrayMethod(new JsArray([.. items]), "sort", args);
+            case "toReversed": return ArrayMethod(new JsArray([.. items]), "reverse", args);
+            case "toSpliced": { JsArray copy = new([.. items]); _ = ArrayMethod(copy, "splice", args); return copy; }
+            case "with": { int index = (int)ToNumber(first); index = index < 0 ? items.Count + index : index; return index < 0 || index >= items.Count ? throw Thrown(NewError("RangeError", "Invalid index : " + Str(first))) : new JsArray([.. items]) { Items = { [index] = Arg(args, 1) } }; }
+            case "copyWithin": { int target = Clamp(args, 0, items.Count, 0), start = Clamp(args, 1, items.Count, 0); object?[] moved = items.Skip(start).Take(Math.Min(Clamp(args, 2, items.Count, items.Count) - start, items.Count - target)).ToArray(); for (int index = 0; index < moved.Length; index++) { items[target + index] = moved[index]; } return list; }
+            case "indexOf": { int start = Clamp(args, 1, items.Count, 0); return (double)items.FindIndex(start, item => IsSame(item, first)); }
+            case "lastIndexOf": { double start = args.Length > 1 ? Math.Truncate(ToNumber(args[1])) : items.Count - 1; start = Math.Min(start < 0 ? items.Count + start : start, items.Count - 1); return start < 0 ? -1d : (double)items.FindLastIndex((int)start, item => IsSame(item, first)); }
+            case "includes": return items.Skip(Clamp(args, 1, items.Count, 0)).Any(item => IsSame(item, first) || item is double.NaN && first is double.NaN);
             case "join": return string.Join(args.Length > 0 && first is not JsUndefined ? Str(first) : ",", items.Select(item => Nullish(item) ? "" : Str(item)));
             case "slice": { int start = Clamp(args, 0, items.Count, 0), end = Clamp(args, 1, items.Count, items.Count); return Arr(items.Skip(start).Take(Math.Max(0, end - start)).ToArray()); }
             case "splice":
@@ -178,7 +197,7 @@ public static partial class Js
             case "shift": { if (items.Count == 0) { return Undefined; } object? head = items[0]; items.RemoveAt(0); return head; }
             case "reverse": items.Reverse(); return list;
             case "sort":
-                List<object?> sorted = [.. items.Order(Comparer<object?>.Create((left, right) => first is JsFunction ? Math.Sign(ToNumber(Call(first, [left, right]))) : string.CompareOrdinal(Str(left), Str(right))))];
+                List<object?> sorted = [.. items.Order(Comparer<object?>.Create((left, right) => left is JsUndefined || right is JsUndefined ? (left is JsUndefined ? 1 : 0) - (right is JsUndefined ? 1 : 0) : first is JsFunction ? ToNumber(Call(first, [left, right])) switch { > 0 => 1, < 0 => -1, _ => 0 } : string.CompareOrdinal(Str(left), Str(right))))];
                 items.Clear(); items.AddRange(sorted); return list;
             case "flat": return Flat(items, args.Length > 0 ? (int)Math.Min(100, ToNumber(first)) : 1);
             case "flatMap": return Flat(items.ToArray().Select(Run), 1);
@@ -214,19 +233,22 @@ public static partial class Js
                 return search.Replace(text, Swap, first is JsRegex { IsGlobal: true } || name == "replaceAll" ? -1 : 1);
             case "includes": return text.Contains(Str(first), StringComparison.Ordinal);
             case "startsWith": return text.AsSpan(Clamp(args, 1, text.Length, 0)).StartsWith(Str(first), StringComparison.Ordinal);
-            case "endsWith": return text.EndsWith(Str(first), StringComparison.Ordinal);
+            case "substr": { int start = Clamp(args, 0, text.Length, 0); double size = Arg(args, 1) is JsUndefined ? text.Length : ToNumber(args[1]); return size > 0 ? text.Substring(start, (int)Math.Min(size, text.Length - start)) : ""; }
+            case "isWellFormed": return !System.Text.RegularExpressions.Regex.IsMatch(text, lone);
+            case "toWellFormed": return System.Text.RegularExpressions.Regex.Replace(text, lone, "\ufffd");
+            case "endsWith": return text[..Clamp(args, 1, text.Length, text.Length)].EndsWith(Str(first), StringComparison.Ordinal);
             case "indexOf": return (double)text.IndexOf(Str(first), Clamp(args, 1, text.Length, 0), StringComparison.Ordinal);
-            case "lastIndexOf": return (double)text.LastIndexOf(Str(first), StringComparison.Ordinal);
+            case "lastIndexOf": return (double)(args.Length > 1 && ToNumber(args[1]) is >= 0 and double limit && limit + Str(first).Length < text.Length ? text[..((int)limit + Str(first).Length)] : text).LastIndexOf(Str(first), StringComparison.Ordinal);
             case "slice": { int start = Clamp(args, 0, text.Length, 0), end = Clamp(args, 1, text.Length, text.Length); return end > start ? text[start..end] : ""; }
             case "substring": { int start = (int)Math.Clamp(ToNumber(first), 0, text.Length), end = args.Length > 1 && args[1] is not JsUndefined ? (int)Math.Clamp(ToNumber(args[1]), 0, text.Length) : text.Length; return text[Math.Min(start, end)..Math.Max(start, end)]; }
             case "trim": return text.Trim();
-            case "trimStart": return text.TrimStart();
-            case "trimEnd": return text.TrimEnd();
-            case "toLowerCase": return text.ToLowerInvariant();
-            case "toUpperCase": return text.ToUpperInvariant();
+            case "trimStart" or "trimLeft": return text.TrimStart();
+            case "trimEnd" or "trimRight": return text.TrimEnd();
+            case "toLowerCase" or "toLocaleLowerCase": return text.ToLowerInvariant();
+            case "toUpperCase" or "toLocaleUpperCase": return text.ToUpperInvariant();
             case "charAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? text[index].ToString() : ""; }
             case "charCodeAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? (double)text[index] : double.NaN; }
-            case "codePointAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? (double)char.ConvertToUtf32(text, index) : Undefined; }
+            case "codePointAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? char.IsSurrogatePair(text, Math.Min(index, text.Length - 1)) ? (double)char.ConvertToUtf32(text, index) : (double)text[index] : Undefined; }
             case "matchAll": { JsRegex regex = Pattern(first); return Walk(regex.Value.Matches(text, (int)regex.LastIndex).Select(match => MatchResult(regex, match, text))); }
             case "match": { JsRegex regex = Pattern(first); if (!regex.IsGlobal) { return MatchResult(regex, regex.Exec(text), text); } regex.LastIndex = 0; object?[] all = regex.Value.Matches(text).Select(match => (object?)match.Value).ToArray(); return all.Length > 0 ? Arr(all) : null; }
             case "search": return (double)(Pattern(first).Value.Match(text) is { Success: true } match ? match.Index : -1);
@@ -258,23 +280,14 @@ public static partial class Js
             case "has": return index >= 0;
             case "add":
             case "set":
-                (object?, object?) entry = (args[0], name == "add" ? args[0] : args[1]);
-                if (index < 0)
-                {
-                    map.Entries.Add(entry);
-                }
-                else
-                {
-                    map.Entries[index] = entry;
-                }
-
+                map.Set(index, args[0], name == "add" ? args[0] : args[1]);
                 return map;
             case "delete": if (index >= 0) { map.Entries.RemoveAt(index); } return index >= 0;
             case "clear": map.Entries.Clear(); return Undefined;
-            case "forEach": foreach ((object? key, object? value) in map.Entries.ToArray()) { Call(args[0], [value, key, map]); } return Undefined;
-            case "keys": return Walk(map.Entries.Select(item => item.Key).ToArray());
-            case "values": return Walk(map.Entries.Select(item => item.Value).ToArray());
-            default: return Walk(map.Entries.Select(item => Arr([item.Key, item.Value])).ToArray());
+            case "forEach": foreach ((object? key, object? value) in map.Live()) { Call(args[0], [value, key, map]); } return Undefined;
+            case "keys": return Walk(map.Live().Select(item => item.Key));
+            case "values": return Walk(map.Live().Select(item => item.Value));
+            default: return Walk(map.Live().Select(item => Arr([item.Key, item.Value])));
         }
     }
 
@@ -288,7 +301,8 @@ public static partial class Js
             case "RegExp": return Regex(args[0] is JsRegex own ? own.Source : Str(args[0]), !Nullish(Arg(args, 1)) ? Str(args[1]) : (args[0] as JsRegex)?.Flags ?? "");
             case "Promise": { JsPromise promise = new(); promise.Start((done, failed) => Call(args[0], [done, failed])); return promise; }
             case "Date": return JsDate.Create(args);
-            case "Intl.NumberFormat": return new JsNumberFormat(args);
+            case "Proxy": return args[0] is JsFunction target ? new JsProxyFunction(target, (JsObject)args[1]!) : new JsProxy((JsObject)args[0]!, (JsObject)args[1]!);
+            case string when type.StartsWith("Intl.", StringComparison.Ordinal): return JsIntl.Create(type[5..], args);
             case string when type.EndsWith("Error", StringComparison.Ordinal): return NewError(type, args.Length > 0 ? Str(args[0]) : "");
             default: return JsHost.Current is { } host ? host.New(type, args) : throw Error($"{type} is not defined");
         }
@@ -296,6 +310,7 @@ public static partial class Js
 
     static object? Describe(object? target, string key) => Nullish(target)
         ? Obj().P("set", Fn("set", false, false, (self, args) => Set(self, key, Arg(args, 0)))).P("get", Fn("get", false, false, (self, _) => Get(self, key)))
+        : target is JsPrototype native && !native.Fields.ContainsKey(key) ? native.Describe(key) ?? Undefined
         : target is not JsObject item || !item.Fields.TryGetValue(key, out object? value) ? Undefined
         : value is JsAccessor own ? Obj().P("get", own.Getter ?? Undefined).P("set", own.Setter ?? Undefined) : Obj().P("value", value).P("writable", true).P("enumerable", item.Hidden?.Contains(key) is not true).P("configurable", true);
 
@@ -310,7 +325,7 @@ public static partial class Js
 
         if (item is JsRemote)
         {
-            _ = Set(item, key, source.Read("value"));
+            item.Fields[key] = source.Read("get") is JsFunction getter ? getter.Run(item, None) : source.Read("value");
         }
         else
         {
@@ -352,8 +367,17 @@ public static partial class Js
         JsFunction => "Function",
         JsRegex => "RegExp",
         JsMap map => map.IsSet ? "Set" : "Map",
+        JsDate => "Date",
         _ => "Object"
     };
+
+    internal static JsObject DatePrototype => (JsObject)((JsObject)globals["Date"]!).Read("prototype")!;
+    static JsObject DateType()
+    {
+        JsObject type = Typed("Date", _ => Invoke(new JsDate(JsDate.Now), "toString", None), Table(("now", _ => JsDate.Now), ("UTC", args => JsDate.Utc(args)), ("parse", args => JsDate.Parse(Str(Arg(args, 0))))));
+        _ = JsDate.Describe((JsObject)type.Read("prototype")!);
+        return type;
+    }
 
     static JsObject Typed(string name, Func<object?[], object?> body, object? members)
     {
@@ -367,6 +391,11 @@ public static partial class Js
         if (name == "Object")
         {
             _ = prototype.P("toString", ((JsObject)Fn("toString", _ => "[object Object]")!).P("call", Fn("call", args => $"[object {Tag(Arg(args, 0))}]")));
+        }
+
+        if (name == "Object")
+        {
+            prototype.Define("isPrototypeOf", new JsObject().P("value", Fn("isPrototypeOf", false, false, (self, args) => IsAbove(self, Arg(args, 0)))));
         }
 
         return function.P("prototype", prototype.P("constructor", function));
@@ -400,12 +429,14 @@ public static partial class Js
             ("fromEntries", args => { JsObject result = new(); foreach (object? item in Each(args[0])) { result.P(Get(item, "0"), Get(item, "1")); } return result; }
         ),
             ("getOwnPropertyDescriptor", args => Describe(Arg(args, 0), Str(Arg(args, 1)))),
-            ("hasOwn", args => Keys(args[0]).Contains(Str(args[1]))), ("freeze", args => args[0]), ("is", args => args[0] is double a && args[1] is double b ? a.Equals(b) : IsSame(args[0], args[1])),
+            ("hasOwn", args => Keys(args[0]).Contains(Str(args[1]))), ("freeze", args => args[0]), ("seal", args => args[0]), ("preventExtensions", args => args[0]), ("isFrozen", args => args[0] is not JsObject), ("isSealed", args => args[0] is not JsObject), ("isExtensible", args => args[0] is JsObject), ("getOwnPropertyDescriptors", args => OwnKeys(args[0]).Aggregate(new JsObject(), (item, key) => item.P(key, Describe(args[0], Str(key))))),
+            ("groupBy", args => { JsObject groups = new(); foreach ((object? item, int index) in Each(args[0]).Select((item, index) => (item, index))) { string key = Str(Call(args[1], [item, (double)index])); (groups.Fields.TryGetValue(key, out object? known) ? (JsArray)known! : (JsArray)(groups.Fields[key] = Arr([]))!).Items.Add(item); } return groups; }
+        ), ("is", args => args[0] is double a && args[1] is double b ? a.Equals(b) : IsSame(args[0], args[1])),
             ("getOwnPropertySymbols", _ => Arr([])), ("create", args => DefineAll(new JsObject { Parent = args[0] as JsObject }, Arg(args, 1))),
             ("defineProperty", args => Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2))), ("defineProperties", args => DefineAll(Arg(args, 0), Arg(args, 1))),
             ("getOwnPropertyNames", args => Arr(OwnKeys(args[0]))), ("setPrototypeOf", args => { if (args[0] is JsObject item) { item.Parent = args[1] as JsObject; } return args[0]; }
         ),
-            ("getPrototypeOf", args => args[0] is JsObject { Parent: { } parent } ? parent : Get(Global(args[0] switch { JsArray => "Array", JsFunction => "Function", JsMap map => map.IsSet ? "Set" : "Map", JsRegex => "RegExp", _ => "Object" }), "prototype")))),
+            ("getPrototypeOf", args => args[0] is JsObject { Parent: { } parent } ? parent : Get(Global(args[0] switch { JsArray => "Array", JsFunction => "Function", JsMap map => map.IsSet ? "Set" : "Map", JsRegex => "RegExp", JsPromise => "Promise", _ => "Object" }), "prototype")))),
         ["Array"] = Typed("Array", args => args.Length == 1 && args[0] is double size ? Arr(Enumerable.Repeat<object?>(Undefined, (int)size).ToArray()) : Arr(args), Table(
             ("isArray", args => Arg(args, 0) is JsArray), ("of", Arr),
             ("from", args =>
@@ -414,18 +445,22 @@ public static partial class Js
                 return Arr(args.Length > 1 ? items.Select((item, index) => Call(args[1], [item, (double)index])).ToArray() : items);
             }
         ))),
-        ["Function"] = new JsObject().P("prototype", new JsObject().P("toString", ((JsObject)Fn("toString", _ => Undefined)!).P("call", Fn("call", args => $"function {Get(args[0], "name")}() {{ [native code] }}")))),
+        ["Function"] = new JsObject().P("prototype", new JsObject().P("toString", ((JsObject)Fn("toString", _ => Undefined)!).P("call", Fn("call", args => $"function {Get(args[0], "name")}() {{ [native code] }}"))).P("call", Detached("call")).P("apply", Detached("apply")).P("bind", Detached("bind"))),
         ["Reflect"] = Table(("construct", args => Build(args[0] as JsFunction, Each(args[1]).ToArray(), Arg(args, 2) as JsFunction ?? (JsFunction)args[0]!)), ("apply", args => args[0] is JsFunction own ? own.Run(args[1], Each(args[2]).ToArray()) : throw Error("Reflect.apply needs a function")),
-            ("ownKeys", args => Arr(OwnKeys(args[0]))), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1]))),
+            ("defineProperty", args => { _ = Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2)); return T; }
+        ), ("ownKeys", args => Arr(OwnKeys(args[0]))), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1])), ("set", args => { _ = Set(args[0], args[1], Arg(args, 2)); return T; }
+        ), ("deleteProperty", args => Delete(args[0], args[1])), ("getPrototypeOf", args => Invoke(Global("Object"), "getPrototypeOf", args))),
         ["Math"] = (Table(("abs", args => Math.Abs(ToNumber(args[0]))), ("floor", args => Math.Floor(ToNumber(args[0]))), ("ceil", args => Math.Ceiling(ToNumber(args[0]))),
-            ("round", args => Math.Floor(ToNumber(args[0]) + 0.5)), ("trunc", args => Math.Truncate(ToNumber(args[0]))), ("sign", args => (double)Math.Sign(ToNumber(args[0]))), ("sqrt", args => Math.Sqrt(ToNumber(args[0]))),
-            ("pow", args => Math.Pow(ToNumber(args[0]), ToNumber(args[1]))), ("sin", args => Math.Sin(ToNumber(args[0]))), ("cos", args => Math.Cos(ToNumber(args[0]))), ("atan2", args => Math.Atan2(ToNumber(args[0]), ToNumber(args[1]))),
-            ("hypot", args => Math.Sqrt(args.Sum(item => ToNumber(item) * ToNumber(item)))), ("random", _ => Random.Shared.NextDouble()), ("max", args => args.Select(ToNumber).Aggregate(double.NegativeInfinity, Math.Max)), ("min", args => args.Select(ToNumber).Aggregate(double.PositiveInfinity, Math.Min)))).P("PI", Math.PI),
+            ("round", args => Math.Floor(ToNumber(args[0]) + 0.5)), ("trunc", args => Math.Truncate(ToNumber(args[0]))), ("sign", args => ToNumber(Arg(args, 0)) switch { > 0 => 1d, < 0 => -1d, double other => other }), ("sqrt", args => Math.Sqrt(ToNumber(args[0]))),
+            ("pow", args => Math.Pow(ToNumber(args[0]), ToNumber(args[1]))), ("sin", args => Math.Sin(ToNumber(args[0]))), ("cos", args => Math.Cos(ToNumber(args[0]))), ("tan", args => Math.Tan(ToNumber(args[0]))), ("asin", args => Math.Asin(ToNumber(args[0]))), ("acos", args => Math.Acos(ToNumber(args[0]))), ("atan", args => Math.Atan(ToNumber(args[0]))),
+            ("sinh", args => Math.Sinh(ToNumber(args[0]))), ("cosh", args => Math.Cosh(ToNumber(args[0]))), ("tanh", args => Math.Tanh(ToNumber(args[0]))), ("exp", args => Math.Exp(ToNumber(args[0]))), ("log", args => Math.Log(ToNumber(args[0]))), ("log2", args => Math.Log2(ToNumber(args[0]))), ("log10", args => Math.Log10(ToNumber(args[0]))), ("log1p", args => double.LogP1(ToNumber(args[0]))), ("expm1", args => double.ExpM1(ToNumber(args[0]))),
+            ("cbrt", args => Math.Cbrt(ToNumber(args[0]))), ("fround", args => (double)(float)ToNumber(args[0])), ("imul", args => (double)unchecked(Int(args[0]) * Int(args[1]))), ("clz32", args => (double)System.Numerics.BitOperations.LeadingZeroCount((uint)Int(args[0]))), ("atan2", args => Math.Atan2(ToNumber(args[0]), ToNumber(args[1]))),
+            ("hypot", args => Math.Sqrt(args.Sum(item => ToNumber(item) * ToNumber(item)))), ("random", _ => Random.Shared.NextDouble()), ("max", args => args.Select(ToNumber).Aggregate(double.NegativeInfinity, Math.Max)), ("min", args => args.Select(ToNumber).Aggregate(double.PositiveInfinity, Math.Min)))).P("PI", Math.PI).P("E", Math.E).P("LN2", Math.Log(2)).P("LN10", Math.Log(10)).P("LOG2E", 1 / Math.Log(2)).P("LOG10E", 1 / Math.Log(10)).P("SQRT2", Math.Sqrt(2)).P("SQRT1_2", Math.Sqrt(0.5)),
         ["Number"] = Typed("Number", args => args.Length > 0 ? ToNumber(args[0]) : 0d, (Table(("isNaN", args => args[0] is double.NaN), ("isFinite", args => args[0] is double value && double.IsFinite(value)),
             ("isInteger", args => args[0] is double value && double.IsInteger(value)), ("isSafeInteger", args => args[0] is double value && double.IsInteger(value) && Math.Abs(value) <= 9007199254740991d), ("parseFloat", Decimal), ("parseInt", Whole))).P("MAX_SAFE_INTEGER", 9007199254740991d).P("MIN_SAFE_INTEGER", -9007199254740991d).P("EPSILON", double.BitIncrement(1) - 1).P("MAX_VALUE", double.MaxValue).P("MIN_VALUE", double.Epsilon).P("POSITIVE_INFINITY", double.PositiveInfinity).P("NEGATIVE_INFINITY", double.NegativeInfinity).P("NaN", double.NaN)),
-        ["String"] = Typed("String", args => args.Length > 0 ? Str(args[0]) : "", Table(("fromCharCode", args => string.Concat(args.Select(item => (char)ToNumber(item)))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))))),
+        ["String"] = Typed("String", args => args.Length > 0 ? Str(args[0]) : "", Table(("fromCharCode", args => string.Concat(args.Select(item => (char)ToNumber(item)))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))), ("raw", args => string.Concat(Each(Get(args[0], "raw")).SelectMany((part, index) => (string[])[Str(part), index + 1 < args.Length && index + 1 < Each(Get(args[0], "raw")).Count() ? Str(args[index + 1]) : ""]))))),
         ["Boolean"] = Typed("Boolean", args => True(Arg(args, 0)), null),
-        ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => string.Intern("Symbol:" + Str(args[0]))))).P("iterator", new JsSymbol("Symbol.iterator")).P("asyncIterator", new JsSymbol("Symbol.asyncIterator")),
+        ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => string.Intern("Symbol:" + Str(args[0]))))).P("iterator", new JsSymbol("Symbol.iterator")).P("asyncIterator", new JsSymbol("Symbol.asyncIterator")).P("toStringTag", new JsSymbol("Symbol.toStringTag")).P("toPrimitive", new JsSymbol("Symbol.toPrimitive")).P("hasInstance", new JsSymbol("Symbol.hasInstance")),
         ["JSON"] = Table(("stringify", Stringify), ("parse", args => Read(JsonElement.Parse(Str(args[0]))))),
         ["parseInt"] = Fn("parseInt", Whole),
         ["parseFloat"] = Fn("parseFloat", Decimal),
@@ -440,7 +475,8 @@ public static partial class Js
         ["Promise"] = Typed("Promise", _ => throw Error("Promise constructor cannot be invoked without 'new'"), Table(("resolve", args => JsPromise.Of(Arg(args, 0))), ("reject", args => { JsPromise promise = new(); promise.Reject(Arg(args, 0)); return promise; }
         ),
             ("all", args => JsPromise.All(Each(args[0]).ToArray(), false)), ("allSettled", args => JsPromise.All(Each(args[0]).ToArray(), true)), ("race", args => JsPromise.Race(Each(args[0]).ToArray())))),
-        ["Date"] = Typed("Date", _ => Fail("Date text needs the time zone of the browser."), Table(("now", _ => JsDate.Now))),
+        ["Date"] = DateType(),
+        ["Intl"] = Table(((string[])["NumberFormat", "DateTimeFormat", "RelativeTimeFormat", "ListFormat", "PluralRules", "Collator", "DisplayNames"]).Select(name => (name, (Func<object?[], object?>)(args => JsIntl.Create(name, args)))).ToArray()),
         ["BigInt"] = Typed("BigInt", args => args[0] switch
         {
             BigInteger => args[0],
@@ -449,8 +485,10 @@ public static partial class Js
             string text when BigInteger.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out BigInteger big) => big,
             _ => throw new JsException(NewError(args[0] is double ? "RangeError" : "SyntaxError", $"Cannot convert {Str(args[0])} to a BigInt"))
         }, null),
+        ["ArrayBuffer"] = Typed("ArrayBuffer", _ => throw Error("Constructor ArrayBuffer requires 'new'"), Table(("isView", args => args[0] is JsRemote view && view.Read("buffer") is JsRemote))),
         ["queueMicrotask"] = Fn("queueMicrotask", args => { JsTasks.Add(() => Call(args[0], None)); return Undefined; }),
         ["encodeURIComponent"] = Fn("encodeURIComponent", args => Encode(Str(Arg(args, 0)), "-_.!~*'()")),
+        ["decodeURIComponent"] = Fn("decodeURIComponent", args => Uri.UnescapeDataString(Str(Arg(args, 0)))),
         ["encodeURI"] = Fn("encodeURI", args => Encode(Str(Arg(args, 0)), "-_.!~*'();/?:@&=+$,#")),
         ["TypeError"] = Typed("TypeError", args => New("TypeError", args), null),
         ["RangeError"] = Typed("RangeError", args => New("RangeError", args), null),
@@ -459,7 +497,7 @@ public static partial class Js
         ["Error"] = Typed("Error", args => New("Error", args), null)
     };
     public static object? Global(string name) => !globals.ContainsKey(name) && JsHost.Current is null && JsReact.IsInteractive ? throw new JsPending() : globals.TryGetValue(name, out object? value) ? value : JsHost.Current is { } host ? host.Global(name)
-        : name is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? Fn(name, _ => 0d) : Undefined;
+        : name is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? Fn(name, _ => 0d) : Undefined;
 
     public static object? Self(Func<object?[], object?> create)
     {
@@ -468,9 +506,20 @@ public static partial class Js
     }
 
     public static object? TypeOfGlobal(string name) => !globals.ContainsKey(name) && JsHost.Current is null && JsReact.IsInteractive
-        ? name is "window" or "document" or "globalThis" or "navigator" or "localStorage" or "performance" or "Intl" ? "object" : "function" : TypeOf(Global(name));
+        ? name is "window" or "document" or "globalThis" or "navigator" or "localStorage" or "performance" ? "object" : "function" : TypeOf(Global(name));
 
-    static readonly JsonSerializerOptions relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    const string lone = @"[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]";
+    static string Quote(string text) => $"\"{System.Text.RegularExpressions.Regex.Replace(text, @"[""\\\x00-\x1f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]", match => match.Value[0] switch
+    {
+        '"' => "\\\"",
+        '\\' => @"\\",
+        '\b' => @"\b",
+        '\f' => @"\f",
+        '\n' => @"\n",
+        '\r' => @"\r",
+        '\t' => @"\t",
+        char letter => "\\u" + ((int)letter).ToString("x4", CultureInfo.InvariantCulture)
+    })}\"";
     static object? Stringify(object?[] args)
     {
         JsFunction? replacer = Arg(args, 1) as JsFunction;
@@ -480,11 +529,7 @@ public static partial class Js
 
         string? Write(object? holder, string key, object? value, string level)
         {
-            if (value is JsDate date)
-            {
-                value = date.Call("toJSON");
-            }
-            else if (value is JsObject own and not JsRemote && own.TryFind("toJSON", out object? written) && written is JsFunction body)
+            if (value is JsObject own and not JsRemote && own.TryFind("toJSON", out object? written) && written is JsFunction body)
             {
                 value = body.Run(own, [key]);
             }
@@ -494,12 +539,12 @@ public static partial class Js
             return value switch
             {
                 null => "null",
-                string text => JsonSerializer.Serialize(text, relaxed),
+                string text => Quote(text),
                 bool => Str(value),
                 double number => double.IsFinite(number) ? Str(value) : "null",
                 JsUndefined or JsFunction or JsSymbol => null,
                 JsArray items => Wrap('[', ']', items.Items.Select((item, index) => Write(items, Str((double)index), item, next) ?? "null"), level),
-                JsObject item => Wrap('{', '}', item.Names().Where(name => allowed is null || allowed.Contains(name)).Select(name => (name, text: Write(item, name, item.Read(name), next))).Where(pair => pair.text is not null).Select(pair => JsonSerializer.Serialize(pair.name, relaxed) + (indent.Length > 0 ? ": " : ":") + pair.text), level),
+                JsObject item => Wrap('{', '}', item.Names().Where(name => allowed is null || allowed.Contains(name)).Select(name => (name, text: Write(item, name, item.Read(name), next))).Where(pair => pair.text is not null).Select(pair => Quote(pair.name) + (indent.Length > 0 ? ": " : ":") + pair.text), level),
                 _ => "null"
             };
         }

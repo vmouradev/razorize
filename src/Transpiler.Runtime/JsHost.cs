@@ -3,6 +3,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components.Rendering;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 
 namespace Transpiler.Runtime;
@@ -22,18 +24,26 @@ public sealed class JsHost
     readonly ConcurrentDictionary<int, JsFunction> functions = new();
     readonly ConditionalWeakTable<JsFunction, object> functionIds = [];
     readonly Dictionary<string, object?> globals = [];
+    readonly List<JsPrototype> prototypes = [];
+    readonly ConcurrentQueue<Func<object?>> loads = new();
+    readonly List<JsComponent> outlets = [];
+    readonly ConcurrentDictionary<int, JsElement> roots = new();
+    int rootSerial;
     readonly JsReads reads = new();
     readonly Dictionary<(int Id, string Type, string Target), int> removed = [];
     readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
     object? since;
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
+    int requested;
     TaskCompletionSource rendered = new();
     readonly List<(double Order, TaskCompletionSource Turn)> waiting = [];
     bool isHandling;
     bool isFocusMoved;
     readonly HashSet<JsTag> radios = [];
+    readonly ConcurrentDictionary<JsTag, bool> focusable = new();
     readonly Dictionary<double, CancellationTokenSource> timers = [];
+    readonly ConcurrentDictionary<double, double> repeating = new();
     readonly SynchronizationContext? context = SynchronizationContext.Current;
     readonly DotNetObjectReference<JsHost> self;
     List<(int Phase, string Path, Action Body)> queue = [];
@@ -47,6 +57,14 @@ public sealed class JsHost
     int serial;
     bool isClosed;
 
+    readonly ConcurrentDictionary<string, JsonElement> results = new();
+    const int resultLimit = 5000;
+    const double shortDelay = 5;
+    const long stillLimit = 1000;
+    const long renderLimit = 30000;
+    long moved;
+    Task framed = Task.CompletedTask;
+
     JsHost(IJSRuntime runtime)
     {
         this.runtime = runtime;
@@ -54,7 +72,27 @@ public sealed class JsHost
     }
 
     public static JsHost? Current => current;
+    public int Loading { get; set; }
+    public JsZone? Zone => field ??= current == this ? JsZone.Read(Ask(new("zone", "", "", [], true))) : null;
     public static JsHost? For(IServiceProvider services) => services.GetService(typeof(IJSRuntime)) is IJSRuntime runtime ? hosts.GetValue(runtime, key => new JsHost(key)) : null;
+
+    internal void Load(IEnumerable<Func<object?>> effects)
+    {
+        foreach (Func<object?> effect in effects)
+        {
+            loads.Enqueue(effect);
+        }
+    }
+
+    internal Task LoadAsync() => loads.IsEmpty ? Task.CompletedTask : RunAsync(() => { });
+
+    void RunLoads()
+    {
+        while (loads.TryDequeue(out Func<object?>? effect))
+        {
+            Guard(() => _ = effect());
+        }
+    }
 
     public Task Schedule(int phase, string path, Action body, Action<Exception>? failed = null, bool isLeaving = false)
     {
@@ -76,7 +114,7 @@ public sealed class JsHost
     async Task FlushAsync()
     {
         await Task.Yield();
-        for (long limit = Environment.TickCount64 + 1000; rendering.Count > 0 && Environment.TickCount64 < limit;)
+        for (long start = moved = Environment.TickCount64; rendering.Count > 0 && Environment.TickCount64 < Math.Min(moved + stillLimit, start + renderLimit);)
         {
             await rendered.Task.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
         }
@@ -108,10 +146,11 @@ public sealed class JsHost
             }
 
             await ConnectAsync();
-            using JsWorker own = JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(body); } finally { current = null; } });
+            using JsWorker own = JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(() => { RunLoads(); body(); }); } finally { current = null; } });
             worker = own;
             while (own.Step())
             {
+                moved = Environment.TickCount64;
                 own.Response = await SendAsync();
             }
 
@@ -167,7 +206,7 @@ public sealed class JsHost
                     Report("Uncaught " + Js.Describe(error.Value));
                 }
             });
-            await SettleAsync(Environment.TickCount64 + 5000);
+            await SettleAsync();
         }
         finally
         {
@@ -185,12 +224,13 @@ public sealed class JsHost
         }
     }
 
-    async Task SettleAsync(long limit)
+    async Task SettleAsync()
     {
+        long start = moved = Environment.TickCount64;
         while (!isClosed)
         {
             await Task.Yield();
-            if (Environment.TickCount64 > limit)
+            if (Environment.TickCount64 > Math.Min(moved + (5 * stillLimit), start + renderLimit))
             {
                 rendering.Clear();
                 return;
@@ -199,6 +239,10 @@ public sealed class JsHost
             if (queue.Count > 0 || !tail.IsCompleted)
             {
                 await tail;
+            }
+            else if (Volatile.Read(ref requested) > 0)
+            {
+                continue;
             }
             else if (rendering.Count == 0)
             {
@@ -211,6 +255,8 @@ public sealed class JsHost
         }
     }
 
+    internal void Redraw(int change) => _ = Interlocked.Add(ref requested, change);
+
     public void Rendering(JsNode node)
     {
         if (rendering.Count == 0)
@@ -218,11 +264,13 @@ public sealed class JsHost
             rendered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
+        moved = Environment.TickCount64;
         _ = rendering.Add(node);
     }
 
     public void Rendered(JsNode node)
     {
+        moved = Environment.TickCount64;
         if (rendering.Remove(node) && rendering.Count == 0)
         {
             _ = rendered.TrySetResult();
@@ -271,8 +319,52 @@ public sealed class JsHost
         }
     });
 
+    internal void Attach(JsComponent outlet) => outlets.Add(outlet);
+    internal void Detach(JsComponent outlet)
+    {
+        bool isFirst = outlets.FirstOrDefault() == outlet;
+        _ = outlets.Remove(outlet);
+        if (isFirst && !roots.IsEmpty)
+        {
+            outlets.FirstOrDefault()?.Refresh();
+        }
+    }
+
+    internal void RenderRoots(JsComponent outlet, RenderTreeBuilder builder)
+    {
+        if (outlets.FirstOrDefault() == outlet)
+        {
+            JsRender.Within("\ufffe", () => JsRender.Value(builder, Js.Arr(roots.OrderBy(item => item.Key).Select(item => (object?)item.Value).ToArray()), null));
+        }
+    }
+
+    internal JsObject CreateRoot(JsRemote container)
+    {
+        int id = Interlocked.Increment(ref rootSerial);
+        return new JsObject().P("render", Js.Fn("render", args =>
+        {
+            roots[id] = new JsElement(JsReact.Portal, Js.Str((double)id), new JsObject().P("children", args[0]).P("target", container));
+            outlets.FirstOrDefault()?.Refresh();
+            return Js.Undefined;
+        })).P("unmount", Js.Fn("unmount", _ =>
+        {
+            if (roots.TryRemove(id, out JsElement? _))
+            {
+                outlets.FirstOrDefault()?.Refresh();
+            }
+
+            return Js.Undefined;
+        }));
+    }
+
     public void Track(JsTag radio) => radios.Add(radio);
-    public void Forget(JsTag radio) => radios.Remove(radio);
+    public void Forget(JsTag tag)
+    {
+        _ = radios.Remove(tag);
+        _ = focusable.TryRemove(tag, out _);
+    }
+
+    public void TrackFocus(JsTag tag) => focusable[tag] = true;
     public void Defer(Func<Task> callback) => deferred.Add(callback);
 
     object? Request(JsOperation operation)
@@ -287,6 +379,48 @@ public sealed class JsHost
     {
         reads.Track(operation.Kind, operation.Name);
         operations.Add(operation);
+    }
+
+    JsonElement Ask(JsOperation operation)
+    {
+        operations.Add(operation);
+        JsonElement response = worker!.Pause();
+        return response.ValueKind == JsonValueKind.Object && response.TryGetProperty("e", out JsonElement message) ? throw Js.Thrown(Js.NewError("RangeError", message.GetString()!)) : response;
+    }
+
+    public static object? Compute(string type, object?[] settings, string name, object?[] args, double? moment = null)
+    {
+        if ((current ?? JsReact.Host) is not { } host)
+        {
+            return JsReact.IsInteractive ? throw new JsPending() : null;
+        }
+
+        object?[] packed = [PackAll(host, settings), PackAll(host, args), moment];
+        string group = string.Join('\0', type, name, JsonSerializer.Serialize(packed[..2]));
+        string Key(double? value) => $"{group}\0{value}";
+        if (host.results.TryGetValue(Key(moment), out JsonElement known))
+        {
+            return host.Unpack(known, null);
+        }
+
+        if (current is null)
+        {
+            return JsReact.IsInteractive ? throw new JsPending() : null;
+        }
+
+        JsonElement response = host.Ask(new("compute", type, name, packed, true));
+        if (host.results.Count > resultLimit)
+        {
+            host.results.Clear();
+        }
+
+        foreach (JsonElement item in response.EnumerateArray().Skip(1))
+        {
+            host.results[Key(item[0].GetDouble())] = item[1];
+        }
+
+        host.results[Key(moment)] = response[0];
+        return host.Unpack(response[0], null);
     }
 
     public object? Fetch(JsRemote target, string key)
@@ -353,7 +487,61 @@ public sealed class JsHost
     public void SettleTyping(JsRemote field, string value) => Queue(new("settle", field.Id, "", [value], false));
     public void Close(string slot) => Queue(new("close", "", slot, [], false));
     public void Report(string message) => Queue(new("call", "window/console", "error", [message], false));
-    public object? New(string type, object?[] args) => Request(new("new", "", type, PackAll(this, args), true));
+    public object? New(string type, object?[] args)
+    {
+        object? made = Request(new("new", "", type, PackAll(this, args), true));
+        if (type == "CustomEvent" && made is JsRemote item && Js.Arg(args, 1) is JsObject settings)
+        {
+            item.Fields["detail"] = settings.Read("detail") is var detail && detail is JsUndefined ? null : detail;
+        }
+
+        return made;
+    }
+
+    bool Emit(JsRemote target, JsRemote source)
+    {
+        foreach (object? entry in Js.Each(Request(new("emit", target.Id, "dispatchEvent", [Pack(source)], true))))
+        {
+            Hear(source, [.. Js.Each(Js.Get(entry, "before")), .. Js.Each(Js.Get(entry, "after"))]);
+        }
+
+        _ = source.Fields.Remove("$stopped");
+        return source.Read("defaultPrevented") is not true;
+    }
+
+    void Hear(JsRemote source, IEnumerable<object?> calls)
+    {
+        foreach (object? call in calls)
+        {
+            JsRemote owner = (JsRemote)Js.Get(call, 0d)!;
+            int id = (int)Js.ToNumber(Js.Get(call, 1d));
+            if (source.Fields.GetValueOrDefault("$stopped") is string stopped && (stopped.Length == 0 || stopped != owner.Id))
+            {
+                break;
+            }
+
+            source.Fields["currentTarget"] = owner;
+            foreach (JsFunction receiver in functions.TryGetValue(id, out JsFunction? function) ? Receivers(id, function, source, owner) : [])
+            {
+                Guard(() => _ = receiver.Run(owner, [source]));
+            }
+        }
+
+        _ = source.Fields.Remove("currentTarget");
+    }
+
+    void Guard(Action body)
+    {
+        try
+        {
+            body();
+        }
+        catch (JsException error)
+        {
+            Report("Uncaught " + Js.Describe(error.Value));
+        }
+    }
+
     public void Dispatch(string type, string path, JsFunction handler, JsEvent item)
     {
         string args = JsonSerializer.Serialize(item.Args, item.Args.GetType());
@@ -373,18 +561,37 @@ public sealed class JsHost
         settled = !handler.IsStopping && (isStopped || item.Read("defaultPrevented") is true) ? (type, path, args, isStopped) : null;
     }
 
-    public JsRemote? LastEvent(string type) => Request(new("event", "", type, [], true)) as JsRemote;
+    public JsRemote? LastEvent(string type, JsRemote? owner = null) => Request(new("event", owner?.Id ?? "", type, [], true)) as JsRemote;
 
     public object? Call(JsRemote target, string name, object?[] args)
     {
         if (target.IsKind("Event") && name is "preventDefault" or "stopPropagation" or "stopImmediatePropagation" or "persist")
         {
+            if (name == "preventDefault" && target.Cache.GetValueOrDefault("cancelable") is true)
+            {
+                target.Cache["defaultPrevented"] = true;
+            }
+            else if (name.StartsWith("stop", StringComparison.Ordinal) && target.Fields.GetValueOrDefault("currentTarget") is JsRemote stop)
+            {
+                target.Fields["$stopped"] = name == "stopPropagation" ? stop.Id : "";
+            }
+
             return Js.Undefined;
         }
 
         if (target.Id == "window" && name == "getComputedStyle" && args[0] is JsRemote element)
         {
             return new JsStyle(this, element, Js.Nullish(Js.Arg(args, 1)) ? "" : Js.Str(args[1]));
+        }
+
+        if (name == "dispatchEvent" && Js.Arg(args, 0) is JsRemote emitted)
+        {
+            return Emit(target, emitted);
+        }
+
+        if (name == "createTreeWalker" && args[0] is JsRemote root)
+        {
+            return new JsWalker(this, root, Js.Arg(args, 1), Js.Arg(args, 2));
         }
 
         if (JsReads.IsPure(name))
@@ -413,6 +620,12 @@ public sealed class JsHost
             return Js.Undefined;
         }
 
+        if (name is "focus" or "blur" && focusable.Keys.Where(tag => tag.Node is not null).ToDictionary(tag => tag.Node!.Id) is var tags && (tags.Count > 0 || listeners.Any(item => item.Value.Count > 0 && item.Key.Type is "focus" or "blur" or "focusin" or "focusout")))
+        {
+            MoveFocus(target, name, args, tags);
+            return Js.Undefined;
+        }
+
         if (!silent.Contains(name))
         {
             return Request(new("call", target.Id, name, PackAll(this, args), true));
@@ -420,6 +633,37 @@ public sealed class JsHost
 
         Queue(new("call", target.Id, name, PackAll(this, args), false));
         return name is "appendChild" or "insertBefore" ? args[0] : Js.Undefined;
+    }
+
+    void MoveFocus(JsRemote target, string name, object?[] args, Dictionary<string, JsTag> tags)
+    {
+        foreach (object? entry in Js.Each(Request(new("focus", target.Id, name, [tags.Keys.ToArray(), .. PackAll(this, args)], true))))
+        {
+            JsRemote source = (JsRemote)Js.Get(entry, "event")!;
+            string type = Js.Get(entry, "type") is "focusin" ? "focus" : "blur";
+            Hear(source, Js.Each(Js.Get(entry, "before")));
+            foreach (JsTag tag in source.Fields.ContainsKey("$stopped") ? [] : Js.Each(Js.Get(entry, "path")).Select(id => tags[Js.Str(id)]))
+            {
+                if (tag.Element?.Props.Read(type == "focus" ? "onFocus" : "onBlur") is not JsFunction handler)
+                {
+                    continue;
+                }
+
+                JsEvent item = new(type, new FocusEventArgs { Type = type == "focus" ? "focusin" : "focusout" }, tag.Element.Props, tag.Node);
+                Guard(() =>
+                {
+                    tag.Enter(type);
+                    _ = handler.Body([item]);
+                });
+
+                if (handler.IsStopping || item.Fields.ContainsKey("cancelBubble"))
+                {
+                    break;
+                }
+            }
+
+            Hear(source, Js.Each(Js.Get(entry, "after")));
+        }
     }
 
     public JsRemote Remote(string id, string[] kinds)
@@ -441,22 +685,81 @@ public sealed class JsHost
             return known;
         }
 
-        return globals[name] = name switch
+        object? made = globals[name] = name switch
         {
-            "window" or "globalThis" => Remote("window", ["Window", "EventTarget"]),
+            "window" or "globalThis" or "self" => Remote("window", ["Window", "EventTarget"]),
             "document" => Remote("document", ["HTMLDocument", "Document", "Node", "EventTarget"]),
             "setTimeout" => Js.Fn(name, args => Delay(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
             "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], null, [Environment.TickCount64 * 1d], since is not null)),
-            "clearTimeout" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
-            _ when char.IsUpper(name[0]) && name is not ("CSS" or "URL") => Js.Fn(name, _ => throw Js.Error($"Class constructor {name} cannot be invoked without 'new'")),
+            "setInterval" => Js.Fn(name, args => Repeat(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
+            "clearTimeout" or "clearInterval" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
+            "Node" => Constants(name, ("ELEMENT_NODE", 1), ("TEXT_NODE", 3), ("COMMENT_NODE", 8), ("DOCUMENT_NODE", 9), ("DOCUMENT_FRAGMENT_NODE", 11), ("DOCUMENT_POSITION_DISCONNECTED", 1), ("DOCUMENT_POSITION_PRECEDING", 2), ("DOCUMENT_POSITION_FOLLOWING", 4), ("DOCUMENT_POSITION_CONTAINS", 8), ("DOCUMENT_POSITION_CONTAINED_BY", 16)),
+            "NodeFilter" => Constants(name, ("FILTER_ACCEPT", 1), ("FILTER_REJECT", 2), ("FILTER_SKIP", 3), ("SHOW_ELEMENT", 1), ("SHOW_TEXT", 4), ("SHOW_COMMENT", 128), ("SHOW_ALL", 4294967295)),
+            _ when char.IsUpper(name[0]) && name is not ("CSS" or "URL") => new JsFunction(name, _ => throw Js.Error($"Class constructor {name} cannot be invoked without 'new'")) { Builder = (args, _) => New(name, args) },
             "URL" => Remote("window/URL", []),
-            _ => Read(Remote("window", []), name)
+            "CSS" => new JsObject().P("escape", Js.Fn("escape", args => Escape(Js.Str(Js.Arg(args, 0))))).P("supports", Js.Fn("supports", args => Remote("window/CSS", []).Call("supports", args))),
+            _ => Fetch(Remote("window", []), "get\0" + name)
         };
+        if (made is JsFunction type && char.IsUpper(name[0]))
+        {
+            JsPrototype own = new(this, name);
+            prototypes.Add(own);
+            _ = type.P("prototype", own.P("constructor", type));
+        }
+
+        return made;
+    }
+
+    static string Escape(string text) => string.Concat(text.Select((letter, index) => letter switch
+    {
+        '\0' => "\ufffd",
+        < ' ' or '\u007f' => $"\\{(int)letter:x} ",
+        >= '0' and <= '9' when index == 0 || (index == 1 && text[0] == '-') => $"\\{(int)letter:x} ",
+        '-' when text.Length > 1 => "-",
+        '_' or >= '\u0080' => letter.ToString(),
+        _ => char.IsAsciiLetterOrDigit(letter) ? letter.ToString() : "\\" + letter
+    }));
+
+    public JsFunction? Patched(JsRemote target, string name) => prototypes.Find(item => item.Fields.ContainsKey(name) && target.IsKind(item.Name))?.Fields[name] as JsFunction;
+    static JsObject Constants(string name, params (string Name, double Value)[] values) => values.Aggregate((JsObject)Js.Fn(name, _ => throw Js.Error("Illegal constructor"))!, (item, value) => item.P(value.Name, value.Value));
+
+    double Repeat(object? body, double time, object?[] args)
+    {
+        double id = ++serial;
+        Next();
+        return id;
+
+        object? Tick(object?[] none)
+        {
+            if (repeating.ContainsKey(id))
+            {
+                Next();
+                _ = Js.Call(body, args);
+            }
+
+            return Js.Undefined;
+        }
+
+        void Next() => repeating[id] = Delay(Js.Fn("tick", Tick), Math.Max(4, time), []);
     }
 
     double Delay(object? body, double? time, object?[] args, bool isAhead = false)
     {
         double id = ++serial;
+        TaskCompletionSource drawn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (time is null && !isAhead)
+        {
+            framed = drawn.Task;
+        }
+
+        void Fire()
+        {
+            if (Cancel(id) is true)
+            {
+                _ = Js.Call(body, args);
+            }
+        }
+
         CancellationTokenSource source = new();
         lock (timers)
         {
@@ -476,11 +779,30 @@ public sealed class JsHost
                     await bridge!.InvokeVoidAsync("frame", source.Token);
                 }
 
-                await HandleAsync(() => { if (Cancel(id) is true) { _ = Js.Call(body, args); } }, null, double.NegativeInfinity, isAhead);
+                Task frame = Task.CompletedTask;
+                await HandleAsync(() =>
+                {
+                    if (time < shortDelay && !framed.IsCompleted)
+                    {
+                        frame = framed;
+                        return;
+                    }
+
+                    Fire();
+                }, null, isAhead ? double.NegativeInfinity : double.MinValue, isAhead);
+                if (!frame.IsCompleted)
+                {
+                    await frame;
+                    await HandleAsync(Fire, null, double.MinValue);
+                }
             }
             catch (Exception error) when (error is OperationCanceledException or JSDisconnectedException or ObjectDisposedException)
             {
                 source.Dispose();
+            }
+            finally
+            {
+                drawn.SetResult();
             }
         }
 
@@ -502,6 +824,11 @@ public sealed class JsHost
 
     object? Cancel(object? id)
     {
+        if (id is double whole && repeating.TryRemove(whole, out double current))
+        {
+            id = current;
+        }
+
         lock (timers)
         {
             if (id is not double key || !timers.Remove(key, out CancellationTokenSource? source))
@@ -654,6 +981,7 @@ public sealed class JsHost
             case JsUndefined: return new { u = 1 };
             case double number when !double.IsFinite(number): return new { n = Js.Str(value) };
             case JsRemote remote: return new { h = remote.Id };
+            case JsDate date: return double.IsNaN(date.Value) ? new { d = (double?)null } : new { d = (double?)date.Value };
             case JsFunction function:
                 int id = IdOf(function);
                 functions[id] = function;
@@ -686,6 +1014,16 @@ public sealed class JsHost
             return Js.ToNumber(number.GetString());
         }
 
+        if (value.TryGetProperty("d", out JsonElement moment))
+        {
+            return new JsDate(moment.ValueKind == JsonValueKind.Null ? double.NaN : moment.GetDouble());
+        }
+
+        if (value.TryGetProperty("g", out JsonElement type))
+        {
+            return Global(type.GetString()!);
+        }
+
         if (value.TryGetProperty("m", out _) && operation is not null)
         {
             return Js.Fn(operation.Name, args => Call(Remote(operation.Id, []), operation.Name, args));
@@ -709,7 +1047,22 @@ public sealed class JsHost
     }
 }
 
-public sealed class JsPending() : OperationCanceledException("The browser is needed to render this component.");
+public readonly struct JsLoading : IDisposable
+{
+    readonly JsHost? host;
+    public JsLoading(JsHost? host)
+    {
+        this.host = host;
+        _ = host?.Loading += 1;
+    }
+
+    public void Dispose() => _ = host?.Loading -= 1;
+}
+
+public sealed class JsPending() : OperationCanceledException("The browser is needed to render this component.")
+{
+    internal Action? Load { get; set; }
+}
 
 public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
 {
@@ -733,18 +1086,20 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
             return JsReact.IsInteractive ? throw new JsPending() : Js.Undefined;
         }
 
-        return Id == "window" && key is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? host.Global(key) : host.Read(this, key);
+        return Id == "window" && key is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? host.Global(key) : host.Read(this, key);
     }
 
     public override void Write(string key, object? value)
     {
-        if (JsHost.Current is null || (value is JsFunction && !key.StartsWith("on", StringComparison.Ordinal)))
+        if (JsHost.Current is null || (value is JsFunction && !key.StartsWith("on", StringComparison.Ordinal)) || (value is JsObject and not (JsFunction or JsRemote or JsArray or JsDate)))
         {
             Fields[key] = value;
             return;
         }
 
         _ = Cache.Remove(key);
+        _ = Stable.Remove("get\0" + key);
+        _ = Stable.Remove("has\0" + key);
         host.Write(this, key, value);
     }
 
@@ -752,8 +1107,9 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     public object? Has(string key) => Fields.ContainsKey(key) || Cache.ContainsKey(key) || (JsHost.Current is null ? JsReact.IsInteractive ? throw new JsPending() : false : host.Has(this, key) is true);
 
     public object? Call(string key, object?[] args) => Fields.TryGetValue(key, out object? own) ? own is JsFunction function ? function.Run(this, args) : throw Js.Error($"{key} is not a function")
-        : key == "composedPath" && Cache.TryGetValue("path", out object? path) ? path
-        : Id == "window" && key is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? Js.Call(host.Global(key), args)
+        : host.Patched(this, key) is { } patched ? patched.Run(this, args) : Native(key, args);
+    public object? Native(string key, object?[] args) => key == "composedPath" && Cache.TryGetValue("path", out object? path) ? path
+        : Id == "window" && key is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? Js.Call(host.Global(key), args)
         : JsHost.Current is null ? throw (JsReact.IsInteractive ? new JsPending() : Js.Error($"'{key}' needs the browser.")) : host.Call(this, key, args);
 }
 

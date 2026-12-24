@@ -10,6 +10,8 @@ const ends = new WeakMap();
 const nativePath = Event.prototype.composedPath;
 const paths = new WeakMap();
 const typing = new WeakMap();
+const history = new Map();
+const historyLimit = 20;
 const recent = new Map([...["mousemove", "pointermove", "touchmove"].map(type => [type, 1]), ...["mouseup", "pointerup", "pointercancel", "touchend", "touchcancel", "keyup"].map(type => [type, 20])].map(([type, limit]) => [type, { limit, events: [] }]));
 const arrivals = new WeakMap();
 let arrival = 0;
@@ -105,6 +107,23 @@ function writeTyping(element, kind, name, args) {
   return true;
 }
 
+function moveFocus(target, name, [ids, ...args], entryOf) {
+  const known = new Map(ids.map(id => [find(id), id]));
+  const follow = event => {
+    const path = portals.size ? reactPath.call(event) : nativePath.call(event);
+    const own = path.filter(item => known.has(item));
+    if (!own.length) return;
+    entryOf(event).path = own.map(item => known.get(item));
+    event.composedPath = () => path.filter(item => !known.has(item));
+  };
+  for (const type of ["focusin", "focusout"]) window.addEventListener(type, follow, true);
+  try {
+    target[name](...args);
+  } finally {
+    for (const type of ["focusin", "focusout"]) window.removeEventListener(type, follow, true);
+  }
+}
+
 function openPortal(id, slot, target) {
   if (!slot || !target) return;
   const known = portals.get(id);
@@ -170,6 +189,22 @@ function find(id) {
   return path.reduce((item, name) => item?.[name], value);
 }
 
+function zone() {
+  const shift = moment => { const date = new Date(moment); return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds()) - moment; };
+  const week = 7 * 86400000, last = Date.UTC(2101, 0, 1);
+  let before = Date.UTC(1800, 0, 1);
+  const starts = [before], shifts = [shift(before)];
+  for (let moment = before + week; moment < last; before = moment, moment += week) {
+    const next = shift(moment);
+    if (next === shifts.at(-1)) continue;
+    let low = before, high = moment;
+    while (high - low > 1) { const middle = Math.floor((low + high) / 2); if (shift(middle) === next) high = middle; else low = middle; }
+    starts.push(high);
+    shifts.push(next);
+  }
+  return [starts, shifts];
+}
+
 const kinds = value => { const names = []; for (let type = Object.getPrototypeOf(value); type && type !== Object.prototype; type = Object.getPrototypeOf(type)) names.push(type.constructor.name); return names; };
 const plain = (value, names) => ({ o: Object.fromEntries(names.map(name => [name, pack(value[name])])) });
 const isPrimitive = value => value === null || ["string", "number", "boolean"].includes(typeof value);
@@ -188,7 +223,7 @@ function pack(value) {
   if (value === undefined) return { u: 1 };
   if (typeof value === "number" && !Number.isFinite(value)) return { n: String(value) };
   if (isPrimitive(value)) return value;
-  if (typeof value === "function") return { m: 1 };
+  if (typeof value === "function") return /^[A-Z]/.test(value.name) && value !== Object && value !== Function && window[value.name] === value ? { g: value.name } : { m: 1 };
   if (typeof value !== "object") return String(value);
   if (Array.isArray(value) || value instanceof NodeList || value instanceof HTMLCollection || value instanceof TouchList || value instanceof DOMRectList) return { a: [...value].map(pack) };
   if (value instanceof DOMRectReadOnly) return plain(value, ["x", "y", "width", "height", "top", "right", "bottom", "left"]);
@@ -198,6 +233,7 @@ function pack(value) {
   if (value instanceof IntersectionObserverEntry) return plain(value, ["target", "isIntersecting", "intersectionRatio", "boundingClientRect"]);
   if (value instanceof MutationRecord) return plain(value, ["type", "target", "attributeName"]);
   if (value instanceof Event) return packEvent(value);
+  if (value instanceof Date) return { d: Number.isNaN(value.getTime()) ? null : value.getTime() };
   if (value instanceof Node) return { h: idOf(value), k: kinds(value), c: { nodeType: value.nodeType, nodeName: value.nodeName, ...(value.tagName ? { tagName: value.tagName, ...(value.shadowRoot ? {} : { shadowRoot: null }) } : {}) } };
   const prototype = Object.getPrototypeOf(value);
   return prototype === null || prototype === Object.prototype ? plain(value, Object.keys(value)) : { h: idOf(value), k: kinds(value) };
@@ -211,7 +247,7 @@ const groupOf = value => value === window ? "window" : value === document ? "doc
 export function connect(host, events) {
   for (const type of events) {
     window.addEventListener(type, event => { arrivals.set(event, ++arrival); if (portals.size) event.composedPath = reactPath; }, { capture: true, passive: true });
-    document.addEventListener(type, event => { last.set(type, event); pathOf(event); }, { capture: true, passive: true });
+    document.addEventListener(type, event => { last.set(type, event); pathOf(event); history.set(type, [...(history.get(type) ?? []).slice(1 - historyLimit), event]); }, { capture: true, passive: true });
   }
   for (const [type, { limit, events }] of recent) window.addEventListener(type, event => { if (!arrivals.has(event)) arrivals.set(event, ++arrival); events.push(event); if (events.length > limit) events.shift(); pathOf(event); }, { capture: true, passive: true });
   const callbacks = new Map();
@@ -226,10 +262,21 @@ export function connect(host, events) {
     return { parcel: id };
   }
 
+  // Events caused by C# code reach its listeners in C#, before the call that caused them returns.
+  const focusTypes = new Set(["focus", "blur", "focusin", "focusout"]);
+  let emitting = null;
+  function emit(event, body) {
+    const outer = emitting, entries = new Map();
+    const entryOf = item => entries.get(item) ?? entries.set(item, { event: item, type: item.type, before: [], path: [], after: [] }).get(item);
+    emitting = { hears: item => event ? item === event : item instanceof FocusEvent && focusTypes.has(item.type), entryOf };
+    try { body(entryOf); } finally { emitting = outer; }
+    return [...entries.values()];
+  }
+
   function callback({ f: id, p: isPreventing, s: isStopping }) {
     const known = callbacks.get(id)?.deref();
     if (known) return known;
-    const created = (...args) => { if (isPreventing && args[0]?.cancelable) args[0].preventDefault(); if (isStopping) args[0]?.stopPropagation?.(); host.invokeMethodAsync("Raise", id, [carry(args.map(pack))].flat()).catch(error => console.error(error)); };
+    const created = (...args) => { if (emitting?.hears(args[0])) return void emitting.entryOf(args[0])[args[0].eventPhase === 1 || args[0].currentTarget instanceof Element ? "before" : "after"].push([args[0].currentTarget, id]); if (isPreventing && args[0]?.cancelable) args[0].preventDefault(); if (isStopping) args[0]?.stopPropagation?.(); host.invokeMethodAsync("Raise", id, [carry(args.map(pack))].flat()).catch(error => console.error(error)); };
     callbacks.set(id, new WeakRef(created));
     collected.register(created, id);
     return created;
@@ -238,10 +285,27 @@ export function connect(host, events) {
   function unpack(value) {
     if (value === null || typeof value !== "object") return value;
     if ("h" in value) return find(value.h) ?? null;
+    if ("d" in value) return new Date(value.d ?? NaN);
     if ("f" in value) return callback(value);
     if ("a" in value) return value.a.map(unpack);
     if ("o" in value) return Object.fromEntries(Object.entries(value.o).map(([name, item]) => [name, unpack(item)]));
     return "n" in value ? Number(value.n) : undefined;
+  }
+
+  function compute(type, name, settings, args, moment) {
+    const rest = args.map(unpack);
+    if (moment === null) return [pack(type === "Date" ? Date[name](...rest) : new Intl[type](...settings.map(unpack))[name](...rest))];
+    const own = type === "Date" ? null : new Intl[type](...settings.map(unpack));
+    const run = date => own ? own[name](date) : date[name](...rest);
+    const result = run(new Date(moment));
+    if (typeof result !== "string") return [pack(result)];
+    const near = [];
+    for (let step = -42; step <= 42; step++) {
+      const date = new Date(moment);
+      date.setDate(date.getDate() + step);
+      if (step && !Number.isNaN(date.getTime())) near.push([date.getTime(), run(date)]);
+    }
+    return [result, ...near];
   }
 
   function evaluate(target, key) {
@@ -256,8 +320,9 @@ export function connect(host, events) {
   function scan(id, key, { groups, nodes }) {
     const target = find(id);
     if (target === undefined || target === null) return { r: { u: 1 }, s: [] };
-    const known = nodes.map(find).filter(Boolean);
     const result = pack(evaluate(target, key));
+    if (Object.hasOwn(target, "constructor")) return { r: result, s: [] };
+    const known = nodes.map(find).filter(Boolean);
     const styles = new Map(known.filter(item => item instanceof Element && item.style && item.style !== target).map(item => [item.style, idOf(item) + "/style"]));
     const seen = [...new Set([target, window, document, ...styles.keys(), ...known.filter(item => !(item instanceof Element)), ...chain(target), ...known.flatMap(chain)])].map(item => {
       const values = {}, own = item === target ? id : styles.get(item) ?? idOf(item);
@@ -282,17 +347,21 @@ export function connect(host, events) {
   }
 
   function apply({ kind, id, name, args }) {
-    if (kind === "event") return last.get(name);
+    if (kind === "event") return history.get(name)?.findLast(event => pathOf(event).includes(find(id))) ?? last.get(name);
     if (kind === "open") return openPortal(name, find("b" + name), find(id));
     if (kind === "close") return closePortal(name);
     if (kind === "track") return trackTyping(find(id));
     if (kind === "enter") return enterTyping(find(id), name);
     if (kind === "settle") return settleTyping(find(id), args[0]);
+    if (kind === "zone") return zone();
+    if (kind === "compute") return compute(id, name, ...args);
     if (kind === "new") return new window[name](...args.map(unpack));
     const target = find(id);
-    if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return undefined;
+    if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return kind === "focus" || kind === "emit" ? [] : undefined;
     if (kind === "listen") return listen(target, args);
-    if (name === "focus" && isLateFocus(target)) return undefined;
+    if (kind === "emit") return emit(unpack(args[0]), () => target.dispatchEvent(unpack(args[0])));
+    if (name === "focus" && isLateFocus(target)) return kind === "focus" ? [] : undefined;
+    if (kind === "focus") return emit(null, entryOf => moveFocus(target, name, [args[0], ...args.slice(1).map(unpack)], entryOf));
     if (typing.has(target) && (kind === "set" && fieldState.has(name) || name === "setSelectionRange") && writeTyping(target, kind, name, args.map(unpack))) return undefined;
     if (id.endsWith("/style") && (kind === "set" && name !== "cssText" || /^(set|remove)Property$/.test(name))) {
       const write = () => kind === "set" ? void (target[name] = unpack(args[0])) : target[name](...args.map(unpack));
@@ -316,6 +385,7 @@ export function connect(host, events) {
 
   function run(operations) {
     const scanning = operations.at(-1)?.kind === "scan" && operations.pop();
+    const isRaw = ["zone", "compute"].includes(operations.at(-1)?.kind);
     let result;
     for (const [index, operation] of operations.entries()) {
       try {
@@ -326,7 +396,7 @@ export function connect(host, events) {
       }
     }
     if (result instanceof Promise) result.catch(() => {});
-    if (!scanning) return pack(result);
+    if (!scanning) return isRaw ? result : pack(result);
     try { return scan(scanning.id, scanning.name, scanning.args[0]); } catch (error) { return { e: error.message }; }
   }
 }

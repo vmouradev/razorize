@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { isDeepStrictEqual } from "node:util";
+import { openApp } from "./script-app.js";
+
+const source = `
+import { createContext, createElement, forwardRef, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { jsx, jsxs } from "react/jsx-runtime";
+const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
+const pressed = [];
+function onReady(body) { body(); }
+onReady(() => window.addEventListener("click", event => pressed.push(event.target.id), { capture: true }));
+const button = (id, onClick) => jsx("button", { id, onClick, children: id });
+const Tone = createContext("neutro");
+const Field = forwardRef((props, ref) => { const { label, ...rest } = props; return jsx("input", { ref, "aria-label": label + ("ref" in props), ...rest }); });
+const Late = () => {
+  const [n, setN] = useState(0);
+  useLayoutEffect(() => { if (n < 2) setN(n + 1); }, [n]);
+  useEffect(() => { log("entra" + n); return () => log("sai" + n); }, [n]);
+  return jsx("output", { children: "tarde" + n });
+};
+const Events = () => {
+  const box = useRef(null);
+  const send = () => {
+    const node = box.current, detail = { run: value => value * 2 };
+    const listen = event => { log("ouviu" + event.type + (event.currentTarget === node) + (event.detail === detail)); event.preventDefault(); };
+    node.addEventListener("proprio", listen);
+    const Alias = CustomEvent, event = new Alias("proprio", { cancelable: true, detail });
+    log("envio" + node.dispatchEvent(event) + event.defaultPrevented + event.detail.run(4));
+    node.removeEventListener("proprio", listen);
+    log("depois" + node.dispatchEvent(new CustomEvent("proprio", { cancelable: true })));
+    const old = document.createEvent("HTMLEvents");
+    old.initEvent("antigo", true, false);
+    const outer = inner => { log("fora" + (inner.target === node)); };
+    const middle = inner => { log("meio"); inner.stopPropagation(); };
+    document.addEventListener("antigo", outer);
+    node.dispatchEvent(old);
+    node.parentElement.addEventListener("antigo", middle);
+    node.dispatchEvent(new Event("antigo", { bubbles: true }));
+    node.parentElement.removeEventListener("antigo", middle);
+    document.removeEventListener("antigo", outer);
+  };
+  const own = () => {
+    const node = box.current, bag = { run: () => "guardado" };
+    node.bag = bag;
+    log(String(node.bag === bag) + node.bag.run() + (node instanceof HTMLElement) + (node instanceof SVGElement) + (node instanceof HTMLDivElement) + CSS.escape("1a b:c"));
+    log(Object.getOwnPropertyDescriptor(Node.prototype, "nodeType").get.call(node) + Element.prototype.getAttribute.call(node, "id"));
+  };
+  const copy = event => { const twin = new event.nativeEvent.constructor(event.type, event.nativeEvent); Object.defineProperty(twin, "target", { writable: true, value: { value: 7 } }); log(twin.type + twin.target.value); };
+  return jsxs("section", { children: [jsx("div", { id: "caixa", ref: box, children: "caixa" }), button("enviar", send), button("proprios", own), button("copiar", copy)] });
+};
+const Focus = () => {
+  const [open, setOpen] = useState(false), field = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    let isOwn = false;
+    const seen = event => log((isOwn ? "proprio-" : "alheio-") + event.target.id);
+    document.addEventListener("focusin", seen);
+    isOwn = true; field.current.focus(); isOwn = false;
+    return () => document.removeEventListener("focusin", seen);
+  }, [open]);
+  return jsxs("section", { children: [button("abrir", () => setOpen(!open)), jsx(Field, { id: "campo", ref: field, label: "campo", onFocus: () => log("foco"), onBlur: event => log("saiu" + (event.target === event.currentTarget)) })] });
+};
+const Motion = () => {
+  const [n, setN] = useState(0), name = event => log(event.type + (event.animationName ?? event.propertyName));
+  return jsxs("section", { children: [jsx("style", { children: "@keyframes surge { to { opacity: 1 } }" }), button("animar", () => setN(n + 1)), n > 0 && jsx("i", { style: { display: "block", animation: "surge 60ms" }, onAnimationStart: name, onAnimationEnd: name, children: "i" })] });
+};
+const Pace = () => {
+  const [n, setN] = useState(0), field = useRef(null), then = useRef([]);
+  const after = body => { then.current.push(body); setN(value => value + 1); };
+  useLayoutEffect(() => { then.current.splice(0).forEach(body => body()); });
+  const run = () => { after(() => setTimeout(() => { field.current.focus(); log("relogio"); })); after(() => after(() => after(() => requestAnimationFrame(() => { field.current.blur(); log("quadro"); })))); };
+  return jsxs("section", { children: [button("ritmo", run), jsx("input", { id: "ritmado", ref: field })] });
+};
+const Extra = ({ name }) => { const [n, setN] = useState(0); useEffect(() => () => log("raiz-saiu"), []); return jsxs("p", { children: [jsx("output", { children: name + n }), button("mais", () => setN(n + 1))] }); };
+const Roots = () => {
+  const place = useRef(null), root = useRef(null);
+  return jsxs("section", { children: [button("raiz", () => { root.current ??= createRoot(place.current); root.current.render(jsx(Extra, { name: "raiz" + pressed.length })); }), button("desfazer", () => { root.current.unmount(); root.current = null; }), jsx("div", { ref: place })] });
+};
+export function App() {
+  const [tone, setTone] = useState("claro");
+  return jsxs("main", { children: [jsx(Late, {}), jsx(Events, {}), jsx(Focus, {}), jsx(Roots, {}), jsx(Motion, {}), jsx(Pace, {}), button("tom", () => setTone("escuro")), button("cliques", () => log(pressed.join())), jsx(Tone.Provider, { value: tone, children: createElement(Tone.Consumer, null, value => jsx("output", { children: value })) })] });
+}`;
+const clicks = ["enviar", "proprios", "copiar", "abrir", "enviar", "abrir", "raiz", "mais", "raiz", "desfazer", "animar", "ritmo", "tom", "cliques"];
+
+test("translated code that talks to the browser follows the original", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "browser", source);
+
+  async function run(url, target) {
+    const page = await browser.newPage();
+    const errors = [], states = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => message.type() === "error" && !/favicon/.test(message.text()) && errors.push(message.text()));
+    const snapshot = () => page.evaluate(() => ({ log: document.body.getAttribute("data-log"), text: [...document.querySelectorAll("output")].map(item => item.textContent), label: document.querySelector("input").getAttribute("aria-label"), focus: document.activeElement.id }));
+    const read = async name => {
+      for (const limit = Date.now() + 5000; target && Date.now() < limit && !isDeepStrictEqual(await snapshot(), target[states.length][1]);) await page.waitForTimeout(50);
+      await page.waitForTimeout(200);
+      states.push([name, await snapshot()]);
+      if (target) assert.deepEqual([...states.at(-1), errors], [...target[states.length - 1], []], output().slice(-1500));
+      await page.evaluate(() => document.body.removeAttribute("data-log"));
+    };
+    await page.goto(url);
+    await page.waitForSelector("main", { timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output()].join("\n")); });
+    await read("mount");
+    for (const id of clicks) { await page.click("#" + id, { timeout: 5000 }); await read(id); }
+    assert.deepEqual(errors, []);
+    return states;
+  }
+
+  const expected = await run(react);
+  if (process.env.SHOW_STATES) console.log(JSON.stringify(expected));
+  await run(address, expected);
+});

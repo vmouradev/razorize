@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Components.Rendering;
 
 namespace Transpiler.Runtime;
 
-public abstract class JsComponent : ComponentBase
+public abstract class JsComponent : ComponentBase, IDisposable
 {
     [CascadingParameter] public JsScope? ScriptScope { get; set; }
     [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
@@ -15,7 +15,62 @@ public abstract class JsComponent : ComponentBase
     protected abstract object? ScriptType { get; }
     protected abstract void WriteProps(JsObject props);
 
-    protected override void BuildRenderTree(RenderTreeBuilder builder) => JsRender.Value(builder, ToElement(null), ScriptScope);
+    protected override void OnInitialized() => JsHost.For(ScriptServices)?.Attach(this);
+
+    protected override void BuildRenderTree(RenderTreeBuilder builder)
+    {
+        builder.OpenRegion(0);
+        try
+        {
+            JsElement element = JsReact.Root(RendererInfo.IsInteractive, () => ToElement(null));
+            JsRender.Value(builder, element, ScriptScope);
+        }
+        catch (JsPending pending) when (pending.Load is not null)
+        {
+            _ = InvokeAsync(() => LoadAsync(pending.Load));
+        }
+
+        builder.CloseRegion();
+        builder.OpenRegion(1);
+        JsHost.For(ScriptServices)?.RenderRoots(this, builder);
+        builder.CloseRegion();
+    }
+
+    async Task LoadAsync(Action load)
+    {
+        try
+        {
+            await JsHost.For(ScriptServices)!.RunAsync(load);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            await DispatchExceptionAsync(error);
+            return;
+        }
+
+        StateHasChanged();
+    }
+
+    object? ReadType()
+    {
+        try
+        {
+            return JsHost.Current is null && JsReact.IsInteractive && JsHost.For(ScriptServices)?.Loading > 0 ? throw new JsPending() : ScriptType;
+        }
+        catch (JsPending pending)
+        {
+            pending.Load ??= () => _ = ScriptType;
+            throw;
+        }
+    }
+
+    internal void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public virtual void Dispose()
+    {
+        JsHost.For(ScriptServices)?.Detach(this);
+        GC.SuppressFinalize(this);
+    }
 
     internal JsElement ToElement(object? key)
     {
@@ -32,7 +87,7 @@ public abstract class JsComponent : ComponentBase
             _ = props.P("className", own + " " + css);
         }
 
-        return new JsElement(ScriptType, key, props);
+        return new JsElement(ReadType(), key, props);
     }
 
     protected void Set(JsObject props, string name, object? value)
@@ -76,6 +131,7 @@ public abstract class JsComponent : ComponentBase
     protected static object? ReadValue(object? value) => value switch
     {
         JsUndefined => null,
+        JsDate date => date.ToClr(),
         JsArray list => list.Items.Select(ReadValue).ToArray(),
         JsFunction or JsMap or JsRegex or JsElement or JsEvent => value,
         JsObject item => item.Names().ToDictionary(name => name, name => ReadValue(item.Read(name))),
@@ -87,6 +143,7 @@ public abstract class JsComponent : ComponentBase
         null or string or bool or double or JsObject or JsUndefined => value,
         DateTime date => JsDate.From(date),
         DateTimeOffset date => JsDate.From(date),
+        DateOnly date => JsDate.From(date.ToDateTime(TimeOnly.MinValue)),
         RenderFragment fragment => JsContent.Read(fragment, services),
         IConvertible number when Type.GetTypeCode(value.GetType()) is >= TypeCode.SByte and <= TypeCode.Decimal => number.ToDouble(CultureInfo.InvariantCulture),
         IDictionary map => map.Keys.Cast<object>().Aggregate(new JsObject(), (item, key) => item.P(key, From(map[key], services))),

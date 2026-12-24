@@ -20,6 +20,7 @@ public sealed record JsScope(JsContext Context, object? Value, JsScope? Parent)
 public sealed class JsEffect(int phase) : JsObject
 {
     JsFunction? cleanup;
+    object? waiting;
     public object? Body { get; set; }
     public object? Deps { get; set; }
     public bool IsPending { get; set; }
@@ -29,7 +30,21 @@ public sealed class JsEffect(int phase) : JsObject
     {
         IsPending = false;
         Task cleaning = Stop(host, path, failed);
-        Task running = host.Schedule(phase, path, () => cleanup = Js.Call(Body, Js.None) as JsFunction, failed);
+        object? body = Body;
+        JsObject own = new();
+        waiting = own;
+        Task running = host.Schedule(phase, path, () =>
+        {
+            Clean();
+            cleanup = Js.Call(body, Js.None) as JsFunction;
+            if (waiting == own)
+            {
+                waiting = null;
+                return;
+            }
+
+            Clean();
+        }, failed);
         return cleaning.IsCompleted ? running : cleaning;
     }
 
@@ -39,12 +54,18 @@ public sealed class JsEffect(int phase) : JsObject
         return Stop(host, path, failed);
     }
 
-    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false) => cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, () =>
+    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false)
+    {
+        waiting = null;
+        return cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, Clean, failed, isLeaving);
+    }
+
+    void Clean()
     {
         JsFunction? own = cleanup;
         cleanup = null;
         _ = own?.Body(Js.None);
-    }, failed, isLeaving);
+    }
 }
 
 public static class JsReact
@@ -57,7 +78,17 @@ public static class JsReact
     public static readonly JsContext Boundary = new(null);
     static int serial;
 
-    public static bool IsInteractive => current is { IsConnected: true };
+    [ThreadStatic] static bool isRooted;
+    public static bool IsInteractive => isRooted || current is { IsConnected: true };
+
+    internal static T Root<T>(bool isInteractive, Func<T> body)
+    {
+        bool outer = isRooted;
+        isRooted = isInteractive;
+        try { return body(); } finally { isRooted = outer; }
+    }
+
+    internal static JsHost? Host => current?.Host;
 
     public static object? Run(JsNode node, Func<object?> body)
     {
@@ -211,7 +242,7 @@ public static class JsReact
         module.P("Fragment", Fragment).P("Activity", Activity).P("StrictMode", Fragment).P("Suspense", Fragment).P("version", "19.0.0");
         module.P("Component", JsInstance.Component).P("PureComponent", JsInstance.PureComponent);
         Add("jsx", Element); Add("jsxs", Element); Add("createElement", Create);
-        Add("createContext", args => { JsContext context = new(Js.Arg(args, 0)); context.P("Provider", context); return context; });
+        Add("createContext", args => { JsContext context = new(Js.Arg(args, 0)); context.P("Provider", context).P("Consumer", Js.Fn("Consumer", input => Js.Call(Js.Get(input[0], "children"), [Context([context])]))); return context; });
         Add("use", Context); Add("useContext", Context); Add("useState", State); Add("useReducer", Reduce);
         Add("useRef", args => Node.Slot(() => new JsObject().P("current", args.Length > 0 ? args[0] : Js.Undefined)));
         Add("createRef", _ => new JsObject().P("current", null));
@@ -221,7 +252,7 @@ public static class JsReact
         Add("useImperativeHandle", Handle); Add("useDebugValue", _ => Js.Undefined);
         Add("useEffectEvent", Latest);
         Add("useSyncExternalStore", Store);
-        Add("forwardRef", args => Js.Fn("forwardRef", input => Js.Call(args[0], [input[0], Js.Get(input[0], "ref") is JsUndefined ? null : Js.Get(input[0], "ref")])));
+        Add("forwardRef", args => Js.Fn("forwardRef", input => Js.Call(args[0], [Js.In("ref", input[0]) is true ? Js.Omit(input[0], ["ref"]) : input[0], Js.Get(input[0], "ref") is JsUndefined ? null : Js.Get(input[0], "ref")])));
         Add("memo", args => args[0]);
         Add("isValidElement", args => args[0] is JsElement);
         Add("cloneElement", args =>
@@ -252,6 +283,8 @@ public static class JsReact
             return new JsElement(source.Type, key, props);
         });
         Add("createPortal", args => args[1] is JsRemote ? new JsElement(Portal, args.Length > 2 && !Js.Nullish(args[2]) ? Js.Str(args[2]) : null, new JsObject().P("children", args[0]).P("target", args[1])) : throw Js.Error("Target container is not a DOM element.")); Add("flushSync", args => Js.Call(args[0], Js.None));
+        Add("createRoot", args => (JsHost.Current ?? Host) is { } host && args[0] is JsRemote container ? host.CreateRoot(container) : throw Js.Error("Target container is not a DOM element."));
+        Add("unstable_batchedUpdates", args => Js.Call(args[0], args.Skip(1).ToArray()));
         Add("startTransition", args => { _ = Js.Call(args[0], Js.None); return Js.Undefined; });
         Add("useTransition", _ => Js.Arr([false, module.Read("startTransition")])); Add("useDeferredValue", args => args[0]);
         JsObject children = new();

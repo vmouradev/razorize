@@ -474,7 +474,7 @@ O projeto gerado referencia `Microsoft.AspNetCore.App` e não funciona em Blazor
 
 ## Tradução de JavaScript publicado para C#
 
-`src/Transpiler.Tsx/script-translator.js` lê os módulos ESM de um pacote npm instalado e gera uma classe C# com as declarações alcançadas por um export. O código do pacote não é executado. `src/Transpiler.Runtime` reproduz em C# as regras de valores do JavaScript e os recursos do React usados pelos componentes. `JsNode` renderiza esses componentes no Blazor.
+`src/Transpiler.Tsx/script-translator.js` lê os módulos ESM e CommonJS de um pacote npm instalado e gera uma classe C# com as declarações alcançadas por um export. O código do pacote não é executado. `src/Transpiler.Runtime` reproduz em C# as regras de valores do JavaScript e os recursos do React usados pelos componentes. `JsNode` renderiza esses componentes no Blazor.
 
 ```js
 const translator = createTranslator();
@@ -491,11 +491,13 @@ Componentes React escritos como classe (`Component` e `PureComponent`) seguem o 
 
 Classes compiladas para ES5 pelo Babel também são lidas. Trechos reservados ao modo de desenvolvimento (`process.env.NODE_ENV`) ficam de fora do resultado.
 
-Datas criadas ou lidas por campos separados, como `new Date(2026, 4, 10)`, dependem do fuso do navegador e ainda falham durante a execução. Isso impede o uso de calendários como o do `react-datepicker`.
+Datas criadas ou lidas por campos separados, como `new Date(2026, 4, 10)`, usam o fuso do navegador. `Intl` e os métodos `toLocale*` são calculados pelo próprio navegador. Na pré-renderização, vale o fuso do servidor.
+
+Um arquivo CommonJS é carregado inteiro, na primeira vez em que é usado. Templates com tag, rótulos e `Proxy` também são traduzidos.
 
 Ainda não há tradução para decorators nem para classes que estendem uma classe do navegador, como `HTMLElement`. Um recurso do React que o runtime não oferece, como `lazy`, aparece em `issues`. `startTransition` e `useDeferredValue` aplicam a mudança na hora, sem adiar a renderização.
 
-Instruções soltas no topo de um módulo são executadas junto com a variável local que aparece primeiro nelas. As que não citam nenhuma variável do módulo são ignoradas.
+Instruções soltas no topo de um módulo são executadas junto com a variável local que aparece primeiro nelas. As que não citam nenhuma variável do módulo são executadas quando a biblioteca é carregada na página.
 
 #### Efeitos e navegador
 
@@ -505,6 +507,8 @@ Depois da renderização, `JsHost` executa em C# os efeitos, os `ref` e os handl
 - `addEventListener`, temporizadores, observadores, `useSyncExternalStore`, `useImperativeHandle`, `Activity` e handlers de captura funcionam. Campos com `value` ou `checked` mantêm o que foi digitado enquanto o evento é processado. Cada tecla recebe o valor e a posição do cursor do momento em que foi pressionada, mesmo com conexão lenta.
 - `preventDefault` e `stopPropagation` só têm ação no navegador quando o próprio handler os chama sempre, sem condição. Chamadas condicionais, como as que tratam uma tecla específica, chegam depois que o navegador já executou a ação padrão. Por isso, uma seta usada em um controle também pode rolar a página.
 - Uma chamada condicional de `preventDefault` ou `stopPropagation` vale para os handlers dos elementos pais. Listeners nativos em `document` ainda recebem o evento.
+- `focus()`, `blur()` e `dispatchEvent` chamados pela biblioteca entregam os eventos aos handlers antes de retornar, como no navegador.
+- `createRoot` cria uma raiz extra, desenhada dentro do primeiro componente da biblioteca que estiver na página.
 - `createPortal` coloca o conteúdo no elemento de destino. Os eventos sobem pela árvore do React, exceto `mouseenter` e `mouseleave`.
 - Se a renderização precisa consultar o navegador, o componente mantém o resultado anterior até a resposta chegar.
 - As leituras do navegador são agrupadas: uma consulta traz os outros valores que costumam ser lidos em seguida. Esses valores são descartados a cada alteração na página.

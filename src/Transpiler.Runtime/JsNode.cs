@@ -21,6 +21,7 @@ public sealed class JsNode : ComponentBase, IDisposable
     int readyVersion = -1;
     bool isComputing;
     bool isIncomplete;
+    internal JsHost? Host => IsConnected ? host : null;
     internal bool IsConnected => host is not null && RendererInfo.IsInteractive;
     public bool IsInteractive { get; private set; }
 
@@ -49,7 +50,18 @@ public sealed class JsNode : ComponentBase, IDisposable
     public void Refresh()
     {
         version++;
-        _ = InvokeAsync(StateHasChanged);
+        host?.Redraw(1);
+        _ = InvokeAsync(() =>
+        {
+            try
+            {
+                StateHasChanged();
+            }
+            finally
+            {
+                host?.Redraw(-1);
+            }
+        });
     }
 
     public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Type)), Type) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Props)), Props)
@@ -97,6 +109,11 @@ public sealed class JsNode : ComponentBase, IDisposable
 
     object? Compute()
     {
+        if (JsHost.Current is null && host?.Loading > 0)
+        {
+            throw new JsPending();
+        }
+
         position = 0;
         undo.Clear();
         int count = slots.Count;
@@ -165,6 +182,7 @@ public sealed class JsNode : ComponentBase, IDisposable
             host.Rendered(this);
             bool isHidden = JsScope.IsHidden(Scope);
             await Task.WhenAll(slots.OfType<JsEffect>().Where(item => item.IsPending != (isHidden && !item.IsInsertion)).Select(item => isHidden && !item.IsInsertion ? item.Pause(host, Path, Fail) : item.Start(host, Path, Fail)).ToArray());
+            await host.LoadAsync();
         }
     }
 
