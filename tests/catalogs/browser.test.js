@@ -177,3 +177,32 @@ export function App() {
   assert.equal(expected, "96px");
   assert.equal(await read(address), expected);
 });
+
+test("short animations deliver start and end when the listener arrives late", { timeout: 180000 }, async t => {
+  const source = `import { useLayoutEffect, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [run, start] = useState(false);
+  useLayoutEffect(() => document.body.setAttribute("data-ready", "yes"), []);
+  const record = event => document.body.setAttribute("data-events", (document.body.getAttribute("data-events") ?? "") + event.type + " ");
+  return jsxs("main", { children: [
+    jsx("style", { children: "@keyframes appear { from { opacity: 0 } to { opacity: 1 } }" }),
+    jsx("button", { onClick: () => start(true), children: "Start" }),
+    run && jsx("div", { style: { animation: "appear 40ms" }, onAnimationStart: record, onAnimationEnd: record, children: "Ready" })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "short-motion", source);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.routeWebSocket(/_blazor/, socket => {
+      const server = socket.connectToServer();
+      server.onMessage(message => setTimeout(() => socket.send(message), 120));
+    });
+    await page.goto(url);
+    await page.locator("body[data-ready]").waitFor();
+    await page.click("button");
+    await page.waitForFunction(() => document.body.dataset.events?.includes("animationend"), null, { timeout: 5000 });
+    assert.equal(await page.getAttribute("body", "data-events"), "animationstart animationend ");
+    await page.close();
+  }
+});

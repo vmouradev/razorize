@@ -128,7 +128,7 @@ public sealed class JsTag : ComponentBase, IDisposable
         }
 
         return Js.Undefined;
-    }), new JsObject().P("capture", JsEvents.IsCapture(name))]);
+    }), new JsObject().P("capture", JsEvents.IsCapture(name)).P("replayMotion", JsEvents.IsNative(name))]);
 
     Task AttachAsync(object? target)
     {
