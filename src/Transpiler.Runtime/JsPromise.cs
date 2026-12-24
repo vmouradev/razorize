@@ -22,6 +22,26 @@ public static class JsTasks
         }
     }
 
+    internal static Action? Suspend()
+    {
+        if (current is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        (Queue<Action> pending, List<JsPromise>? rejected) = (current, failures);
+        (current, failures) = (new(), []);
+        return () =>
+        {
+            foreach (Action item in pending)
+            {
+                Add(item);
+            }
+
+            failures?.AddRange(rejected ?? []);
+        };
+    }
+
     public static void Drain()
     {
         while (current is not null && current.TryDequeue(out Action? item))

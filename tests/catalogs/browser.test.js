@@ -141,3 +141,68 @@ export function App() {
     await page.close();
   }
 });
+
+test("a layout update commits before its deferred DOM measurement", { timeout: 180000 }, async t => {
+  const source = `
+import { useLayoutEffect, useRef, useState } from "react";
+import { jsx } from "react/jsx-runtime";
+export function App() {
+  const [measuring, setMeasuring] = useState(false);
+  const target = useRef(null);
+  useLayoutEffect(() => {
+    if (measuring) {
+      Promise.resolve().then(() => {
+        target.current.style.width = "96px";
+        target.current.setAttribute("data-measured", "yes");
+      });
+      setMeasuring(false);
+    }
+  }, [measuring]);
+  return jsx("button", { ref: target, style: {width: measuring ? undefined : "max-content"},
+    onClick: () => setMeasuring(true), children: measuring ? "Wait" : "Size" });
+}`;
+  const { react, address, browser } = await openApp(t, "layout", source);
+  async function read(url) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    const button = page.locator("button");
+    await button.click({ timeout: 15000 });
+    await page.locator('[data-measured="yes"]').waitFor({ timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector("button").textContent === "Size");
+    const width = await button.evaluate(node => node.style.width);
+    await page.close();
+    return width;
+  }
+  const expected = await read(react);
+  assert.equal(expected, "96px");
+  assert.equal(await read(address), expected);
+});
+
+test("short animations deliver start and end when the listener arrives late", { timeout: 180000 }, async t => {
+  const source = `import { useLayoutEffect, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [run, start] = useState(false);
+  useLayoutEffect(() => document.body.setAttribute("data-ready", "yes"), []);
+  const record = event => document.body.setAttribute("data-events", (document.body.getAttribute("data-events") ?? "") + event.type + " ");
+  return jsxs("main", { children: [
+    jsx("style", { children: "@keyframes appear { from { opacity: 0 } to { opacity: 1 } }" }),
+    jsx("button", { onClick: () => start(true), children: "Start" }),
+    run && jsx("div", { style: { animation: "appear 40ms" }, onAnimationStart: record, onAnimationEnd: record, children: "Ready" })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "short-motion", source);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.routeWebSocket(/_blazor/, socket => {
+      const server = socket.connectToServer();
+      server.onMessage(message => setTimeout(() => socket.send(message), 120));
+    });
+    await page.goto(url);
+    await page.locator("body[data-ready]").waitFor();
+    await page.click("button");
+    await page.waitForFunction(() => document.body.dataset.events?.includes("animationend"), null, { timeout: 5000 });
+    assert.equal(await page.getAttribute("body", "data-events"), "animationstart animationend ");
+    await page.close();
+  }
+});

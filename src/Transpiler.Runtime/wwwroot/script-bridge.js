@@ -359,7 +359,8 @@ export function connect(host, events) {
     target.addEventListener(type, listener, options);
     const start = arrivals.get(typeof since === "string" ? last.get(since) : unpack(since));
     if (!start) return;
-    for (const event of recent.get(type)?.events ?? []) {
+    const pending = options?.replayMotion ? history.get(type) : recent.get(type)?.events;
+    for (const event of pending ?? []) {
       if (arrivals.get(event) <= start || target !== window && !pathOf(event).includes(target)) continue;
       Object.defineProperty(event, "currentTarget", { configurable: true, value: target });
       listener(event);
