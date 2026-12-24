@@ -92,14 +92,21 @@ public sealed class JsTag : ComponentBase, IDisposable
         if (reference.Id is not null && reference.Id != trackedId && IsControlled)
         {
             trackedId = reference.Id;
+            shown = null;
             JsRemote field = Node!;
             _ = Host.Schedule(0, Path, () => Host.TrackTyping(field));
         }
 
-        if (Element!.Type is "textarea" && trackedId is not null)
+        if (trackedId is not null && IsControlled)
         {
-            string value = Text(Element.Props.Read("value"));
-            if (typing == 0 && shown is not null && shown != value)
+            string value = Text(Element!.Props.Read("value"));
+            object? type = Element.Props.Read("type");
+            if (Element.Type is "input" && shown != value && (Js.Nullish(type) || type is "text" or "search" or "tel" or "url" or "email"))
+            {
+                JsRemote field = Node!;
+                _ = Host.Schedule(0, Path, () => Host.Write(field, "defaultValue", value));
+            }
+            else if (Element.Type is "textarea" && typing == 0 && shown is not null && shown != value)
             {
                 JsRemote field = Node!;
                 _ = Host.Schedule(0, Path, () => Host.SettleTyping(field, value));
