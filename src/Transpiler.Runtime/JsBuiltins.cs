@@ -379,7 +379,7 @@ public static partial class Js
         ["String"] = Typed("String", args => args.Length > 0 ? Str(args[0]) : "", Table(("fromCharCode", args => string.Concat(args.Select(item => (char)ToNumber(item)))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))))),
         ["Boolean"] = Typed("Boolean", args => True(Arg(args, 0)), null),
         ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => string.Intern("Symbol:" + Str(args[0]))))).P("iterator", new JsSymbol("Symbol.iterator")),
-        ["JSON"] = Table(("stringify", args => Write(args[0]) ?? Undefined), ("parse", args => Read(JsonElement.Parse(Str(args[0]))))),
+        ["JSON"] = Table(("stringify", Stringify), ("parse", args => Read(JsonElement.Parse(Str(args[0]))))),
         ["parseInt"] = Fn("parseInt", Whole),
         ["parseFloat"] = Fn("parseFloat", Decimal),
         ["isNaN"] = Fn("isNaN", args => double.IsNaN(ToNumber(Arg(args, 0)))),
@@ -423,19 +423,45 @@ public static partial class Js
         ? name is "window" or "document" or "globalThis" or "navigator" or "localStorage" or "performance" or "Intl" ? "object" : "function" : TypeOf(Global(name));
 
     static readonly JsonSerializerOptions relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-    static string? Write(object? value) => value switch
+    static object? Stringify(object?[] args)
     {
-        null => "null",
-        string text => JsonSerializer.Serialize(text, relaxed),
-        bool => Str(value),
-        double number => double.IsFinite(number) ? Str(value) : "null",
-        JsUndefined or JsFunction => null,
-        JsDate date => Write(date.Call("toJSON")),
-        JsObject own and not JsRemote when own.TryFind("toJSON", out object? written) && written is JsFunction body => Write(body.Run(own, None)),
-        JsArray list => "[" + string.Join(",", list.Items.Select(item => Write(item) ?? "null")) + "]",
-        JsObject item => "{" + string.Join(",", item.Names().Select(key => (key, text: Write(item.Read(key)))).Where(pair => pair.text is not null).Select(pair => Write(pair.key) + ":" + pair.text)) + "}",
-        _ => "null"
-    };
+        JsFunction? replacer = Arg(args, 1) as JsFunction;
+        HashSet<string>? allowed = Arg(args, 1) is JsArray list ? [.. list.Items.Select(Str)] : null;
+        string indent = Arg(args, 2) switch { double size => new(' ', (int)Math.Clamp(size, 0, 10)), string text => text[..Math.Min(10, text.Length)], _ => "" };
+        return Write(new JsObject().P("", Arg(args, 0)), "", Arg(args, 0), "") ?? Undefined;
+
+        string? Write(object? holder, string key, object? value, string level)
+        {
+            if (value is JsDate date)
+            {
+                value = date.Call("toJSON");
+            }
+            else if (value is JsObject own and not JsRemote && own.TryFind("toJSON", out object? written) && written is JsFunction body)
+            {
+                value = body.Run(own, [key]);
+            }
+
+            value = replacer is null ? value : replacer.Run(holder, [key, value]);
+            string next = level + indent;
+            return value switch
+            {
+                null => "null",
+                string text => JsonSerializer.Serialize(text, relaxed),
+                bool => Str(value),
+                double number => double.IsFinite(number) ? Str(value) : "null",
+                JsUndefined or JsFunction or JsSymbol => null,
+                JsArray items => Wrap('[', ']', items.Items.Select((item, index) => Write(items, Str((double)index), item, next) ?? "null"), level),
+                JsObject item => Wrap('{', '}', item.Names().Where(name => allowed is null || allowed.Contains(name)).Select(name => (name, text: Write(item, name, item.Read(name), next))).Where(pair => pair.text is not null).Select(pair => JsonSerializer.Serialize(pair.name, relaxed) + (indent.Length > 0 ? ": " : ":") + pair.text), level),
+                _ => "null"
+            };
+        }
+
+        string Wrap(char open, char close, IEnumerable<string> parts, string level)
+        {
+            string[] all = [.. parts];
+            return all.Length == 0 || indent.Length == 0 ? open + string.Join(",", all) + close : $"{open}\n{level}{indent}{string.Join(",\n" + level + indent, all)}\n{level}{close}";
+        }
+    }
     public static object? Read(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.String => value.GetString(),
