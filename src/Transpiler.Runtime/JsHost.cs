@@ -468,13 +468,14 @@ public sealed class JsHost
             ("window", "window" or "self") or ("document", "defaultView") => Remote("window", []),
             ("window", "ownerDocument") => Js.Undefined,
             ("window", "document") => Remote("document", []),
-            ("document", "activeElement") when Pressed() is { } pressed => pressed,
+            ("document", "activeElement") when EventFocus() is { } focused => focused,
             (_, "ownerDocument") when target.IsKind("Element") => Remote("document", []),
             (not "document", "ownerDocument") when !target.IsKind("Node") => Js.Undefined,
             _ => Fetch(target, "get\0" + name)
         };
-    JsRemote? Pressed() => current is null || isFocusMoved ? null : since switch
+    JsRemote? EventFocus() => current is null || isFocusMoved ? null : since switch
     {
+        "blur" => LastEvent("blur")?.Cache.GetValueOrDefault("activeAtBlur") as JsRemote,
         "keydown" => LastEvent("keydown")?.Read("target") as JsRemote,
         JsRemote source when source.Cache.GetValueOrDefault("type") is "keydown" => source.Cache.GetValueOrDefault("target") as JsRemote,
         _ => null
