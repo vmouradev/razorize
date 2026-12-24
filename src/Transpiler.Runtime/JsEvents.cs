@@ -74,7 +74,7 @@ public static class JsEvents
 {
     public static readonly string[] Names = ["onClick", "onDoubleClick", "onMouseDown", "onMouseUp", "onMouseMove", "onMouseOver", "onMouseOut", "onMouseEnter", "onMouseLeave", "onWheel", "onContextMenu", "onKeyDown", "onKeyUp", "onKeyPress", "onFocus", "onBlur",
         "onChange", "onInput", "onSelect", "onSubmit", "onReset", "onInvalid", "onCopy", "onCut", "onPaste", "onDrag", "onDragStart", "onDragEnd", "onDragEnter", "onDragLeave", "onDragOver", "onDrop", "onTouchStart", "onTouchMove", "onTouchEnd", "onTouchCancel",
-        "onPointerDown", "onPointerUp", "onPointerMove", "onPointerEnter", "onPointerLeave", "onPointerOver", "onPointerOut", "onPointerCancel", "onScroll", "onLoad", "onError", "onToggle", "onTransitionEnd", "onAnimationEnd"];
+        "onPointerDown", "onPointerUp", "onPointerMove", "onPointerEnter", "onPointerLeave", "onPointerOver", "onPointerOut", "onPointerCancel", "onScroll", "onLoad", "onError", "onToggle", "onTransitionRun", "onTransitionStart", "onTransitionCancel", "onTransitionEnd", "onAnimationStart", "onAnimationIteration", "onAnimationEnd"];
     [ThreadStatic] static List<Task>? pending;
 
     public static void Track(Func<Task> callback)
@@ -98,7 +98,7 @@ public static class JsEvents
     }
 
     public static bool IsCapture(string name) => name.EndsWith("Capture", StringComparison.Ordinal) && !name.EndsWith("PointerCapture", StringComparison.Ordinal);
-    public static bool IsNative(string name) => name is "onTransitionEnd" or "onAnimationEnd";
+    public static bool IsNative(string name) => name.StartsWith("onTransition", StringComparison.Ordinal) || name.StartsWith("onAnimation", StringComparison.Ordinal);
     public static string NativeName(string name) => (IsCapture(name) ? name[2..^7] : name[2..]) switch
     {
         "DoubleClick" => "dblclick",

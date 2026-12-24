@@ -158,7 +158,38 @@ public class JsFunction(string name, Func<object?[], object?> body) : JsObject
 public sealed class JsMap(bool isSet) : JsObject
 {
     public bool IsSet { get; } = isSet;
-    public List<(object? Key, object? Value)> Entries { get; } = [];
+    long last;
+    public List<(object? Key, object? Value, long Order)> Entries { get; } = [];
+    public void Set(int index, object? key, object? value)
+    {
+        if (index < 0)
+        {
+            Entries.Add((key, value, ++last));
+            return;
+        }
+
+        Entries[index] = (Entries[index].Key, value, Entries[index].Order);
+    }
+    public IEnumerable<(object? Key, object? Value)> Live()
+    {
+        long seen = 0;
+        for (int index = 0; ; index++)
+        {
+            index = Math.Min(index, Entries.Count);
+            while (index > 0 && Entries[index - 1].Order > seen)
+            {
+                index--;
+            }
+
+            if (index == Entries.Count)
+            {
+                yield break;
+            }
+
+            (object? key, object? value, seen) = Entries[index];
+            yield return (key, value);
+        }
+    }
     public int Find(object? key) => Entries.FindIndex(item => Js.IsSame(item.Key, key));
     public override object? Read(string key) => key == "size" ? (double)Entries.Count : base.Read(key);
 }

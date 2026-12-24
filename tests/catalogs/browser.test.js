@@ -62,6 +62,10 @@ const Focus = () => {
   }, [open]);
   return jsxs("section", { children: [button("abrir", () => setOpen(!open)), jsx(Field, { id: "campo", ref: field, label: "campo", onFocus: () => log("foco"), onBlur: event => log("saiu" + (event.target === event.currentTarget)) })] });
 };
+const Motion = () => {
+  const [n, setN] = useState(0), name = event => log(event.type + (event.animationName ?? event.propertyName));
+  return jsxs("section", { children: [jsx("style", { children: "@keyframes surge { to { opacity: 1 } }" }), button("animar", () => setN(n + 1)), n > 0 && jsx("i", { style: { display: "block", animation: "surge 60ms" }, onAnimationStart: name, onAnimationEnd: name, children: "i" })] });
+};
 const Extra = ({ name }) => { const [n, setN] = useState(0); useEffect(() => () => log("raiz-saiu"), []); return jsxs("p", { children: [jsx("output", { children: name + n }), button("mais", () => setN(n + 1))] }); };
 const Roots = () => {
   const place = useRef(null), root = useRef(null);
@@ -69,9 +73,9 @@ const Roots = () => {
 };
 export function App() {
   const [tone, setTone] = useState("claro");
-  return jsxs("main", { children: [jsx(Late, {}), jsx(Events, {}), jsx(Focus, {}), jsx(Roots, {}), button("tom", () => setTone("escuro")), button("cliques", () => log(pressed.join())), jsx(Tone.Provider, { value: tone, children: createElement(Tone.Consumer, null, value => jsx("output", { children: value })) })] });
+  return jsxs("main", { children: [jsx(Late, {}), jsx(Events, {}), jsx(Focus, {}), jsx(Roots, {}), jsx(Motion, {}), button("tom", () => setTone("escuro")), button("cliques", () => log(pressed.join())), jsx(Tone.Provider, { value: tone, children: createElement(Tone.Consumer, null, value => jsx("output", { children: value })) })] });
 }`;
-const clicks = ["enviar", "proprios", "copiar", "abrir", "enviar", "abrir", "raiz", "mais", "raiz", "desfazer", "tom", "cliques"];
+const clicks = ["enviar", "proprios", "copiar", "abrir", "enviar", "abrir", "raiz", "mais", "raiz", "desfazer", "animar", "tom", "cliques"];
 
 test("translated code that talks to the browser follows the original", { timeout: 180000 }, async t => {
   const { react, address, browser, output } = await openApp(t, "browser", source);

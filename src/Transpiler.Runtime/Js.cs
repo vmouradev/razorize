@@ -323,8 +323,8 @@ public static partial class Js
         JsObject when IteratorOf(target) is { } own => Steps(own.Run(target, None)),
         JsArray list => EachItem(list),
         string text => text.EnumerateRunes().Select(rune => (object?)rune.ToString()),
-        JsMap { IsSet: true } set => set.Entries.Select(item => item.Key).ToList(),
-        JsMap map => map.Entries.Select(item => Arr([item.Key, item.Value])).ToList(),
+        JsMap { IsSet: true } set => set.Live().Select(item => item.Key),
+        JsMap map => map.Live().Select(item => Arr([item.Key, item.Value])),
         _ => throw Error($"{Str(target)} is not iterable")
     };
     static IEnumerable<object?> EachItem(JsArray list)

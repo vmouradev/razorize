@@ -280,23 +280,14 @@ public static partial class Js
             case "has": return index >= 0;
             case "add":
             case "set":
-                (object?, object?) entry = (args[0], name == "add" ? args[0] : args[1]);
-                if (index < 0)
-                {
-                    map.Entries.Add(entry);
-                }
-                else
-                {
-                    map.Entries[index] = entry;
-                }
-
+                map.Set(index, args[0], name == "add" ? args[0] : args[1]);
                 return map;
             case "delete": if (index >= 0) { map.Entries.RemoveAt(index); } return index >= 0;
             case "clear": map.Entries.Clear(); return Undefined;
-            case "forEach": foreach ((object? key, object? value) in map.Entries.ToArray()) { Call(args[0], [value, key, map]); } return Undefined;
-            case "keys": return Walk(map.Entries.Select(item => item.Key).ToArray());
-            case "values": return Walk(map.Entries.Select(item => item.Value).ToArray());
-            default: return Walk(map.Entries.Select(item => Arr([item.Key, item.Value])).ToArray());
+            case "forEach": foreach ((object? key, object? value) in map.Live()) { Call(args[0], [value, key, map]); } return Undefined;
+            case "keys": return Walk(map.Live().Select(item => item.Key));
+            case "values": return Walk(map.Live().Select(item => item.Value));
+            default: return Walk(map.Live().Select(item => Arr([item.Key, item.Value])));
         }
     }
 
