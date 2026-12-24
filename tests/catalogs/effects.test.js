@@ -116,6 +116,8 @@ const Nested = () => {
   useEffect(() => { const outer = () => {}; document.addEventListener("keydown", outer); window.addEventListener("keydown", outer); return () => { document.removeEventListener("keydown", outer); window.removeEventListener("keydown", outer); }; }, []);
   return jsxs("div", { id: "camada", ref: box, onKeyDownCapture: event => { const size = box.current.scrollHeight >= 0 && event.target.matches("#na-camada"); const own = event.currentTarget === box.current; setSeen(value => value + (size && own ? "s" : "n")); }, children: [jsx("button", { id: "na-camada", children: "camada" }), jsx("output", { id: "alvos", children: seen })] });
 };
+const Slow = ({ at }) => { for (const end = Date.now() + 1300; Date.now() < end;); return jsx("input", { id: "demorado", ref: at }); };
+const Late = () => { const [open, setOpen] = useState(false), field = useRef(null); return jsxs("div", { children: [jsx("button", { id: "demorar", onClick: () => { setOpen(!open); setTimeout(() => field.current?.focus(), 0); }, children: "demorar" }), open && jsx(Slow, { at: field })] }); };
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
@@ -152,7 +154,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -241,6 +243,7 @@ test("translated effects, refs and events act on the browser like the original",
     await page.click("#contar"); await page.waitForTimeout(100); await page.click("#embrulhar"); await read("fragment keeps state");
     await page.click("#arrumar"); await page.keyboard.press("End"); await page.keyboard.type("bc", { delay: 30 }); await page.keyboard.press("Tab"); await read("text set after typing");
     await page.focus("#na-camada"); await page.keyboard.press("a"); await page.waitForTimeout(300); await page.keyboard.press("b"); await read("target of each listener");
+    await page.click("#demorar"); await read("timer after a slow render");
     await page.focus("#segura-1"); await page.keyboard.press("Tab"); await page.keyboard.press("Tab"); await read("focus when pressed");
     await page.click("#abrir"); await read("outside open");
     await page.focus("#um"); await page.keyboard.press("ArrowDown"); await read("outside arrow");

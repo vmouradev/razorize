@@ -137,7 +137,7 @@ public sealed class JsHost
         try
         {
             await RunAsync(body);
-            await SettleAsync(Environment.TickCount64 + 1000);
+            await SettleAsync(Environment.TickCount64 + 5000);
         }
         finally
         {
