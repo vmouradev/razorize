@@ -5,7 +5,7 @@
   "scripts": {
     "build": "node build.js",
     "test": "node --test catalog.test.js comparison/comparison.test.js && npm run test:motion && npm run test:composition && npm run test:script",
-    "test:script": "node --test script.test.js effects.test.js",
+    "test:script": "node --test script.test.js effects.test.js && node --test classes.test.js dates.test.js browser.test.js",
     "test:motion": "node --test motion.test.js",
     "test:angular": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test angular.test.js",
     "test:composition": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test composition.test.js",
