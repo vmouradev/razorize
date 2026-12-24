@@ -30,7 +30,10 @@ public sealed class JsCell(object? initial)
             if (!Js.IsSame(value, next))
             {
                 value = next;
-                stale.UnionWith(readers);
+                foreach (JsNode node in readers)
+                {
+                    _ = stale.Add(node);
+                }
             }
         }
     }
