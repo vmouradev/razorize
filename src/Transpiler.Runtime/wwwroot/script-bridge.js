@@ -105,6 +105,25 @@ function writeTyping(element, kind, name, args) {
   return true;
 }
 
+function moveFocus(target, name, [ids, ...args]) {
+  const known = new Map(ids.map(id => [find(id), id]));
+  const moves = [];
+  const follow = event => {
+    const path = portals.size ? reactPath.call(event) : nativePath.call(event);
+    const own = path.filter(item => known.has(item));
+    if (!own.length) return;
+    moves.push({ type: event.type === "focusin" ? "focus" : "blur", path: own.map(item => known.get(item)) });
+    event.composedPath = () => path.filter(item => !known.has(item));
+  };
+  for (const type of ["focusin", "focusout"]) window.addEventListener(type, follow, true);
+  try {
+    target[name](...args);
+  } finally {
+    for (const type of ["focusin", "focusout"]) window.removeEventListener(type, follow, true);
+  }
+  return moves;
+}
+
 function openPortal(id, slot, target) {
   if (!slot || !target) return;
   const known = portals.get(id);
@@ -329,6 +348,7 @@ export function connect(host, events) {
     if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return undefined;
     if (kind === "listen") return listen(target, args);
     if (name === "focus" && isLateFocus(target)) return undefined;
+    if (kind === "focus") return moveFocus(target, name, [args[0], ...args.slice(1).map(unpack)]);
     if (typing.has(target) && (kind === "set" && fieldState.has(name) || name === "setSelectionRange") && writeTyping(target, kind, name, args.map(unpack))) return undefined;
     if (id.endsWith("/style") && (kind === "set" && name !== "cssText" || /^(set|remove)Property$/.test(name))) {
       const write = () => kind === "set" ? void (target[name] = unpack(args[0])) : target[name](...args.map(unpack));

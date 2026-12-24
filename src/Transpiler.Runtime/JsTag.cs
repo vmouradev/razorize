@@ -22,7 +22,7 @@ public sealed class JsTag : ComponentBase, IDisposable
     [Parameter] public string Path { get; set; } = "";
 
     internal JsHost? Host { get; private set; }
-    internal JsRemote? Node => reference.Id is null ? null : Host?.Remote("b" + reference.Id, ["HTMLElement", "Element", "Node", "EventTarget"]);
+    internal JsRemote? Node => reference.Id is null ? null : Host?.Remote("b" + reference.Id, JsKinds.Of(Element?.Type as string ?? ""));
     internal void Enter(string type)
     {
         if (trackedId is not null && type is ("change" or "input" or "keydown" or "blur"))
@@ -77,6 +77,11 @@ public sealed class JsTag : ComponentBase, IDisposable
         if (Host is null)
         {
             return Task.CompletedTask;
+        }
+
+        if (Element!.Props.Read("onFocus") is JsFunction || Element.Props.Read("onBlur") is JsFunction)
+        {
+            Host.TrackFocus(this);
         }
 
         if (firstRender && IsRadio)

@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 
 namespace Transpiler.Runtime;
@@ -33,6 +34,7 @@ public sealed class JsHost
     bool isHandling;
     bool isFocusMoved;
     readonly HashSet<JsTag> radios = [];
+    readonly ConcurrentDictionary<JsTag, bool> focusable = new();
     readonly Dictionary<double, CancellationTokenSource> timers = [];
     readonly SynchronizationContext? context = SynchronizationContext.Current;
     readonly DotNetObjectReference<JsHost> self;
@@ -49,6 +51,8 @@ public sealed class JsHost
 
     readonly ConcurrentDictionary<string, JsonElement> results = new();
     const int resultLimit = 5000;
+    const double shortDelay = 5;
+    Task framed = Task.CompletedTask;
 
     JsHost(IJSRuntime runtime)
     {
@@ -276,7 +280,13 @@ public sealed class JsHost
     });
 
     public void Track(JsTag radio) => radios.Add(radio);
-    public void Forget(JsTag radio) => radios.Remove(radio);
+    public void Forget(JsTag tag)
+    {
+        _ = radios.Remove(tag);
+        _ = focusable.TryRemove(tag, out _);
+    }
+
+    public void TrackFocus(JsTag tag) => focusable[tag] = true;
     public void Defer(Func<Task> callback) => deferred.Add(callback);
 
     object? Request(JsOperation operation)
@@ -459,6 +469,12 @@ public sealed class JsHost
             return Js.Undefined;
         }
 
+        if (name is "focus" or "blur" && focusable.Keys.Where(tag => tag.Node is not null).ToDictionary(tag => tag.Node!.Id) is { Count: > 0 } tags)
+        {
+            MoveFocus(target, name, args, tags);
+            return Js.Undefined;
+        }
+
         if (!silent.Contains(name))
         {
             return Request(new("call", target.Id, name, PackAll(this, args), true));
@@ -466,6 +482,38 @@ public sealed class JsHost
 
         Queue(new("call", target.Id, name, PackAll(this, args), false));
         return name is "appendChild" or "insertBefore" ? args[0] : Js.Undefined;
+    }
+
+    void MoveFocus(JsRemote target, string name, object?[] args, Dictionary<string, JsTag> tags)
+    {
+        object? moves = Request(new("focus", target.Id, name, [tags.Keys.ToArray(), .. PackAll(this, args)], true));
+        foreach (object? move in Js.Each(moves))
+        {
+            string type = Js.Str(Js.Get(move, "type"));
+            foreach (JsTag tag in Js.Each(Js.Get(move, "path")).Select(id => tags[Js.Str(id)]))
+            {
+                if (tag.Element?.Props.Read(type == "focus" ? "onFocus" : "onBlur") is not JsFunction handler)
+                {
+                    continue;
+                }
+
+                JsEvent item = new(type, new FocusEventArgs { Type = type == "focus" ? "focusin" : "focusout" }, tag.Element.Props, tag.Node);
+                try
+                {
+                    tag.Enter(type);
+                    _ = handler.Body([item]);
+                }
+                catch (JsException error)
+                {
+                    Report("Uncaught " + Js.Describe(error.Value));
+                }
+
+                if (handler.IsStopping || item.Fields.ContainsKey("cancelBubble"))
+                {
+                    break;
+                }
+            }
+        }
     }
 
     public JsRemote Remote(string id, string[] kinds)
@@ -503,6 +551,20 @@ public sealed class JsHost
     double Delay(object? body, double? time, object?[] args, bool isAhead = false)
     {
         double id = ++serial;
+        TaskCompletionSource drawn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (time is null && !isAhead)
+        {
+            framed = drawn.Task;
+        }
+
+        void Fire()
+        {
+            if (Cancel(id) is true)
+            {
+                _ = Js.Call(body, args);
+            }
+        }
+
         CancellationTokenSource source = new();
         lock (timers)
         {
@@ -522,11 +584,30 @@ public sealed class JsHost
                     await bridge!.InvokeVoidAsync("frame", source.Token);
                 }
 
-                await HandleAsync(() => { if (Cancel(id) is true) { _ = Js.Call(body, args); } }, null, double.NegativeInfinity, isAhead);
+                Task frame = Task.CompletedTask;
+                await HandleAsync(() =>
+                {
+                    if (time < shortDelay && !framed.IsCompleted)
+                    {
+                        frame = framed;
+                        return;
+                    }
+
+                    Fire();
+                }, null, double.NegativeInfinity, isAhead);
+                if (!frame.IsCompleted)
+                {
+                    await frame;
+                    await HandleAsync(Fire, null, double.NegativeInfinity);
+                }
             }
             catch (Exception error) when (error is OperationCanceledException or JSDisconnectedException or ObjectDisposedException)
             {
                 source.Dispose();
+            }
+            finally
+            {
+                drawn.SetResult();
             }
         }
 
@@ -797,6 +878,8 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
         }
 
         _ = Cache.Remove(key);
+        _ = Stable.Remove("get\0" + key);
+        _ = Stable.Remove("has\0" + key);
         host.Write(this, key, value);
     }
 

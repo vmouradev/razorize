@@ -49,12 +49,17 @@ const Trouble = ({ name, where, wrap: Wrap = "div" }) => { const [when, setWhen]
 class Clicks extends Component { state = { n: 0 }; render() { return jsxs("p", { children: [jsx("output", { children: "cliques" + this.state.n }), button("errar", () => { this.setState({ n: this.state.n + 1 }); throw new Error("falha no clique"); })] }); } }
 class Fixed extends Component { state = { n: 0 }; componentDidMount() { log("fixo"); this.setState({ n: 5 }); } componentWillUnmount() { log("fixosaiu"); } render() { return jsx("output", { children: "fixo" + this.state.n }); } }
 const Swap = () => { const [on, setOn] = useState(true); return jsxs("p", { children: [on ? jsx("b", { children: "com" }, "k") : jsx(Still, { value: 7 }), jsx(Fixed, {}), on && jsx("i", {}, "i"), button("trocar", () => setOn(!on))] }); };
+class Reopen extends Component {
+  state = { open: false }; guard = false; input = createRef();
+  choose = () => { this.guard = true; this.input.current.focus(); this.guard = false; log("fim"); this.setState({ open: false }, () => { setTimeout(() => log("tempo")); this.setState({}, () => requestAnimationFrame(() => log("quadro"))); for (const end = performance.now() + 40; performance.now() < end;); }); };
+  render() { return jsxs("div", { onFocus: event => log("pai" + this.guard + event.target.id), children: [jsx("input", { id: "campo", ref: this.input, onBlur: () => log("saiu"), onFocus: () => { log("foco" + this.guard); if (!this.guard) this.setState({ open: true }); } }), jsx("output", { children: "aberto" + this.state.open }), jsx("button", { id: "escolher", onFocus: event => { event.stopPropagation(); log("botao"); }, onClick: this.choose })] }); }
+}
 export function App() {
   const [step, setStep] = useState(0);
   return jsxs("main", { children: [button("passo", () => setStep(step + 1)), step < 3 && jsx(Life, { name: "a", value: step, step: 2, children: jsx(Life, { name: "b", value: 0, step: 1, tone: undefined }) }), jsx(Early, { value: step }), jsx(Still, { value: step > 1 ? 1 : 0 }), jsx(Picky, { value: step }),
-    jsx(Tone, { value: step > 1 ? "escuro" : "claro", children: jsx(Wall, { children: jsx(Toned, {}) }) }), jsx(Toned, {}), jsx(Holder, {}), jsx(Trouble, { name: "d", where: "desenho" }), jsx(Trouble, { name: "e", where: "efeito" }), jsx(Trouble, { name: "t", where: "desenho", wrap: Stubborn }), jsx(Trouble, { name: "c", where: "desenho", wrap: Catcher }), jsx(Guard, { name: "clique", children: jsx(Clicks, {}) }), jsx(Swap, {})] });
+    jsx(Reopen, {}), jsx(Tone, { value: step > 1 ? "escuro" : "claro", children: jsx(Wall, { children: jsx(Toned, {}) }) }), jsx(Toned, {}), jsx(Holder, {}), jsx(Trouble, { name: "d", where: "desenho" }), jsx(Trouble, { name: "e", where: "efeito" }), jsx(Trouble, { name: "t", where: "desenho", wrap: Stubborn }), jsx(Trouble, { name: "c", where: "desenho", wrap: Catcher }), jsx(Guard, { name: "clique", children: jsx(Clicks, {}) }), jsx(Swap, {})] });
 }`;
-const clicks = ["passo", "somar-a", "somar-b", "passo", "forcar", "passo", "dobrar", "dobrar", "sumir", "estourar-d", "refazer-d", "estourar-d", "refazer-d", "estourar-e", "estourar-t", "estourar-c", "errar", "errar", "trocar", "trocar", "passo"];
+const clicks = ["passo", "somar-a", "somar-b", "passo", "forcar", "passo", "dobrar", "dobrar", "sumir", "estourar-d", "refazer-d", "estourar-d", "refazer-d", "estourar-e", "estourar-t", "estourar-c", "errar", "errar", "trocar", "trocar", "campo", "escolher", "escolher", "passo"];
 
 test("translated class components follow the life cycle of the original", { timeout: 180000 }, async t => {
   const { react, address, browser, output } = await openApp(t, "classes", source);
