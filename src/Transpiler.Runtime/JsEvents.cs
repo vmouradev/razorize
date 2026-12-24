@@ -56,13 +56,13 @@ public sealed class JsEvent : JsObject
 
     public override object? Read(string key)
     {
-        if (key is not ("target" or "nativeEvent" or "relatedTarget") || Fields.ContainsKey(key))
+        if (Fields.ContainsKey(key))
         {
             return base.Read(key);
         }
 
         JsRemote? native = JsHost.Current?.LastEvent(type);
-        object? value = key == "nativeEvent" ? native ?? (object)this : native?.Read(key) ?? (key == "target" ? base.Read("currentTarget") : null);
+        object? value = key == "nativeEvent" ? native ?? (object)this : native?.Read(key) ?? (key == "target" ? base.Read("currentTarget") : key == "relatedTarget" ? null : Js.Undefined);
         _ = P(key, value);
         return value;
     }
@@ -98,7 +98,8 @@ public static class JsEvents
     }
 
     public static bool IsCapture(string name) => name.EndsWith("Capture", StringComparison.Ordinal) && !name.EndsWith("PointerCapture", StringComparison.Ordinal);
-    public static string NativeName(string name) => name[2..^7] switch
+    public static bool IsNative(string name) => name is "onTransitionEnd" or "onAnimationEnd";
+    public static string NativeName(string name) => (IsCapture(name) ? name[2..^7] : name[2..]) switch
     {
         "DoubleClick" => "dblclick",
         "Focus" => "focusin",
@@ -111,7 +112,7 @@ public static class JsEvents
 
     public static void Add(RenderTreeBuilder builder, string tag, JsElement element, JsTag? owner, string name, object? handler)
     {
-        if (handler is not JsFunction function || IsCapture(name))
+        if (handler is not JsFunction function || IsCapture(name) || IsNative(name))
         {
             return;
         }
@@ -140,7 +141,7 @@ public static class JsEvents
             {
                 owner.Enter(source);
                 host.Dispatch(source, owner.Path, owner.Element?.Props.Read(name) as JsFunction ?? function, new JsEvent(source, args, element.Props, owner.Node));
-            });
+            }, source);
             return isControlled && args is ChangeEventArgs change ? owner.ChangeAsync(controlled!, change.Value, Send) : Send();
         }));
         if (isControlled)

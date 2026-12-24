@@ -71,8 +71,9 @@ public static partial class Js
         JsUndefined => "undefined",
         JsArray list => string.Join(",", list.Items.Select(item => Nullish(item) ? "" : Str(item))),
         JsFunction => "function",
-        JsRegex regex => $"/{regex.Source}/",
+        JsRegex regex => $"/{regex.Source}/{regex.Flags}",
         JsError error => Str(error.Read("name")) + (Str(error.Read("message")) is { Length: > 0 } message ? ": " + message : ""),
+        JsObject item and not JsRemote when item.TryFind("toString", out object? own) && own is JsFunction shown => Str(shown.Run(item, None)),
         JsObject => "[object Object]",
         _ => value.ToString() ?? ""
     };
@@ -214,8 +215,8 @@ public static partial class Js
     public static object? NotSame(object? left, object? right) => !IsSame(left, right);
     public static object? Equal(object? left, object? right) => IsEqual(left, right);
     public static object? NotEqual(object? left, object? right) => !IsEqual(left, right);
-    public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
-    public static object? InstanceOf(object? value, object? type) => type is JsFunction && Str(Get(type, "name")) switch
+    public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
+    public static object? InstanceOf(object? value, object? type) => type is JsFunction function && (Inherits(value, function) || function.Builder is null && Str(Get(type, "name")) switch
     {
         string name when value is JsRemote remote => remote.IsKind(name),
         "Array" => value is JsArray,
@@ -228,7 +229,7 @@ public static partial class Js
         "RegExp" => value is JsRegex,
         "Object" => value is JsObject,
         _ => false
-    };
+    });
     public static object? TypeOf(object? value) => value switch
     {
         JsUndefined => "undefined",
@@ -291,7 +292,7 @@ public static partial class Js
 
         if (target is JsObject item && item.Read(Str(key)) is JsFunction own)
         {
-            return own.Run(target, args);
+            return own.Run(item.Self, args);
         }
 
         if (Nullish(target))
@@ -307,6 +308,8 @@ public static partial class Js
 
     public static IEnumerable<object?> Each(object? target) => target switch
     {
+        JsGenerator => Steps(target),
+        JsObject when IteratorOf(target) is { } own => Steps(own.Run(target, None)),
         JsArray list => EachItem(list),
         string text => text.EnumerateRunes().Select(rune => (object?)rune.ToString()),
         JsMap { IsSet: true } set => set.Entries.Select(item => item.Key).ToList(),

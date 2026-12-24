@@ -11,7 +11,7 @@ import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js"
 
 const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
 const source = `
-import { Activity, Fragment, createElement, forwardRef, useCallback, useEffect, useImperativeHandle, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Activity, Fragment, createContext, createElement, useContext, forwardRef, useCallback, useEffect, useImperativeHandle, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { jsx, jsxs } from "react/jsx-runtime";
 const Plain = forwardRef(({ mark, other }) => mark + "-" + other);
@@ -69,6 +69,69 @@ const Caret = () => {
   };
   return jsxs("div", { children: [jsx("input", { id: "cursor", value: text, onKeyDown: () => {}, onChange: change }), jsx("input", { id: "seguinte" }), jsx("output", { id: "digitado", children: text })] });
 };
+const Line = ({ name }) => { const [count, setCount] = useState(0); useEffect(() => () => log("fim" + name), []); return jsx("button", { className: "linha", onClick: () => setCount(count + 1), children: name + count }); };
+const First = () => { const [text] = useState("um"); return jsx("output", { id: "troca", children: text }); };
+const Second = () => { const ref = useRef("dois"); return jsx("output", { id: "troca", children: ref.current }); };
+const Keyed = () => { const [items, setItems] = useState(["x", "y", "z"]); return jsxs("div", { children: [jsx("button", { id: "tirar", onClick: () => setItems(items.slice(1).reverse()), children: "tirar" }), jsx("output", { id: "linhas", children: items.map(item => jsx(Line, { name: item }, item)) }), items.length > 2 ? jsx(First, {}) : jsx(Second, {})] }); };
+const Fold = () => {
+  const box = useRef(null); const [state, setState] = useState("fechado");
+  const end = event => { if (event.target === box.current && event.propertyName === "height") setState(event.propertyName + " fim"); };
+  return jsxs("div", { children: [jsx("button", { id: "dobrar", onClick: () => { box.current.style.height = "40px"; box.current.style.opacity = "0.5"; }, children: "dobrar" }), jsx("div", { ref: box, onTransitionEnd: end, style: { height: 10, opacity: 1, transition: "height 40ms, opacity 40ms" } }), jsx("output", { id: "dobra", children: state })] });
+};
+const Drag = () => {
+  const [state, setState] = useState("solto"), box = useRef(null);
+  useEffect(() => { const node = box.current; const up = () => { document.removeEventListener("mouseup", up); setState(value => value + " soltou"); }; const down = () => { setState("preso"); document.addEventListener("mouseup", up); }; node.addEventListener("mousedown", down); return () => node.removeEventListener("mousedown", down); }, []);
+  return jsx("output", { id: "arraste", ref: box, children: state });
+};
+const Away = () => {
+  const [open, setOpen] = useState(false), box = useRef(null), now = useRef(false); now.current = open;
+  useEffect(() => { const away = event => { if (now.current && !event.composedPath().includes(box.current)) setOpen(false); }; document.addEventListener("mousedown", away); return () => document.removeEventListener("mousedown", away); }, []);
+  return jsxs("div", { children: [jsx("label", { id: "rotulo", htmlFor: "campo", onMouseDown: () => {}, children: "rotulo" }), jsx("input", { id: "campo", ref: box, onFocus: () => {}, onClick: () => setOpen(!open) }), jsx("output", { id: "aberto", children: open ? "aberto" : "fechado" })] });
+};
+const Shared = () => {
+  const [heard, setHeard] = useState(""), [kept, setKept] = useState(0);
+  useEffect(() => { const hear = event => { const at = event.currentTarget === document ? "d" : event.currentTarget === window ? "w" : "?"; setHeard(value => value + at); document.removeEventListener("apito", hear); }; document.addEventListener("apito", hear); window.addEventListener("apito", hear); return () => window.removeEventListener("apito", hear); }, []);
+  return jsxs("div", { children: [jsx("button", { id: "apitar", onClick: () => { document.dispatchEvent(new CustomEvent("apito", { bubbles: true })); setKept(kept + 1); }, children: "apitar" }), jsx("output", { id: "apitos", children: heard + kept })] });
+};
+const Slide = () => {
+  const [at, setAt] = useState(0), box = useRef(null), held = useRef(false), frame = useRef(0);
+  useEffect(() => {
+    const move = event => { const x = event.clientX; cancelAnimationFrame(frame.current); frame.current = requestAnimationFrame(() => { if (held.current) setAt(Math.round(x - box.current.getBoundingClientRect().left)); }); };
+    const up = () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); };
+    const down = event => { document.addEventListener("mousemove", move); document.addEventListener("mouseup", up); move(event); };
+    const node = box.current; node.addEventListener("mousedown", down); return () => node.removeEventListener("mousedown", down);
+  }, []);
+  return jsx("div", { id: "trilho", ref: box, onMouseDownCapture: () => { held.current = true; }, onMouseUpCapture: () => { held.current = false; }, style: { width: 200, height: 10 }, children: jsx("output", { id: "posicao", children: at }) });
+};
+const Hold = () => {
+  const [seen, setSeen] = useState(""), one = useRef(null);
+  return jsxs("div", { onKeyDownCapture: () => { const at = document.activeElement.id; setSeen(value => value + at + " "); if (!at) one.current.focus(); }, children: [jsx("button", { id: "segura-1", ref: one, children: "1" }), jsx("button", { id: "segura-2", children: "2" }), jsx("output", { id: "segurado", children: seen })] });
+};
+const Counted = () => { const [count, setCount] = useState(0); return jsx("button", { id: "contar", onClick: () => setCount(count + 1), children: count }); };
+const Unwrapped = () => { const [on, setOn] = useState(false); return jsxs("div", { children: [jsx("output", { id: "contado", children: jsx(Wrapper, { on }) }), jsx("button", { id: "embrulhar", onClick: () => setOn(!on), children: "embrulhar" })] }); };
+const Wrapper = ({ on }) => on ? jsx(Fragment, { children: jsx(Counted, {}) }) : jsx(Counted, {});
+const Tidy = () => { const [text, setText] = useState("a"); return jsx("textarea", { id: "arrumar", value: text, onChange: event => setText(event.target.value), onBlur: () => setText(value => "[" + value + "]") }); };
+const Nested = () => {
+  const box = useRef(null), [seen, setSeen] = useState("");
+  useEffect(() => { const outer = () => {}; document.addEventListener("keydown", outer); window.addEventListener("keydown", outer); return () => { document.removeEventListener("keydown", outer); window.removeEventListener("keydown", outer); }; }, []);
+  return jsxs("div", { id: "camada", ref: box, onKeyDownCapture: event => { const size = box.current.scrollHeight >= 0 && event.target.matches("#na-camada"); const own = event.currentTarget === box.current; setSeen(value => value + (size && own ? "s" : "n")); }, children: [jsx("button", { id: "na-camada", children: "camada" }), jsx("output", { id: "alvos", children: seen })] });
+};
+const Slow = ({ at }) => { for (const end = Date.now() + 1300; Date.now() < end;); return jsx("input", { id: "demorado", ref: at }); };
+const Late = () => { const [open, setOpen] = useState(false), field = useRef(null); return jsxs("div", { children: [jsx("button", { id: "demorar", onClick: () => { setOpen(!open); setTimeout(() => field.current?.focus(), 0); }, children: "demorar" }), open && jsx(Slow, { at: field })] }); };
+const Hint = () => {
+  const [open, setOpen] = useState(false), box = useRef(null), timer = useRef(0);
+  useEffect(() => {
+    const node = box.current, enter = () => { timer.current = setTimeout(() => setOpen(true), 50); }, leave = () => { clearTimeout(timer.current); if (open) setOpen(false); };
+    node.addEventListener("mouseenter", enter); node.addEventListener("mouseleave", leave);
+    return () => { node.removeEventListener("mouseenter", enter); node.removeEventListener("mouseleave", leave); };
+  }, [open]);
+  return jsx("output", { id: "dica", ref: box, style: { display: "block", width: 100, height: 20 }, children: open ? "aberta" : "fechada" });
+};
+const Balloon = () => { const [target, setTarget] = useState(null); useEffect(() => setTarget(document.body), []); return jsx("svg", { id: "desenho", width: 20, height: 20, children: jsxs("g", { children: [jsx("circle", { r: 5 }), target && createPortal(jsx("div", { id: "balao", onClick: () => {}, style: { width: 30, height: 10 }, children: "balao" }), target)] }) }); };
+const Mode = createContext("a");
+const Still = () => { const count = useRef(0); count.current++; return jsx("output", { id: "parado", children: count.current }); };
+const Reader = () => jsx("output", { id: "contexto", children: useContext(Mode) });
+const Frame = ({ still, reader }) => { const [count, setCount] = useState(0); return jsxs("div", { children: [jsx("button", { id: "refazer", onClick: () => setCount(count + 1), children: count }), still, jsx(Mode, { value: count > 1 ? "b" : "a", children: reader })] }); };
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
@@ -105,7 +168,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -172,7 +235,7 @@ test("translated effects, refs and events act on the browser like the original",
       await page.evaluate(() => document.body.removeAttribute("data-log"));
     };
     const snapshot = () => page.evaluate(() => { const log = ["ih ", "ced0 "].reduce((text, late) => text?.includes(late) ? text.replace(late, "") + late : text, document.body.getAttribute("data-log"));
-        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, checked: document.querySelector("#fixo-x").checked,
+        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, area: document.querySelector("#arrumar").value, balloon: [document.querySelector("#balao")?.namespaceURI, document.querySelector("#balao")?.offsetWidth, document.querySelector("#desenho circle")?.namespaceURI], checked: document.querySelector("#fixo-x").checked,
           portal: document.querySelector("#destino")?.innerHTML.replace(/<script-portal.*?<\/script-portal>|<!--.*?-->| _bl_[^ >]*| style="[^"]*"/g, ""), outside: [...document.body.children].filter(item => item.id).map(item => item.id).filter(id => id !== "root"), kept: [...document.querySelectorAll("#fora > div")].map(item => [item.offsetWidth, item.offsetHeight, getComputedStyle(item).color].join()), nested: document.querySelector("#dentro")?.parentNode === document.body }; });
     await page.goto(url);
     await page.waitForSelector("main", { timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output].join("\n")); });
@@ -185,6 +248,18 @@ test("translated effects, refs and events act on the browser like the original",
     await page.click("#ordem"); await read("order");
     await page.click("#fixo-y"); await read("radio");
     await page.evaluate(async () => { for (const id of ["p1", "p2", "p3"]) { document.getElementById(id).click(); await new Promise(done => setTimeout(done)); } }); await read("picks");
+    await page.click(".linha >> nth=1"); await page.waitForTimeout(100); await page.click("#tirar"); await read("keyed");
+    await page.click("#dobrar"); await read("transition");
+    await page.click("#arraste"); await read("press and release");
+    await page.click("#rotulo"); await read("event order");
+    await page.click("#apitar"); await read("shared listener"); await page.click("#apitar"); await read("shared listener again");
+    const rail = await page.locator("#trilho").boundingBox(); await page.mouse.move(rail.x + 10, rail.y + 5); await page.mouse.down(); await page.mouse.move(rail.x + 60, rail.y + 5, { steps: 3 }); await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))); await page.mouse.up(); await read("quick drag");
+    await page.click("#contar"); await page.waitForTimeout(100); await page.click("#embrulhar"); await read("fragment keeps state");
+    await page.click("#arrumar"); await page.keyboard.press("End"); await page.keyboard.type("bc", { delay: 30 }); await page.keyboard.press("Tab"); await read("text set after typing");
+    await page.focus("#na-camada"); await page.keyboard.press("a"); await page.waitForTimeout(300); await page.keyboard.press("b"); await read("target of each listener");
+    await page.click("#demorar"); await read("timer after a slow render");
+    for (const turn of [1, 2]) { await page.click("#refazer"); await read(`children kept by the parent ${turn}`); }
+    await page.focus("#segura-1"); await page.keyboard.press("Tab"); await page.keyboard.press("Tab"); await read("focus when pressed");
     await page.click("#abrir"); await read("outside open");
     await page.focus("#um"); await page.keyboard.press("ArrowDown"); await read("outside arrow");
     await page.evaluate(() => document.querySelector("#guardado").click()); await read("outside closure"); await page.click("#abrir"); await page.waitForTimeout(300); await page.focus("#dois");
@@ -210,8 +285,22 @@ test("translated effects, refs and events act on the browser like the original",
   const distant = await browser.newPage();
   await distant.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), 70)); });
   await distant.goto(address);
-  await distant.waitForSelector("#loja");
-  await distant.waitForTimeout(1500);
+  await distant.waitForFunction(() => document.querySelector("#ticks")?.textContent === "3", null, { timeout: 20000 });
+  await distant.waitForTimeout(1000);
+  const rail = await distant.locator("#trilho").boundingBox();
+  await distant.mouse.move(rail.x + 10, rail.y + 5);
+  await distant.mouse.down();
+  await distant.mouse.move(rail.x + 60, rail.y + 5, { steps: 3 });
+  await distant.mouse.up();
+  await distant.waitForFunction(() => document.querySelector("#posicao").textContent === "60", null, { timeout: 8000 }).catch(() => {});
+  assert.equal(await distant.textContent("#posicao"), "60", "A drag that ends before the server answers must stop where the pointer was released");
+  for (const stay of [90, 110, 130]) {
+    await distant.hover("#dica");
+    await distant.waitForTimeout(stay);
+    await distant.mouse.move(900, 5);
+    await distant.waitForTimeout(1500);
+    assert.equal(await distant.textContent("#dica"), "fechada", `The pointer left after ${stay} ms, while the listeners were being replaced`);
+  }
   await distant.click("#cursor");
   await distant.keyboard.type("12345678", { delay: 50 });
   await distant.keyboard.press("Tab");

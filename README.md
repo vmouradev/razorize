@@ -485,7 +485,9 @@ const code = translator.emit("MinhaUi", "Library");
 
 O componente fica em `Library.For(services).<entry.id>`, com o `IServiceProvider` injetado na página, e é usado com `<JsNode Type="..." Props="..." />`. `issues` traz arquivo, linha e motivo de cada construção sem tradução. O trecho correspondente lança uma exceção quando é executado.
 
-Funções assíncronas, `Promise`, `this`, acessores, `BigInt`, datas e `Intl.NumberFormat` em inglês são traduzidos. Ainda não há tradução para classes e geradores.
+Funções assíncronas, `Promise`, `this`, acessores, `BigInt`, datas e `Intl.NumberFormat` em inglês são traduzidos. Classes também, com herança, campos privados, membros estáticos e `super`, assim como geradores, iteradores próprios e expressões regulares.
+
+Ainda não há tradução para geradores assíncronos, decorators, componentes React escritos como classe e classes que estendem uma classe do navegador, como `HTMLElement`. Um recurso do React que o runtime não oferece, como `lazy`, aparece em `issues`. `startTransition` e `useDeferredValue` aplicam a mudança na hora, sem adiar a renderização.
 
 Instruções soltas no topo de um módulo são executadas junto com a variável local que aparece primeiro nelas. As que não citam nenhuma variável do módulo são ignoradas.
 
@@ -500,7 +502,8 @@ Depois da renderização, `JsHost` executa em C# os efeitos, os `ref` e os handl
 - `createPortal` coloca o conteúdo no elemento de destino. Os eventos sobem pela árvore do React, exceto `mouseenter` e `mouseleave`.
 - Se a renderização precisa consultar o navegador, o componente mantém o resultado anterior até a resposta chegar.
 - As leituras do navegador são agrupadas: uma consulta traz os outros valores que costumam ser lidos em seguida. Esses valores são descartados a cada alteração na página.
-- Cada evento só começa depois que a página termina de responder ao anterior, com limite de 1 segundo.
+- Cada evento só começa depois que a página termina de responder ao anterior, com limite de 5 segundos.
+- Um listener de `mouseup`, `pointerup`, `touchend`, `keyup` ou movimento criado durante um evento também recebe os que ocorreram enquanto o servidor respondia. Assim, soltar o botão logo depois de apertar encerra o arraste. Dos movimentos, só o último é entregue.
 - Movimentos do ponteiro, medidas e animações dependem da latência da conexão com o servidor. Teclas pressionadas antes de o foco mudar no navegador vão para o elemento anterior.
 - Cada conexão de usuário tem sua própria cópia das variáveis de módulo do pacote original, como cada aba do navegador na versão React. A pré-renderização usa uma cópia separada, descartada ao fim da requisição.
 

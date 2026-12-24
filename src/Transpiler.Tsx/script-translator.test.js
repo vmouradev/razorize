@@ -22,6 +22,41 @@ Panel.title = "painel";
 Panel.nested = { deep: true };
 var Source;
 (function (Source) { Source["event"] = "evento"; Source["props"] = "prop"; })(Source || (Source = {}));
+class Shape {
+  static made = 0;
+  static #hidden = "oculto";
+  static { Shape.first = this.made + 1; }
+  static create(...args) { return new this(...args); }
+  static reveal() { return Shape.#hidden; }
+  sides = 0;
+  label = () => this.name + ":" + this.sides;
+  constructor(name = "forma") { this.name = name; Shape.made++; }
+  get title() { return this.name.toUpperCase(); }
+  set title(value) { this.name = value; }
+  area() { return 0; }
+  describe() { return \`\${this.name} \${this.area()}\`; }
+  toString() { return "<" + this.name + ">"; }
+}
+class Square extends Shape {
+  sides = 4;
+  #size;
+  constructor(size) { super("quadrado"); this.#size = size; this.kind = new.target.name; }
+  area() { return this.#size ** 2; }
+  grow() { this.#size += 1; this.#size++; return this.#twice(); }
+  #twice() { return this.#size * 2; }
+  get #half() { return this.#size / 2; }
+  half() { return this.#half; }
+  describe() { const read = () => super.describe(); return read() + "!" + super.title; }
+  static create(size) { return super.create(size); }
+  static is(item) { return #size in item; }
+}
+class Problem extends RangeError { constructor(message, code) { super(message); this.name = "Problem"; this.code = code; } }
+class Stack extends Array { top() { return this[this.length - 1]; } push(...items) { return super.push(...items.map(item => item * 2)); } }
+function Legacy(value) { if (!(this instanceof Legacy)) return new Legacy(value); this.value = value; }
+Legacy.prototype.read = function () { return this.value; };
+function* naturals(limit = Infinity) { let n = 0; try { while (n < limit) { const sent = yield n++; if (sent) n = sent; } return "fim"; } finally { closed.push(n); } }
+const closed = [];
+const [zero, one] = naturals();
 const registry = [];
 registry.push("um");
 for (const item of ["dois", "tres"]) registry.push(item);
@@ -63,6 +98,17 @@ export const cases = {
   dates: () => { const date = new Date("2026-01-02T03:04:05.678Z"); return [date.getTime(), date.toISOString(), new Date(date).getTime(), new Date("2026-01-02").getTime(), new Date("nada").getTime(), new Date(5) - new Date(2), typeof Date.now(), JSON.stringify({ date }), date instanceof Date]; },
   formatting: () => { const plain = new Intl.NumberFormat("en-US", { useGrouping: false, maximumFractionDigits: 20 }), fixed = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return [plain.format(1e21), plain.format(1.5e-7), fixed.format(1234567.005), fixed.format(-0.5), new Intl.NumberFormat("en-US").format(1234.5678)]; },
   failures: () => { const kinds = []; for (const make of [() => new Error("a"), () => new RangeError("b"), () => new TypeError("c")]) { const error = make(); kinds.push([error instanceof Error, error instanceof RangeError, String(error), error.name]); } try { null.x; } catch (error) { kinds.push(error instanceof Error); } return kinds; },
+  classes: () => { const shape = new Shape(), square = Square.create(3); square.title = "novo"; return [Shape.first, Shape.reveal(), shape.label(), shape.title, shape.describe(), String(shape), \`\${square}\`, square.label(), square.describe(), square.kind, square.grow(), square.half(), Object.keys(square), { ...square }.name, JSON.stringify(shape), "area" in square, square.hasOwnProperty("area"), Square.is(square), Square.is(shape), Square.name, square.constructor === Square, typeof Square]; },
+  heritage: () => { const square = new Square(1), problem = new Problem("ops", 7), stack = new Stack(); stack.push(1, 2); return [square instanceof Square, square instanceof Shape, new Shape() instanceof Square, problem instanceof Problem, problem instanceof RangeError, problem instanceof Error, problem instanceof TypeError, String(problem), problem.code, stack.top(), stack.length, Array.isArray(stack), stack instanceof Stack, [...stack], Object.getPrototypeOf(square) === Square.prototype, Object.getPrototypeOf(Square) === Shape]; },
+  expressions: () => { const field = "campo"; const Made = class Inner { static [field] = 1; [field + 1] = 2; [field]() { return Inner[field]; } }; const mix = Base => class extends Base { extra() { return "x" + super.area(); } }; class Mixed extends mix(Shape) {} const made = new Made(); return [Made.campo, made.campo1, made.campo(), new Mixed().extra(), new Mixed("m").name, new (class { n = 5; })().n]; },
+  results: () => { class Same { constructor(item) { if (item) return item; this.own = true; } } class Late extends Same { constructor(item) { const start = () => super(item); start(); this.late = true; } } const kept = {}; try { Same(); } catch (error) { kept.message = error.message; } return [new Same(kept) === kept, new Same().own, new Late(kept) === kept, kept, new Late().own]; },
+  legacy: () => { const own = new Legacy(3), bare = Legacy(4); const Dynamic = [Legacy, Map][0]; class Next extends Legacy { read() { return super.read() + 1; } } return [own.read(), bare.read(), own instanceof Legacy, new Dynamic(5).read(), new Next(6).read(), new Next(6) instanceof Legacy, new own.constructor(8).read(), Object.create(own).read()]; },
+  generators: () => { const start = [zero, one]; closed.length = 0; const run = naturals(3), steps = [run.next(), run.next(10), run.next(), run.next()]; const out = []; for (const n of naturals()) { if (n > 2) break; out.push(n); } const early = naturals(); early.next(); return [start, steps, out, [...naturals(3)], early.return("cedo"), early.next(), Math.max(...naturals(4)), closed, new Map([...naturals(2)].map(n => [n, n])).size]; },
+  delegation: () => { const log = []; function* inner() { try { log.push(yield 1); yield 2; } catch (error) { log.push(error.message); yield "tratado"; } finally { log.push("fecha"); } return "valor"; } function* outer() { log.push(yield* inner()); yield* [7, 8]; yield* "ab"; } const first = outer(); const got = [first.next(), first.next("enviado"), first.throw(new Error("falha")), first.next(), first.next()]; const second = outer(); second.next(); got.push(second.return("r"), second.next()); try { outer().throw(new Error("antes")); } catch (error) { got.push(error.message); } return [got, log, [...outer()]]; },
+  iterables: () => { const range = { from: 1, to: 3, *[Symbol.iterator]() { for (let n = this.from; n <= this.to; n++) yield n; } }; class List { items = [4, 5]; [Symbol.iterator]() { let index = 0; return { next: () => index < this.items.length ? { value: this.items[index++], done: false } : { value: undefined, done: true } }; } } const map = new Map([["a", 1], ["b", 2]]); const [head, ...tail] = range; const [[key]] = map; let last; [, last] = new Set([8, 9]); const entries = [7, 8].entries(); return [[...range], Array.from(new List()), head, tail, key, last, map.keys().next().value, [...map.values()], Array.from(map.entries()), entries.next(), entries.next().value, entries.next().done, typeof [][Symbol.iterator], typeof ({})[Symbol.iterator], new Set(range).size, "é!"[Symbol.iterator]().next()]; },
+  patterns: () => { const out = [], search = /(\\w)(\\d)?/g; let found; while ((found = search.exec("a1 b")) !== null) out.push([found[0], found[2], found.index, search.lastIndex]); const sticky = /b/y; sticky.lastIndex = 1; const named = "2026-12".match(/(?<ano>\\d+)-(?<mes>\\d+)/).groups;
+    return [out, search.lastIndex, sticky.test("abc"), sticky.lastIndex, sticky.test("abc"), named.ano, [..."a1b22".matchAll(/[a-z](\\d+)/g)].map(item => [item[1], item.index]), "a\\n".replace(/a$/, "x"), "a\\nb".replace(/^b$/m, "x"), "é b".split(/\\b/), "a1b".split(/(\\d)|(x)/), "abc".split(/(?:)/), "".split(/x/), ",a,".split(/,/), /^[\\w-.]+$/.test("a-.b"), "ação".normalize("NFD").replace(/\\p{M}/gu, ""), /a.c/s.test("a\\nc"), /a.c/.test("a\\rc"), /[^]/.test("\\n"), "٣".search(/\\d/), String(/a\\/b/gi), /x/gi.flags, new RegExp(/x/g).global, "a.b".match(".").index, Math.hypot(3, 4), Number.isSafeInteger(2 ** 53)]; },
+  json: () => { const data = { a: 1, b: [1, { c: "x" }], d: [], e: {}, f: undefined, g: () => 1 }; return [JSON.stringify(data, null, 2), JSON.stringify(data, null, "--"), JSON.stringify(data, ["b", "c"]), JSON.stringify(data, (key, value) => typeof value === "number" ? value + 1 : value), JSON.stringify([undefined, NaN], null, 1), String(JSON.stringify(undefined)), JSON.stringify({ at: { toJSON: key => "k" + key } })]; },
   encoding: () => [encodeURI("a b/é?x=1&y"), encodeURIComponent("a b/é?x=1&y'(z)!*")]
 };
 const wait = (value, times = 1) => times ? Promise.resolve().then(() => wait(value, times - 1)) : value;
@@ -116,24 +162,24 @@ test("constructs without a translation are reported with file and line", t => {
   const root = mkdtempSync(join(tmpdir(), "script-translator-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, "index.mjs");
-  writeFileSync(file, `import { gone } from "absent";
+  writeFileSync(file, `import { gone } from "absent"; import { Component } from "react";
 export async function* load() { yield 1; }
 export function* steps() { yield 1; }
-export const self = () => { class Own {} return 1; };
+export const self = () => { class Own extends Component {} return 1; };
 export const made = () => new Widget();
 export const used = () => gone();
 export const late = () => { const out = []; for (let i = 0; i < 2; i++) { out.push(() => i); i += 0; } return out; };
 export const swap = () => new Date().getDay();
 export const probe = () => typeof ausente !== "undefined" ? ausente : 1;
-export const fine = () => self;
+export const fine = () => self; export const lazy = () => Component;
 export const { a: [deep], ...others } = { a: [1], b: 2 };`);
   const translator = createTranslator();
   const issues = name => translator.reach(translator.add(file, name)).flatMap(item => item.issues.map(({ line, message }) => `${line} ${message}`));
-  assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "probe", "fine", "deep", "others"].map(issues), [
-    ["2 Generator functions cannot be translated."], ["3 Generator functions cannot be translated."],
-    ["4 ClassDeclaration cannot be translated."], ["5 NewExpression cannot be translated."], ["6 Package 'absent' is not available."],
-    ["7 A function inside this loop captures its counter."], [], [], ["4 ClassDeclaration cannot be translated."],
-    ["11 This module-level destructuring cannot be translated."], ["11 This module-level destructuring cannot be translated."]
+  assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "probe", "fine", "deep", "others", "lazy"].map(issues), [
+    ["2 Async generator functions cannot be translated."], [],
+    ["4 React class components cannot be translated."], ["5 Name 'Widget' is not available."], ["6 Package 'absent' is not available."],
+    ["7 A function inside this loop captures its counter."], [], [], ["4 React class components cannot be translated."],
+    ["11 This module-level destructuring cannot be translated."], ["11 This module-level destructuring cannot be translated."], ["10 React 'Component' is not available."]
   ]);
   assert.equal(translator.add(file, "nothing"), null);
 });

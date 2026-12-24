@@ -42,9 +42,35 @@ public static class JsRender
                 builder.AddComponentParameter(3, "ChildContent", fragment);
                 builder.CloseComponent();
                 return;
-            case JsArray or JsMap: foreach (object? item in Js.Each(value)) { builder.OpenRegion(2); Value(builder, item, scope); builder.CloseRegion(); } return;
+            case JsArray or JsMap: Items(builder, Js.Each(value), scope); return;
+            case JsElement { Key: null } element when ReferenceEquals(element.Type, JsReact.Fragment): Value(builder, element.Props.Read("children"), scope); return;
             case JsElement element: Element(builder, element, scope); return;
             default: throw Js.Error("Objects are not valid as a React child");
+        }
+    }
+
+    static void Items(RenderTreeBuilder builder, IEnumerable<object?> items, JsScope? scope)
+    {
+        HashSet<(object?, object?)> keys = [];
+        foreach (object? item in items)
+        {
+            if (item is JsElement { Key: not null, Type: string or JsFunction } keyed && keys.Add((keyed.Type, keyed.Key)))
+            {
+                Element(builder, keyed, scope);
+                continue;
+            }
+
+            builder.OpenRegion(2);
+            if (item is JsElement element)
+            {
+                Element(builder, element, scope);
+            }
+            else
+            {
+                Value(builder, item, scope);
+            }
+
+            builder.CloseRegion();
         }
     }
 
@@ -69,11 +95,7 @@ public static class JsRender
         if (element.Type is JsFunction)
         {
             builder.OpenComponent<JsNode>(5);
-            if (element.Key is not null)
-            {
-                builder.SetKey((element.Type, element.Key));
-            }
-
+            builder.SetKey((element.Type, element.Key));
             builder.AddComponentParameter(6, "Type", element.Type);
             builder.AddComponentParameter(7, "Props", element.Props);
             builder.AddComponentParameter(8, "Scope", scope);
@@ -111,7 +133,7 @@ public static class JsRender
         builder.OpenElement(9, tag);
         if (element.Key is not null && owner is null)
         {
-            builder.SetKey(element.Key);
+            builder.SetKey((tag, element.Key));
         }
 
         bool isConcealing = JsScope.IsConcealing(scope);

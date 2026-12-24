@@ -14,6 +14,7 @@ public sealed class JsTag : ComponentBase, IDisposable
     object? typed;
     int typing;
     string? trackedId;
+    string? shown;
 
     [Inject] private IServiceProvider Services { get; set; } = default!;
     [Parameter] public JsElement? Element { get; set; }
@@ -64,6 +65,9 @@ public sealed class JsTag : ComponentBase, IDisposable
 
     internal void Capture(ElementReference value) => reference = value;
 
+    public override Task SetParametersAsync(ParameterView parameters) => Host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Element)), Element)
+        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? Task.CompletedTask : base.SetParametersAsync(parameters);
+
     protected override void OnInitialized() => Host = JsHost.For(Services);
 
     protected override void BuildRenderTree(RenderTreeBuilder builder) => JsRender.Within(Path, () => JsRender.Tag(builder, Element!, Scope, this));
@@ -87,12 +91,24 @@ public sealed class JsTag : ComponentBase, IDisposable
             _ = Host.Schedule(0, Path, () => Host.TrackTyping(field));
         }
 
+        if (Element!.Type is "textarea" && trackedId is not null)
+        {
+            string value = Text(Element.Props.Read("value"));
+            if (typing == 0 && shown is not null && shown != value)
+            {
+                JsRemote field = Node!;
+                _ = Host.Schedule(0, Path, () => Host.SettleTyping(field, value));
+            }
+
+            shown = value;
+        }
+
         if (reference.Id != attachedId)
         {
             captured.Clear();
         }
 
-        string[] captures = Element!.Props.Names().Where(name => JsEvents.IsCapture(name) && Element.Props.Read(name) is JsFunction && captured.Add(name)).ToArray();
+        string[] captures = Element!.Props.Names().Where(name => (JsEvents.IsCapture(name) || JsEvents.IsNative(name)) && Element.Props.Read(name) is JsFunction && captured.Add(name)).ToArray();
         Task listening = captures.Length == 0 ? Task.CompletedTask : Host.Schedule(3, Path, () => Array.ForEach(captures, Listen));
         Task attaching = AttachAsync(Element.Props.Read("ref"));
         return listening.IsCompleted ? attaching : listening;
@@ -107,7 +123,7 @@ public sealed class JsTag : ComponentBase, IDisposable
         }
 
         return Js.Undefined;
-    }), new JsObject().P("capture", true)]);
+    }), new JsObject().P("capture", JsEvents.IsCapture(name))]);
 
     Task AttachAsync(object? target)
     {

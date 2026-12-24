@@ -22,10 +22,15 @@ public sealed class JsHost
     readonly ConditionalWeakTable<JsFunction, object> functionIds = [];
     readonly Dictionary<string, object?> globals = [];
     readonly JsReads reads = new();
+    readonly Dictionary<(int Id, string Type, string Target), int> removed = [];
+    readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
+    object? since;
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
     TaskCompletionSource rendered = new();
-    Task events = Task.CompletedTask;
+    readonly List<(double Order, TaskCompletionSource Turn)> waiting = [];
+    bool isHandling;
+    bool isFocusMoved;
     readonly HashSet<JsTag> radios = [];
     readonly Dictionary<double, CancellationTokenSource> timers = [];
     readonly SynchronizationContext? context = SynchronizationContext.Current;
@@ -117,20 +122,37 @@ public sealed class JsHost
         }
     }
 
-    public async Task HandleAsync(Action body)
+    public async Task HandleAsync(Action body, object? moment = null, double order = double.PositiveInfinity, bool isAhead = false)
     {
-        Task previous = events;
-        TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        events = turn.Task;
-        await previous;
+        if (isHandling)
+        {
+            TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int index = isAhead ? waiting.FindIndex(item => item.Order > order) : -1;
+            waiting.Insert(index < 0 ? waiting.Count : index, (order, turn));
+            await turn.Task;
+        }
+
+        isHandling = true;
+        since = moment;
+        isFocusMoved = false;
         try
         {
             await RunAsync(body);
-            await SettleAsync(Environment.TickCount64 + 1000);
+            await SettleAsync(Environment.TickCount64 + 5000);
         }
         finally
         {
-            turn.SetResult();
+            since = null;
+            if (waiting.Count == 0)
+            {
+                isHandling = false;
+            }
+            else
+            {
+                TaskCompletionSource next = waiting[0].Turn;
+                waiting.RemoveAt(0);
+                next.SetResult();
+            }
         }
     }
 
@@ -283,9 +305,16 @@ public sealed class JsHost
             ("window", "window" or "self") or ("document", "defaultView") => Remote("window", []),
             ("window", "ownerDocument") => Js.Undefined,
             ("window", "document") => Remote("document", []),
+            ("document", "activeElement") when Pressed() is { } pressed => pressed,
             (_, "ownerDocument") when target.IsKind("Element") => Remote("document", []),
             _ => Fetch(target, "get\0" + name)
         };
+    JsRemote? Pressed() => current is null || isFocusMoved ? null : since switch
+    {
+        "keydown" => LastEvent("keydown")?.Read("target") as JsRemote,
+        JsRemote source when source.Cache.GetValueOrDefault("type") is "keydown" => source.Cache.GetValueOrDefault("target") as JsRemote,
+        _ => null
+    };
     public object? Has(JsRemote target, string name) => Fetch(target, "has\0" + name);
     public void Write(JsRemote target, string name, object? value) => Queue(new("set", target.Id, name, [Pack(value)], false));
     public void Open(string slot, JsRemote target) => Queue(new("open", target.Id, slot, [], false));
@@ -333,6 +362,27 @@ public sealed class JsHost
             return Fetch(target, JsReads.CallKey(name, PackAll(this, args)));
         }
 
+        isFocusMoved |= name is "focus" or "blur" or "click";
+        if (name is "addEventListener" or "removeEventListener" && Js.Arg(args, 1) is JsFunction listener)
+        {
+            object?[] packed = PackAll(this, args);
+            (int Id, string Type, string Target) key = (IdOf(listener), Js.Str(args[0]), target.Id);
+            List<Listener> known = listeners.TryGetValue((key.Type, key.Target), out List<Listener>? own) ? own : listeners[(key.Type, key.Target)] = [];
+            if (name == "removeEventListener")
+            {
+                _ = known.RemoveAll(item => item.Id == key.Id);
+                removed[key] = ++serial;
+            }
+            else if (known.TrueForAll(item => item.Id != key.Id))
+            {
+                _ = removed.Remove(key);
+                known.Add(new(key.Id, ++serial, listener, Js.Arg(args, 2) is JsObject options && options.Read("once") is true, []));
+            }
+
+            Queue(name == "addEventListener" ? new("listen", target.Id, name, [since is JsRemote ? Pack(since) : since, .. packed], false) : new("call", target.Id, name, packed, false));
+            return Js.Undefined;
+        }
+
         if (!silent.Contains(name))
         {
             return Request(new("call", target.Id, name, PackAll(this, args), true));
@@ -366,7 +416,7 @@ public sealed class JsHost
             "window" or "globalThis" => Remote("window", ["Window", "EventTarget"]),
             "document" => Remote("document", ["HTMLDocument", "Document", "Node", "EventTarget"]),
             "setTimeout" => Js.Fn(name, args => Delay(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
-            "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], 16, [Environment.TickCount64 * 1d])),
+            "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], 16, [Environment.TickCount64 * 1d], since is not null)),
             "clearTimeout" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
             _ when char.IsUpper(name[0]) && name is not ("CSS" or "URL") => Js.Fn(name, _ => throw Js.Error($"Class constructor {name} cannot be invoked without 'new'")),
             "URL" => Remote("window/URL", []),
@@ -374,7 +424,7 @@ public sealed class JsHost
         };
     }
 
-    double Delay(object? body, double time, object?[] args)
+    double Delay(object? body, double time, object?[] args, bool isAhead = false)
     {
         double id = ++serial;
         CancellationTokenSource source = new();
@@ -387,8 +437,12 @@ public sealed class JsHost
         {
             try
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, time)), source.Token);
-                await HandleAsync(() => { if (Cancel(id) is true) { _ = Js.Call(body, args); } });
+                if (!isAhead)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, time)), source.Token);
+                }
+
+                await HandleAsync(() => { if (Cancel(id) is true) { _ = Js.Call(body, args); } }, null, double.NegativeInfinity, isAhead);
             }
             catch (OperationCanceledException)
             {
@@ -396,7 +450,19 @@ public sealed class JsHost
             }
         }
 
-        Defer(() => { Post(Start); return Task.CompletedTask; });
+        Defer(() =>
+        {
+            if (isAhead)
+            {
+                Start(null);
+            }
+            else
+            {
+                Post(Start);
+            }
+
+            return Task.CompletedTask;
+        });
         return id;
     }
 
@@ -435,23 +501,96 @@ public sealed class JsHost
         }
 
         TaskCompletionSource done = new();
-        Post(async _ =>
+        if (SynchronizationContext.Current is null)
+        {
+            Post(_ => Run());
+        }
+        else
+        {
+            Run();
+        }
+
+        return done.Task;
+
+        async void Run()
         {
             try
             {
-                await HandleAsync(() => function.Body(args.Select(item => Unpack(item, null)).ToArray()));
+                object?[] values = args.Select(item => Unpack(item, null)).ToArray();
+                JsRemote? source = values.FirstOrDefault() as JsRemote;
+                object? target = source?.Cache.GetValueOrDefault("currentTarget");
+                await HandleAsync(() =>
+                {
+                    if (target is not JsRemote owner)
+                    {
+                        _ = function.Body(values);
+                        return;
+                    }
+
+                    _ = source!.P("currentTarget", owner);
+                    foreach (JsFunction receiver in Receivers(id, function, source!, owner))
+                    {
+                        _ = receiver.Body(values);
+                    }
+                }, source, source?.Cache.GetValueOrDefault("arrival") as double? ?? double.PositiveInfinity, source?.Cache.GetValueOrDefault("isLate") is true);
                 done.SetResult();
             }
             catch (Exception error)
             {
                 done.SetException(error);
             }
-        });
-        return done.Task;
+        }
     }
 
     [JSInvokable]
-    public void Release(int id) => functions.TryRemove(id, out _);
+    public void Release(int id)
+    {
+        _ = functions.TryRemove(id, out _);
+        Post(_ =>
+        {
+            foreach ((int Id, string Type, string Target) key in removed.Keys.Where(item => item.Id == id).ToArray())
+            {
+                _ = removed.Remove(key);
+            }
+
+            foreach ((string Type, string Target) key in listeners.Keys.ToArray())
+            {
+                _ = listeners[key].RemoveAll(item => item.Id == id);
+                if (listeners[key].Count == 0)
+                {
+                    _ = listeners.Remove(key);
+                }
+            }
+        });
+    }
+
+    JsFunction[] Receivers(int id, JsFunction function, JsRemote source, JsRemote target)
+    {
+        string type = Js.Str(source.Cache.GetValueOrDefault("type"));
+        List<Listener> known = listeners.GetValueOrDefault((type, target.Id)) ?? [];
+        if (!removed.TryGetValue((id, type, target.Id), out int moment))
+        {
+            Listener? own = known.Find(item => item.Id == id);
+            if (own is { IsOnce: true })
+            {
+                _ = known.Remove(own);
+            }
+
+            return own?.Seen.Contains(source.Id) is true ? [] : [function];
+        }
+
+        Listener[] successors = known.Where(item => item.Order > moment && item.Seen.Add(source.Id)).ToArray();
+        foreach (Listener item in successors.Where(item => item.IsOnce))
+        {
+            _ = Call(target, "removeEventListener", [type, item.Function]);
+        }
+
+        return successors.Select(item => item.Function).ToArray();
+    }
+
+    sealed record Listener(int Id, int Order, JsFunction Function, bool IsOnce, HashSet<string> Seen);
+
+    int IdOf(JsFunction function) => (int)functionIds.GetValue(function, _ => ++serial);
 
     object? Pack(object? value)
     {
@@ -461,7 +600,7 @@ public sealed class JsHost
             case double number when !double.IsFinite(number): return new { n = Js.Str(value) };
             case JsRemote remote: return new { h = remote.Id };
             case JsFunction function:
-                int id = (int)functionIds.GetValue(function, _ => ++serial);
+                int id = IdOf(function);
                 functions[id] = function;
                 return new { f = id, p = function.IsPreventing, s = function.IsStopping };
             case JsArray list: return new { a = list.Items.Select(Pack).ToArray() };

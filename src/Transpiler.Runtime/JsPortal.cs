@@ -15,14 +15,19 @@ public sealed class JsPortal : ComponentBase, IDisposable
     [Parameter] public JsScope? Scope { get; set; }
     [Parameter] public string Path { get; set; } = "";
 
+    public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Content)), Content) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Target)), Target)
+        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? Task.CompletedTask : base.SetParametersAsync(parameters);
+
     protected override void OnInitialized() => host = JsHost.For(Services);
 
     protected override void BuildRenderTree(RenderTreeBuilder builder)
     {
         builder.OpenElement(0, "script-portal");
         builder.AddAttribute(1, "hidden", true);
-        builder.AddElementReferenceCapture(2, value => slot = value);
+        builder.OpenElement(2, "foreignObject");
+        builder.AddElementReferenceCapture(3, value => slot = value);
         JsRender.Within(Path, () => JsRender.Value(builder, Content, Scope));
+        builder.CloseElement();
         builder.CloseElement();
     }
 
