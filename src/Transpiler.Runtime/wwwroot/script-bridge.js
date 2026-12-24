@@ -9,6 +9,24 @@ const starts = new WeakMap();
 const ends = new WeakMap();
 const activeAtBlur = new WeakMap();
 window.addEventListener("blur", event => activeAtBlur.set(event, document.activeElement), true);
+
+// A server render can move the clicked element after the browser's last
+// pointer hit test. Give it a frame after layout to update :hover and leave events.
+const afterClick = new MutationObserver(() => {
+  afterClick.disconnect();
+  requestAnimationFrame(() => requestAnimationFrame(() => {}));
+});
+function watchPointerLayout() {
+  afterClick.disconnect();
+  if (document.body?.matches(":hover")) {
+    afterClick.observe(document.body, { childList: true, subtree: true });
+  }
+}
+// The first interaction can itself load this module.
+watchPointerLayout();
+window.addEventListener("click", watchPointerLayout, true);
+window.addEventListener("pointerout", () => afterClick.disconnect(), true);
+
 const nativePath = Event.prototype.composedPath;
 const paths = new WeakMap();
 const typing = new WeakMap();
