@@ -54,7 +54,7 @@ public static class JsRender
         HashSet<(object?, object?)> keys = [];
         foreach (object? item in items)
         {
-            if (item is JsElement { Key: not null, Type: string or JsFunction } keyed && keys.Add((keyed.Type, keyed.Key)))
+            if (item is JsElement { Key: not null, Type: string or JsFunction or JsContext } keyed && keys.Add((keyed.Type, keyed.Key)))
             {
                 Element(builder, keyed, scope);
                 continue;
@@ -79,7 +79,19 @@ public static class JsRender
         object? children = element.Props.Read("children");
         if (ReferenceEquals(element.Type, JsReact.Fragment)) { builder.OpenRegion(3); Value(builder, children, scope); builder.CloseRegion(); return; }
         if (ReferenceEquals(element.Type, JsReact.Activity)) { builder.OpenRegion(4); Value(builder, children, new(JsReact.Visibility, element.Props.Read("mode") is "hidden" ? "hidden" : "visible", scope)); builder.CloseRegion(); return; }
-        if (element.Type is JsContext context) { builder.OpenRegion(4); Value(builder, children, new(context, element.Props.Read("value"), scope)); builder.CloseRegion(); return; }
+        if (element.Type is JsContext context)
+        {
+            builder.OpenComponent<JsProvider>(29);
+            builder.SetKey((element.Type, element.Key));
+            builder.AddComponentParameter(30, "Context", context);
+            builder.AddComponentParameter(31, "Value", element.Props.Read("value"));
+            builder.AddComponentParameter(32, "Content", children);
+            builder.AddComponentParameter(33, "Scope", scope);
+            builder.AddComponentParameter(34, "Path", Next());
+            builder.CloseComponent();
+            return;
+        }
+
         if (ReferenceEquals(element.Type, JsReact.Portal))
         {
             builder.OpenComponent<JsPortal>(24);

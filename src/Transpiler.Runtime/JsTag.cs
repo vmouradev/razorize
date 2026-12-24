@@ -66,7 +66,7 @@ public sealed class JsTag : ComponentBase, IDisposable
     internal void Capture(ElementReference value) => reference = value;
 
     public override Task SetParametersAsync(ParameterView parameters) => Host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Element)), Element)
-        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? Task.CompletedTask : base.SetParametersAsync(parameters);
+        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? JsCell.Spread(Scope, Path) : base.SetParametersAsync(parameters);
 
     protected override void OnInitialized() => Host = JsHost.For(Services);
 

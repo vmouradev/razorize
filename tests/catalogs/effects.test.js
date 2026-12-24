@@ -131,6 +131,11 @@ const Balloon = () => { const [target, setTarget] = useState(null); useEffect(()
 const Mode = createContext("a");
 const Still = () => { const count = useRef(0); count.current++; return jsx("output", { id: "parado", children: count.current }); };
 const Reader = () => jsx("output", { id: "contexto", children: useContext(Mode) });
+const Supply = createContext(null);
+const Leaf = () => jsx("output", { id: "folha", children: useContext(Supply).count });
+const Between = () => { const count = useRef(0); count.current++; return jsxs("p", { children: [jsx("output", { id: "meio", children: count.current }), jsx(Leaf, {})] }); };
+const Entry = ({ id }) => jsx("li", { children: useContext(Supply).names[id].toUpperCase() });
+const Supplier = ({ children }) => { const [count, setCount] = useState(0), names = count > 1 ? { a: "x" } : { a: "x", b: "y" }; return jsxs("div", { style: { position: "fixed", top: 0, right: 0 }, children: [jsx("button", { id: "fornecer", onClick: () => setCount(count + 1), children: count }), jsxs(Supply, { value: { count, names }, children: [children, jsx("ul", { id: "nomes", children: Object.keys(names).map(id => jsx(Entry, { id }, id)) })] })] }); };
 const Frame = ({ still, reader }) => { const [count, setCount] = useState(0); return jsxs("div", { children: [jsx("button", { id: "refazer", onClick: () => setCount(count + 1), children: count }), still, jsx(Mode, { value: count > 1 ? "b" : "a", children: reader })] }); };
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
@@ -168,7 +173,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Supplier, { children: jsx(Between, {}) }), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -259,6 +264,7 @@ test("translated effects, refs and events act on the browser like the original",
     await page.focus("#na-camada"); await page.keyboard.press("a"); await page.waitForTimeout(300); await page.keyboard.press("b"); await read("target of each listener");
     await page.click("#demorar"); await read("timer after a slow render");
     for (const turn of [1, 2]) { await page.click("#refazer"); await read(`children kept by the parent ${turn}`); }
+    for (const turn of [1, 2, 3]) { await page.click("#fornecer"); await read(`context reaches only its readers ${turn}`); }
     await page.focus("#segura-1"); await page.keyboard.press("Tab"); await page.keyboard.press("Tab"); await read("focus when pressed");
     await page.click("#abrir"); await read("outside open");
     await page.focus("#um"); await page.keyboard.press("ArrowDown"); await read("outside arrow");

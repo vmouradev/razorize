@@ -16,7 +16,7 @@ public sealed class JsPortal : ComponentBase, IDisposable
     [Parameter] public string Path { get; set; } = "";
 
     public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Content)), Content) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Target)), Target)
-        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? Task.CompletedTask : base.SetParametersAsync(parameters);
+        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? JsCell.Spread(Scope, Path) : base.SetParametersAsync(parameters);
 
     protected override void OnInitialized() => host = JsHost.For(Services);
 
