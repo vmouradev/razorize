@@ -21,8 +21,10 @@ public sealed class JsPortal : ComponentBase, IDisposable
     {
         builder.OpenElement(0, "script-portal");
         builder.AddAttribute(1, "hidden", true);
-        builder.AddElementReferenceCapture(2, value => slot = value);
+        builder.OpenElement(2, "foreignObject");
+        builder.AddElementReferenceCapture(3, value => slot = value);
         JsRender.Within(Path, () => JsRender.Value(builder, Content, Scope));
+        builder.CloseElement();
         builder.CloseElement();
     }
 

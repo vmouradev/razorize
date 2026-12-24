@@ -127,6 +127,7 @@ const Hint = () => {
   }, [open]);
   return jsx("output", { id: "dica", ref: box, style: { display: "block", width: 100, height: 20 }, children: open ? "aberta" : "fechada" });
 };
+const Balloon = () => { const [target, setTarget] = useState(null); useEffect(() => setTarget(document.body), []); return jsx("svg", { id: "desenho", width: 20, height: 20, children: jsxs("g", { children: [jsx("circle", { r: 5 }), target && createPortal(jsx("div", { id: "balao", onClick: () => {}, style: { width: 30, height: 10 }, children: "balao" }), target)] }) }); };
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
@@ -163,7 +164,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -230,7 +231,7 @@ test("translated effects, refs and events act on the browser like the original",
       await page.evaluate(() => document.body.removeAttribute("data-log"));
     };
     const snapshot = () => page.evaluate(() => { const log = ["ih ", "ced0 "].reduce((text, late) => text?.includes(late) ? text.replace(late, "") + late : text, document.body.getAttribute("data-log"));
-        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, area: document.querySelector("#arrumar").value, checked: document.querySelector("#fixo-x").checked,
+        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, area: document.querySelector("#arrumar").value, balloon: [document.querySelector("#balao")?.namespaceURI, document.querySelector("#balao")?.offsetWidth, document.querySelector("#desenho circle")?.namespaceURI], checked: document.querySelector("#fixo-x").checked,
           portal: document.querySelector("#destino")?.innerHTML.replace(/<script-portal.*?<\/script-portal>|<!--.*?-->| _bl_[^ >]*| style="[^"]*"/g, ""), outside: [...document.body.children].filter(item => item.id).map(item => item.id).filter(id => id !== "root"), kept: [...document.querySelectorAll("#fora > div")].map(item => [item.offsetWidth, item.offsetHeight, getComputedStyle(item).color].join()), nested: document.querySelector("#dentro")?.parentNode === document.body }; });
     await page.goto(url);
     await page.waitForSelector("main", { timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output].join("\n")); });
