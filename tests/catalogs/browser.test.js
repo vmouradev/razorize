@@ -206,3 +206,68 @@ export function App() {
     await page.close();
   }
 });
+
+test("a controlled field resets to the latest committed value", { timeout: 180000 }, async t => {
+  const source = `import { useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [value, setValue] = useState("initial");
+  return jsxs("form", { children: [
+    jsx("input", { value, onChange: event => setValue(event.target.value.toUpperCase()) }),
+    jsx("button", { type: "button", onClick: () => setValue("changed"), children: "Change" }),
+    jsx("output", { children: value })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "controlled-reset", source);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    const input = page.locator("input");
+    await input.waitFor();
+    const check = async value => {
+      await page.waitForFunction(expected => document.querySelector("output").textContent === expected && document.querySelector("input").defaultValue === expected, value, { timeout: 5000 });
+      assert.deepEqual(await input.evaluate(field => [field.value, field.defaultValue, field.getAttribute("value")]), [value, value, value]);
+    };
+    await check("initial");
+    await page.click("button");
+    await check("changed");
+    await input.fill("edited");
+    await check("EDITED");
+    await input.evaluate(field => { field.value = "temporary"; field.form.reset(); });
+    assert.equal(await input.inputValue(), "EDITED");
+    await page.close();
+  }
+});
+
+test("useId is stable within a page and independent across browser sessions", { timeout: 180000 }, async t => {
+  const source = `import { useId, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+function Field({ label }) {
+  const id = useId();
+  return jsxs("div", { children: [jsx("label", { htmlFor: id, children: label }), jsx("input", { id })] });
+}
+export function App() {
+  const [label, setLabel] = useState("Before");
+  return jsxs("main", { children: [
+    jsx("button", { onClick: () => setLabel("After"), children: "Update" }),
+    Array.from({ length: 34 }, (_, key) => jsx(Field, { label }, key))
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "field-ids", source);
+  async function read(url) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.locator("input").nth(33).waitFor();
+    const ids = () => page.locator("label").evaluateAll(labels => labels.map(label => label.control?.id));
+    const initial = await ids();
+    assert.equal(new Set(initial).size, 34);
+    await page.click("button");
+    await page.locator("label").filter({ hasText: "After" }).nth(33).waitFor();
+    assert.deepEqual(await ids(), initial);
+    await page.close();
+    return initial;
+  }
+  const expected = await read(react);
+  assert.deepEqual(await read(address), expected);
+  assert.deepEqual(await read(address), expected);
+});

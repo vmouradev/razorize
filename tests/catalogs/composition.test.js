@@ -599,6 +599,7 @@ test("the converted HTML catalog keeps names, themes, styles and one event per a
     });
     await blazor.goto(await host.url, { waitUntil: "networkidle" });
     await blazor.evaluate(() => { document.documentElement.lang = "pt-BR"; });
+    await Promise.all([reference, blazor].map(page => page.locator('main article button[aria-expanded="false"]').waitFor()));
     const press = async (page, key, expected) => {
       await page.locator("main button").focus();
       await page.keyboard.press(key);
