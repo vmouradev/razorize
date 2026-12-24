@@ -83,7 +83,7 @@ public static partial class Js
             {
                 "call" => function.Run(Arg(args, 0), args.Skip(1).ToArray()),
                 "apply" => function.Run(Arg(args, 0), args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
-                _ => Fn("bound", rest => function.Run(Arg(args, 0), [.. args.Skip(1), .. rest]))
+                _ => Fn("bound", rest => function.Run(Arg(args, 0), [.. args.Skip(1), .. rest]), Math.Max(0, function.Length - Math.Max(0, args.Length - 1)))
             },
             _ => Fail(name)
         };
@@ -334,7 +334,7 @@ public static partial class Js
 
         if (item is JsRemote)
         {
-            _ = Set(item, key, source.Read("value"));
+            item.Fields[key] = source.Read("get") is JsFunction getter ? getter.Run(item, None) : source.Read("value");
         }
         else
         {

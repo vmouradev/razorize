@@ -61,7 +61,7 @@ public sealed class JsEvent : JsObject
             return base.Read(key);
         }
 
-        JsRemote? native = JsHost.Current?.LastEvent(type);
+        JsRemote? native = JsHost.Current?.LastEvent(type, base.Read("currentTarget") as JsRemote);
         object? value = key == "nativeEvent" ? native ?? (object)this : native?.Read(key) ?? (key == "target" ? base.Read("currentTarget") : key == "relatedTarget" ? null : Js.Undefined);
         _ = P(key, value);
         return value;

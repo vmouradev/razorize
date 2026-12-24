@@ -10,6 +10,8 @@ const ends = new WeakMap();
 const nativePath = Event.prototype.composedPath;
 const paths = new WeakMap();
 const typing = new WeakMap();
+const history = new Map();
+const historyLimit = 20;
 const recent = new Map([...["mousemove", "pointermove", "touchmove"].map(type => [type, 1]), ...["mouseup", "pointerup", "pointercancel", "touchend", "touchcancel", "keyup"].map(type => [type, 20])].map(([type, limit]) => [type, { limit, events: [] }]));
 const arrivals = new WeakMap();
 let arrival = 0;
@@ -247,7 +249,7 @@ const groupOf = value => value === window ? "window" : value === document ? "doc
 export function connect(host, events) {
   for (const type of events) {
     window.addEventListener(type, event => { arrivals.set(event, ++arrival); if (portals.size) event.composedPath = reactPath; }, { capture: true, passive: true });
-    document.addEventListener(type, event => { last.set(type, event); pathOf(event); }, { capture: true, passive: true });
+    document.addEventListener(type, event => { last.set(type, event); pathOf(event); history.set(type, [...(history.get(type) ?? []).slice(1 - historyLimit), event]); }, { capture: true, passive: true });
   }
   for (const [type, { limit, events }] of recent) window.addEventListener(type, event => { if (!arrivals.has(event)) arrivals.set(event, ++arrival); events.push(event); if (events.length > limit) events.shift(); pathOf(event); }, { capture: true, passive: true });
   const callbacks = new Map();
@@ -343,7 +345,7 @@ export function connect(host, events) {
   }
 
   function apply({ kind, id, name, args }) {
-    if (kind === "event") return last.get(name);
+    if (kind === "event") return history.get(name)?.findLast(event => pathOf(event).includes(find(id))) ?? last.get(name);
     if (kind === "open") return openPortal(name, find("b" + name), find(id));
     if (kind === "close") return closePortal(name);
     if (kind === "track") return trackTyping(find(id));

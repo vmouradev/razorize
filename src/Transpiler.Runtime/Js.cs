@@ -13,9 +13,9 @@ public static partial class Js
 
     public static JsObject Obj() => new();
     public static object? Arr(object?[] items) => new JsArray([.. items]);
-    public static object? Fn(string name, Func<object?[], object?> body) => new JsFunction(name, body);
-    public static object? Fn(string name, bool isPreventing, bool isStopping, Func<object?[], object?> body) => new JsFunction(name, body) { IsPreventing = isPreventing, IsStopping = isStopping };
-    public static object? Fn(string name, bool isPreventing, bool isStopping, Func<object?, object?[], object?> body) => new JsFunction(name, args => body(Undefined, args)) { Receiver = body, IsPreventing = isPreventing, IsStopping = isStopping };
+    public static object? Fn(string name, Func<object?[], object?> body, int length = 0) => new JsFunction(name, body) { Length = length };
+    public static object? Fn(string name, bool isPreventing, bool isStopping, Func<object?[], object?> body, int length = 0) => new JsFunction(name, body) { Length = length, IsPreventing = isPreventing, IsStopping = isStopping };
+    public static object? Fn(string name, bool isPreventing, bool isStopping, Func<object?, object?[], object?> body, int length = 0) => new JsFunction(name, args => body(Undefined, args)) { Length = length, Receiver = body, IsPreventing = isPreventing, IsStopping = isStopping };
     public static object? Async(Func<JsPromise, Task> body)
     {
         JsPromise promise = new();
@@ -228,9 +228,8 @@ public static partial class Js
     public static object? Equal(object? left, object? right) => IsEqual(left, right);
     public static object? NotEqual(object? left, object? right) => !IsEqual(left, right);
     public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is IJsProxy proxy ? proxy.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
-    public static object? InstanceOf(object? value, object? type) => type is JsFunction function && (Inherits(value, function) || function.Builder is null && Str(Get(type, "name")) switch
+    public static object? InstanceOf(object? value, object? type) => type is JsFunction function && (Inherits(value, function) || value is JsRemote remote && remote.IsKind(Str(function.Read("name"))) || function.Builder is null && Str(Get(type, "name")) switch
     {
-        string name when value is JsRemote remote => remote.IsKind(name),
         "Array" => value is JsArray,
         "Error" => value is JsError,
         string name when name.EndsWith("Error", StringComparison.Ordinal) => value is JsError error && error.Type == name,

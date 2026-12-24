@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 
@@ -24,6 +25,9 @@ public sealed class JsHost
     readonly ConditionalWeakTable<JsFunction, object> functionIds = [];
     readonly Dictionary<string, object?> globals = [];
     readonly List<JsPrototype> prototypes = [];
+    readonly List<JsComponent> outlets = [];
+    readonly ConcurrentDictionary<int, JsElement> roots = new();
+    int rootSerial;
     readonly JsReads reads = new();
     readonly Dictionary<(int Id, string Type, string Target), int> removed = [];
     readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
@@ -289,6 +293,44 @@ public sealed class JsHost
         }
     });
 
+    internal void Attach(JsComponent outlet) => outlets.Add(outlet);
+    internal void Detach(JsComponent outlet)
+    {
+        bool isFirst = outlets.FirstOrDefault() == outlet;
+        _ = outlets.Remove(outlet);
+        if (isFirst && !roots.IsEmpty)
+        {
+            outlets.FirstOrDefault()?.Refresh();
+        }
+    }
+
+    internal void RenderRoots(JsComponent outlet, RenderTreeBuilder builder)
+    {
+        if (outlets.FirstOrDefault() == outlet)
+        {
+            JsRender.Within("\ufffe", () => JsRender.Value(builder, Js.Arr(roots.OrderBy(item => item.Key).Select(item => (object?)item.Value).ToArray()), null));
+        }
+    }
+
+    internal JsObject CreateRoot(JsRemote container)
+    {
+        int id = Interlocked.Increment(ref rootSerial);
+        return new JsObject().P("render", Js.Fn("render", args =>
+        {
+            roots[id] = new JsElement(JsReact.Portal, Js.Str((double)id), new JsObject().P("children", args[0]).P("target", container));
+            outlets.FirstOrDefault()?.Refresh();
+            return Js.Undefined;
+        })).P("unmount", Js.Fn("unmount", _ =>
+        {
+            if (roots.TryRemove(id, out JsElement? _))
+            {
+                outlets.FirstOrDefault()?.Refresh();
+            }
+
+            return Js.Undefined;
+        }));
+    }
+
     public void Track(JsTag radio) => radios.Add(radio);
     public void Forget(JsTag tag)
     {
@@ -478,12 +520,21 @@ public sealed class JsHost
         settled = !handler.IsStopping && (isStopped || item.Read("defaultPrevented") is true) ? (type, path, args, isStopped) : null;
     }
 
-    public JsRemote? LastEvent(string type) => Request(new("event", "", type, [], true)) as JsRemote;
+    public JsRemote? LastEvent(string type, JsRemote? owner = null) => Request(new("event", owner?.Id ?? "", type, [], true)) as JsRemote;
 
     public object? Call(JsRemote target, string name, object?[] args)
     {
         if (target.IsKind("Event") && name is "preventDefault" or "stopPropagation" or "stopImmediatePropagation" or "persist")
         {
+            if (name == "preventDefault" && target.Cache.GetValueOrDefault("cancelable") is true)
+            {
+                target.Cache["defaultPrevented"] = true;
+            }
+            else if (name.StartsWith("stop", StringComparison.Ordinal) && target.Fields.GetValueOrDefault("currentTarget") is JsRemote stop)
+            {
+                target.Fields["$stopped"] = name == "stopPropagation" ? stop.Id : "";
+            }
+
             return Js.Undefined;
         }
 
@@ -495,16 +546,6 @@ public sealed class JsHost
         if (name == "dispatchEvent" && Js.Arg(args, 0) is JsRemote emitted)
         {
             return Emit(target, emitted);
-        }
-
-        if (name is "stopPropagation" or "stopImmediatePropagation" && target.Fields.GetValueOrDefault("currentTarget") is JsRemote stop)
-        {
-            target.Fields["$stopped"] = name == "stopPropagation" ? stop.Id : "";
-        }
-
-        if (name == "preventDefault" && target.Cache.GetValueOrDefault("cancelable") is true)
-        {
-            target.Cache["defaultPrevented"] = true;
         }
 
         if (name == "createTreeWalker" && args[0] is JsRemote root)

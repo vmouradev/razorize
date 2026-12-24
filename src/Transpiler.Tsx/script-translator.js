@@ -8,7 +8,7 @@ const memoize = body => { const known = new Map(); return key => { if (!known.ha
 
 export function createTranslator() {
   const K = ts.SyntaxKind;
-  const provided = new Set(["react", "react/jsx-runtime", "react-dom"]);
+  const provided = new Set(["react", "react/jsx-runtime", "react-dom", "react-dom/client"]);
   const globals = new Set(["Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "console",
     "window", "document", "navigator", "globalThis", "NaN", "Infinity", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "process", "localStorage", "Date", "Intl", "HTMLElement", "Element", "Node",
     "HTMLInputElement", "HTMLAnchorElement", "ShadowRoot", "MouseEvent", "TouchEvent", "KeyboardEvent", "PointerEvent", "CSS", "performance", "getComputedStyle", "BigInt", "queueMicrotask", "encodeURI", "encodeURIComponent", "decodeURIComponent", "NodeList", "HTMLCollection", "DOMTokenList", "CSSStyleDeclaration", "StyleSheet", "CSSStyleSheet", "SVGElement", "Range", "Selection", "structuredClone", "requestIdleCallback", "cancelIdleCallback", "innerWidth", "innerHeight", "fetch", "crypto", "atob", "btoa", "AbortSignal",
@@ -18,7 +18,7 @@ export function createTranslator() {
     "KeyboardEvent", "MouseEvent", "PointerEvent", "ResizeObserver", "MutationObserver", "IntersectionObserver", "DOMRect", "DOMException", "FormData", "FileReader", "URLSearchParams", "DataTransfer", "FocusEvent", "InputEvent", "WheelEvent", "DragEvent", "UIEvent", "MessageChannel", "ArrayBuffer", "Uint8Array", "DataView", "Proxy"]);
   const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
   const provides = new Set(["Fragment", "Activity", "StrictMode", "Suspense", "version", "jsx", "jsxs", "createElement", "createContext", "use", "useContext", "useState", "useReducer", "useRef", "createRef", "useMemo", "useCallback", "useId", "useEffect", "useLayoutEffect",
-    "useInsertionEffect", "useImperativeHandle", "useDebugValue", "useEffectEvent", "useSyncExternalStore", "forwardRef", "memo", "Component", "PureComponent", "isValidElement", "cloneElement", "createPortal", "flushSync", "unstable_batchedUpdates", "startTransition", "useTransition", "useDeferredValue", "Children"]);
+    "useInsertionEffect", "useImperativeHandle", "useDebugValue", "useEffectEvent", "useSyncExternalStore", "forwardRef", "memo", "Component", "PureComponent", "isValidElement", "cloneElement", "createPortal", "createRoot", "flushSync", "unstable_batchedUpdates", "startTransition", "useTransition", "useDeferredValue", "Children"]);
   const modules = new Map();
   const entries = new Map();
   const isFile = path => existsSync(path) && statSync(path).isFile();
@@ -475,11 +475,12 @@ export function createTranslator() {
         task = run;
         return [...own ? [`object? ${inner.add(node.name.text)} = ${own}[0];`] : [], ...content(node, inner)];
       });
+      const end = node.parameters.findIndex(item => item.initializer || item.dotDotDotToken), size = end < 0 ? node.parameters.length : end;
       const isPreventing = always(node, "preventDefault"), isStopping = always(node, "stopPropagation");
       const created = `Js.Fn(${text(name)}, ${isPreventing || isStopping || self ? `${isPreventing}, ${isStopping}, ` : ""}${self ? `(${self}, a)` : "a"} => { ${!run ? code
         : run.generator && isAsync ? `return Js.AsyncGenerator(async ${run.generator} => { object? ${run.result} = Js.Undefined; try { ${code} } catch (System.Exception e) { ${run.generator}.Fail(e); } finally { ${run.generator}.Finish(${run.result}); } });`
         : run.generator ? `return Js.Generator(async ${run.generator} => { ${code} });`
-        : `return Js.Async(async ${run.promise} => { object? ${run.result} = Js.Undefined; try { ${code} } catch (System.Exception e) { ${run.promise}.Reject(Js.Caught(e)); } finally { ${run.promise}.Resolve(${run.result}); } });`} })`;
+        : `return Js.Async(async ${run.promise} => { object? ${run.result} = Js.Undefined; try { ${code} } catch (System.Exception e) { ${run.promise}.Reject(Js.Caught(e)); } finally { ${run.promise}.Resolve(${run.result}); } });`} }${size > 0 ? `, ${size}` : ""})`;
       return own ? `Js.Self(${own} => ${created})` : created;
     }
 

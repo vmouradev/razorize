@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Components.Rendering;
 
 namespace Transpiler.Runtime;
 
-public abstract class JsComponent : ComponentBase
+public abstract class JsComponent : ComponentBase, IDisposable
 {
     [CascadingParameter] public JsScope? ScriptScope { get; set; }
     [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
@@ -15,7 +15,25 @@ public abstract class JsComponent : ComponentBase
     protected abstract object? ScriptType { get; }
     protected abstract void WriteProps(JsObject props);
 
-    protected override void BuildRenderTree(RenderTreeBuilder builder) => JsRender.Value(builder, ToElement(null), ScriptScope);
+    protected override void OnInitialized() => JsHost.For(ScriptServices)?.Attach(this);
+
+    protected override void BuildRenderTree(RenderTreeBuilder builder)
+    {
+        builder.OpenRegion(0);
+        JsRender.Value(builder, ToElement(null), ScriptScope);
+        builder.CloseRegion();
+        builder.OpenRegion(1);
+        JsHost.For(ScriptServices)?.RenderRoots(this, builder);
+        builder.CloseRegion();
+    }
+
+    internal void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public virtual void Dispose()
+    {
+        JsHost.For(ScriptServices)?.Detach(this);
+        GC.SuppressFinalize(this);
+    }
 
     internal JsElement ToElement(object? key)
     {

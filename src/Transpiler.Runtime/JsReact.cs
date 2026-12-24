@@ -254,6 +254,7 @@ public static class JsReact
             return new JsElement(source.Type, key, props);
         });
         Add("createPortal", args => args[1] is JsRemote ? new JsElement(Portal, args.Length > 2 && !Js.Nullish(args[2]) ? Js.Str(args[2]) : null, new JsObject().P("children", args[0]).P("target", args[1])) : throw Js.Error("Target container is not a DOM element.")); Add("flushSync", args => Js.Call(args[0], Js.None));
+        Add("createRoot", args => (JsHost.Current ?? Host) is { } host && args[0] is JsRemote container ? host.CreateRoot(container) : throw Js.Error("Target container is not a DOM element."));
         Add("unstable_batchedUpdates", args => Js.Call(args[0], args.Skip(1).ToArray()));
         Add("startTransition", args => { _ = Js.Call(args[0], Js.None); return Js.Undefined; });
         Add("useTransition", _ => Js.Arr([false, module.Read("startTransition")])); Add("useDeferredValue", args => args[0]);

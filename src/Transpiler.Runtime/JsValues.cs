@@ -148,10 +148,11 @@ public class JsFunction(string name, Func<object?[], object?> body) : JsObject
     }
     public object? Run(object? self, object?[] args) => Method is not null && !Js.Nullish(self) ? Js.Invoke(self, Method, args) : Receiver is null ? Body(args) : Receiver(self, args);
     public string? Method { get; init; }
+    public int Length { get; init; }
     public override IEnumerable<string> Names() => base.Names().Where(key => key != "prototype");
     public bool IsPreventing { get; init; }
     public bool IsStopping { get; init; }
-    public override object? Read(string key) => key is not ("name" or "prototype") || Fields.ContainsKey(key) ? base.Read(key) : key == "name" ? name : Prototype;
+    public override object? Read(string key) => Fields.ContainsKey(key) ? base.Read(key) : key switch { "name" => name, "length" => (double)Length, "prototype" => Prototype, _ => base.Read(key) };
 }
 
 public sealed class JsMap(bool isSet) : JsObject
