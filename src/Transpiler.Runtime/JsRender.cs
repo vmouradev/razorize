@@ -43,6 +43,7 @@ public static class JsRender
                 builder.CloseComponent();
                 return;
             case JsArray or JsMap: Items(builder, Js.Each(value), scope); return;
+            case JsElement { Key: null } element when ReferenceEquals(element.Type, JsReact.Fragment): Value(builder, element.Props.Read("children"), scope); return;
             case JsElement element: Element(builder, element, scope); return;
             default: throw Js.Error("Objects are not valid as a React child");
         }
@@ -60,7 +61,15 @@ public static class JsRender
             }
 
             builder.OpenRegion(2);
-            Value(builder, item, scope);
+            if (item is JsElement element)
+            {
+                Element(builder, element, scope);
+            }
+            else
+            {
+                Value(builder, item, scope);
+            }
+
             builder.CloseRegion();
         }
     }

@@ -307,6 +307,7 @@ export function connect(host, events) {
           console.error(error);
         }
       }
+      if (result instanceof Promise) result.catch(() => {});
       if (!scanning) return pack(result);
       try { return scan(scanning.id, scanning.name, scanning.args[0]); } catch (error) { return { e: error.message }; }
     }

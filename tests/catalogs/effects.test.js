@@ -107,6 +107,15 @@ const Hold = () => {
   const [seen, setSeen] = useState(""), one = useRef(null);
   return jsxs("div", { onKeyDownCapture: () => { const at = document.activeElement.id; setSeen(value => value + at + " "); if (!at) one.current.focus(); }, children: [jsx("button", { id: "segura-1", ref: one, children: "1" }), jsx("button", { id: "segura-2", children: "2" }), jsx("output", { id: "segurado", children: seen })] });
 };
+const Counted = () => { const [count, setCount] = useState(0); return jsx("button", { id: "contar", onClick: () => setCount(count + 1), children: count }); };
+const Unwrapped = () => { const [on, setOn] = useState(false); return jsxs("div", { children: [jsx("output", { id: "contado", children: jsx(Wrapper, { on }) }), jsx("button", { id: "embrulhar", onClick: () => setOn(!on), children: "embrulhar" })] }); };
+const Wrapper = ({ on }) => on ? jsx(Fragment, { children: jsx(Counted, {}) }) : jsx(Counted, {});
+const Tidy = () => { const [text, setText] = useState("a"); return jsx("textarea", { id: "arrumar", value: text, onChange: event => setText(event.target.value), onBlur: () => setText(value => "[" + value + "]") }); };
+const Nested = () => {
+  const box = useRef(null), [seen, setSeen] = useState("");
+  useEffect(() => { const outer = () => {}; document.addEventListener("keydown", outer); window.addEventListener("keydown", outer); return () => { document.removeEventListener("keydown", outer); window.removeEventListener("keydown", outer); }; }, []);
+  return jsxs("div", { id: "camada", ref: box, onKeyDownCapture: event => { const size = box.current.scrollHeight >= 0 && event.target.matches("#na-camada"); const own = event.currentTarget === box.current; setSeen(value => value + (size && own ? "s" : "n")); }, children: [jsx("button", { id: "na-camada", children: "camada" }), jsx("output", { id: "alvos", children: seen })] });
+};
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
@@ -143,7 +152,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -210,7 +219,7 @@ test("translated effects, refs and events act on the browser like the original",
       await page.evaluate(() => document.body.removeAttribute("data-log"));
     };
     const snapshot = () => page.evaluate(() => { const log = ["ih ", "ced0 "].reduce((text, late) => text?.includes(late) ? text.replace(late, "") + late : text, document.body.getAttribute("data-log"));
-        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, checked: document.querySelector("#fixo-x").checked,
+        return { log, focus: document.activeElement.id, text: [...document.querySelectorAll("output")].map(item => item.id + "=" + item.textContent).join(" "), shown: getComputedStyle(document.querySelector("#oculto")).display, value: document.querySelector("#maiuscula").value, area: document.querySelector("#arrumar").value, checked: document.querySelector("#fixo-x").checked,
           portal: document.querySelector("#destino")?.innerHTML.replace(/<script-portal.*?<\/script-portal>|<!--.*?-->| _bl_[^ >]*| style="[^"]*"/g, ""), outside: [...document.body.children].filter(item => item.id).map(item => item.id).filter(id => id !== "root"), kept: [...document.querySelectorAll("#fora > div")].map(item => [item.offsetWidth, item.offsetHeight, getComputedStyle(item).color].join()), nested: document.querySelector("#dentro")?.parentNode === document.body }; });
     await page.goto(url);
     await page.waitForSelector("main", { timeout: 10000 }).catch(error => { throw new Error([error.message, ...errors, output].join("\n")); });
@@ -229,6 +238,9 @@ test("translated effects, refs and events act on the browser like the original",
     await page.click("#rotulo"); await read("event order");
     await page.click("#apitar"); await read("shared listener"); await page.click("#apitar"); await read("shared listener again");
     const rail = await page.locator("#trilho").boundingBox(); await page.mouse.move(rail.x + 10, rail.y + 5); await page.mouse.down(); await page.mouse.move(rail.x + 60, rail.y + 5, { steps: 3 }); await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))); await page.mouse.up(); await read("quick drag");
+    await page.click("#contar"); await page.waitForTimeout(100); await page.click("#embrulhar"); await read("fragment keeps state");
+    await page.click("#arrumar"); await page.keyboard.press("End"); await page.keyboard.type("bc", { delay: 30 }); await page.keyboard.press("Tab"); await read("text set after typing");
+    await page.focus("#na-camada"); await page.keyboard.press("a"); await page.waitForTimeout(300); await page.keyboard.press("b"); await read("target of each listener");
     await page.focus("#segura-1"); await page.keyboard.press("Tab"); await page.keyboard.press("Tab"); await read("focus when pressed");
     await page.click("#abrir"); await read("outside open");
     await page.focus("#um"); await page.keyboard.press("ArrowDown"); await read("outside arrow");
@@ -255,14 +267,14 @@ test("translated effects, refs and events act on the browser like the original",
   const distant = await browser.newPage();
   await distant.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), 70)); });
   await distant.goto(address);
-  await distant.waitForSelector("#loja");
-  await distant.waitForTimeout(1500);
+  await distant.waitForFunction(() => document.querySelector("#ticks")?.textContent === "3", null, { timeout: 20000 });
+  await distant.waitForTimeout(1000);
   const rail = await distant.locator("#trilho").boundingBox();
   await distant.mouse.move(rail.x + 10, rail.y + 5);
   await distant.mouse.down();
   await distant.mouse.move(rail.x + 60, rail.y + 5, { steps: 3 });
   await distant.mouse.up();
-  await distant.waitForTimeout(2000);
+  await distant.waitForFunction(() => document.querySelector("#posicao").textContent === "60", null, { timeout: 8000 }).catch(() => {});
   assert.equal(await distant.textContent("#posicao"), "60", "A drag that ends before the server answers must stop where the pointer was released");
   await distant.click("#cursor");
   await distant.keyboard.type("12345678", { delay: 50 });

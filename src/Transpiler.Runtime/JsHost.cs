@@ -513,7 +513,7 @@ public sealed class JsHost
                     {
                         if (target is not null)
                         {
-                            source!.Cache["currentTarget"] = target;
+                            _ = source!.P("currentTarget", target);
                         }
 
                         _ = function.Body(values);

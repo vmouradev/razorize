@@ -14,6 +14,7 @@ public sealed class JsTag : ComponentBase, IDisposable
     object? typed;
     int typing;
     string? trackedId;
+    string? shown;
 
     [Inject] private IServiceProvider Services { get; set; } = default!;
     [Parameter] public JsElement? Element { get; set; }
@@ -85,6 +86,18 @@ public sealed class JsTag : ComponentBase, IDisposable
             trackedId = reference.Id;
             JsRemote field = Node!;
             _ = Host.Schedule(0, Path, () => Host.TrackTyping(field));
+        }
+
+        if (Element!.Type is "textarea" && trackedId is not null)
+        {
+            string value = Text(Element.Props.Read("value"));
+            if (typing == 0 && shown is not null && shown != value)
+            {
+                JsRemote field = Node!;
+                _ = Host.Schedule(0, Path, () => Host.SettleTyping(field, value));
+            }
+
+            shown = value;
         }
 
         if (reference.Id != attachedId)
