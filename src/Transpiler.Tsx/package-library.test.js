@@ -46,7 +46,7 @@ export function Tabs({ value: initial, gap, size, loop, items, legend, tabs, onP
   return jsxs(Root, { ...rest, "data-gap": typeof gap === "object" ? gap.base : typeof gap + gap, "data-tone": useContext(Tone), "data-count": Children.count(children), "data-items": items?.join(), "data-size": size, children: [legend && jsx("b", { children: legend }), list] });
 }
 export function Portal({ children }) { return createPortal(children, document.body); }
-export function* Loader({ url }) { yield url; }`
+export async function* Loader({ url }) { yield url; }`
 };
 
 const program = `using Demo.Ui.Components; using Demo.Ui.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.RenderTree; using Microsoft.AspNetCore.Components.Web; using Microsoft.Extensions.DependencyInjection; using Microsoft.Extensions.Logging.Abstractions;
