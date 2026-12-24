@@ -46,7 +46,17 @@ public static partial class Js
     }
 
     public static object? Fail(string message) => throw new NotSupportedException(message);
-    public static object? Missing(string name) => throw new JsException(NewError("ReferenceError", $"{name} is not defined"));
+    public static object? Missing(string name)
+    {
+        if (JsHost.Current is null && JsReact.IsInteractive)
+        {
+            throw new JsPending();
+        }
+
+        object? value = JsHost.Current is null ? Undefined : Get(Global("window"), name);
+        return value is JsUndefined ? throw new JsException(NewError("ReferenceError", $"{name} is not defined")) : value;
+    }
+
     public static Exception Error(string message) => new JsException(NewError("Error", message));
     public static JsObject NewError(string type, object? message) => new JsError(type).P("name", type).P("message", message);
     public static string Describe(object? error) => error is JsObject item && item.Read("stack") is string stack ? stack : Str(error);
@@ -227,7 +237,7 @@ public static partial class Js
     public static object? NotSame(object? left, object? right) => !IsSame(left, right);
     public static object? Equal(object? left, object? right) => IsEqual(left, right);
     public static object? NotEqual(object? left, object? right) => !IsEqual(left, right);
-    public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is IJsProxy proxy ? proxy.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
+    public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is IJsProxy proxy ? proxy.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) || IsMethod(item, Str(key)) || (Str(key) == "length" && item is JsArray or JsFunction) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
     public static object? InstanceOf(object? value, object? type) => type is JsFunction function && (Inherits(value, function) || value is JsRemote remote && remote.IsKind(Str(function.Read("name"))) || function.Builder is null && Str(Get(type, "name")) switch
     {
         "Array" => value is JsArray,

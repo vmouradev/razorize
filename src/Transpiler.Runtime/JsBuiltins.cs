@@ -355,6 +355,14 @@ public static partial class Js
 
         return table;
     }
+    static string Label(object? value) => value switch
+    {
+        JsError => "Error",
+        JsRemote remote => remote.Name,
+        JsObject item when item.Read("Symbol(Symbol.toStringTag)") is string name => name,
+        _ => Tag(value)
+    };
+
     static string Tag(object? value) => value switch
     {
         null => "Null",
@@ -390,7 +398,7 @@ public static partial class Js
         JsObject prototype = name == "Array" ? new JsArray([]) : new JsObject();
         if (name == "Object")
         {
-            _ = prototype.P("toString", ((JsObject)Fn("toString", _ => "[object Object]")!).P("call", Fn("call", args => $"[object {Tag(Arg(args, 0))}]")));
+            _ = prototype.P("toString", ((JsObject)Fn("toString", _ => "[object Object]")!).P("call", Fn("call", args => $"[object {Label(Arg(args, 0))}]")));
         }
 
         if (name == "Object")
@@ -418,7 +426,7 @@ public static partial class Js
     static string Encode(string value, string kept) => string.Concat(value.EnumerateRunes().Select(rune => rune.IsAscii && (char.IsAsciiLetterOrDigit((char)rune.Value) || kept.Contains((char)rune.Value)) ? rune.ToString()
         : string.Concat(Encoding.UTF8.GetBytes(rune.ToString()).Select(item => "%" + item.ToString("X2", CultureInfo.InvariantCulture)))));
 
-    static readonly object? console = Table(("error", _ => Undefined), ("warn", _ => Undefined), ("log", _ => Undefined));
+    static readonly object? console = Table(new[] { "error", "warn", "log", "info", "debug", "trace", "group", "groupCollapsed", "groupEnd" }.Select(name => (name, (Func<object?[], object?>)(args => { JsHost.Current?.Report(string.Join(" ", args.Select(Describe)), name); return Undefined; }))).ToArray());
     static readonly Dictionary<string, object?> globals = new()
     {
         ["Object"] = Typed("Object", args => args.Length > 0 && !Nullish(args[0]) ? args[0] : Obj(), Table(
@@ -489,6 +497,7 @@ public static partial class Js
         ["queueMicrotask"] = Fn("queueMicrotask", args => { JsTasks.Add(() => Call(args[0], None)); return Undefined; }),
         ["encodeURIComponent"] = Fn("encodeURIComponent", args => Encode(Str(Arg(args, 0)), "-_.!~*'()")),
         ["decodeURIComponent"] = Fn("decodeURIComponent", args => Uri.UnescapeDataString(Str(Arg(args, 0)))),
+        ["decodeURI"] = Fn("decodeURI", args => Uri.UnescapeDataString(System.Text.RegularExpressions.Regex.Replace(Str(Arg(args, 0)), "%(?=2[3-6BCF]|3[ABDF]|40)", "%25", System.Text.RegularExpressions.RegexOptions.IgnoreCase))),
         ["encodeURI"] = Fn("encodeURI", args => Encode(Str(Arg(args, 0)), "-_.!~*'();/?:@&=+$,#")),
         ["TypeError"] = Typed("TypeError", args => New("TypeError", args), null),
         ["RangeError"] = Typed("RangeError", args => New("RangeError", args), null),

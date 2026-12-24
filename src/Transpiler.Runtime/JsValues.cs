@@ -77,10 +77,10 @@ public class JsObject
         }
         else if (descriptor.TryFind("value", out _) || (!isKnown && Read(key) is JsUndefined))
         {
-            _ = Fields.Remove(key);
             object? value = descriptor.Read("value");
             if (this is JsArray)
             {
+                _ = Fields.Remove(key);
                 Write(key, value);
             }
             else
