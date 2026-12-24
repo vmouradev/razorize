@@ -357,10 +357,10 @@ export function connect(host, events) {
     if (kind === "compute") return compute(id, name, ...args);
     if (kind === "new") return new window[name](...args.map(unpack));
     const target = find(id);
-    if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return undefined;
+    if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return kind === "focus" || kind === "emit" ? [] : undefined;
     if (kind === "listen") return listen(target, args);
     if (kind === "emit") return emit(unpack(args[0]), () => target.dispatchEvent(unpack(args[0])));
-    if (name === "focus" && isLateFocus(target)) return undefined;
+    if (name === "focus" && isLateFocus(target)) return kind === "focus" ? [] : undefined;
     if (kind === "focus") return emit(null, entryOf => moveFocus(target, name, [args[0], ...args.slice(1).map(unpack)], entryOf));
     if (typing.has(target) && (kind === "set" && fieldState.has(name) || name === "setSelectionRange") && writeTyping(target, kind, name, args.map(unpack))) return undefined;
     if (id.endsWith("/style") && (kind === "set" && name !== "cssText" || /^(set|remove)Property$/.test(name))) {
