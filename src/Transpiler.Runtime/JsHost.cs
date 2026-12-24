@@ -22,6 +22,8 @@ public sealed class JsHost
     readonly ConditionalWeakTable<JsFunction, object> functionIds = [];
     readonly Dictionary<string, object?> globals = [];
     readonly JsReads reads = new();
+    readonly HashSet<(int Id, string Type, string Target)> removed = [];
+    object? since;
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
     TaskCompletionSource rendered = new();
@@ -117,12 +119,13 @@ public sealed class JsHost
         }
     }
 
-    public async Task HandleAsync(Action body)
+    public async Task HandleAsync(Action body, object? moment = null)
     {
         Task previous = events;
         TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
         events = turn.Task;
         await previous;
+        since = moment;
         try
         {
             await RunAsync(body);
@@ -130,6 +133,7 @@ public sealed class JsHost
         }
         finally
         {
+            since = null;
             turn.SetResult();
         }
     }
@@ -333,6 +337,15 @@ public sealed class JsHost
             return Fetch(target, JsReads.CallKey(name, PackAll(this, args)));
         }
 
+        if (name is "addEventListener" or "removeEventListener" && Js.Arg(args, 1) is JsFunction listener)
+        {
+            object?[] packed = PackAll(this, args);
+            (int Id, string Type, string Target) key = (IdOf(listener), Js.Str(args[0]), target.Id);
+            _ = name == "addEventListener" ? removed.Remove(key) : removed.Add(key);
+            Queue(name == "addEventListener" ? new("listen", target.Id, name, [since is JsRemote ? Pack(since) : since, .. packed], false) : new("call", target.Id, name, packed, false));
+            return Js.Undefined;
+        }
+
         if (!silent.Contains(name))
         {
             return Request(new("call", target.Id, name, PackAll(this, args), true));
@@ -435,23 +448,53 @@ public sealed class JsHost
         }
 
         TaskCompletionSource done = new();
-        Post(async _ =>
+        if (SynchronizationContext.Current is null)
+        {
+            Post(_ => Run());
+        }
+        else
+        {
+            Run();
+        }
+
+        return done.Task;
+
+        async void Run()
         {
             try
             {
-                await HandleAsync(() => function.Body(args.Select(item => Unpack(item, null)).ToArray()));
+                object?[] values = args.Select(item => Unpack(item, null)).ToArray();
+                JsRemote? source = values.FirstOrDefault() as JsRemote;
+                object? target = source?.Cache.GetValueOrDefault("currentTarget");
+                await HandleAsync(() =>
+                {
+                    if (source is null || !removed.Contains((id, Js.Str(source.Cache.GetValueOrDefault("type")), (target as JsRemote)?.Id ?? "")))
+                    {
+                        if (target is not null)
+                        {
+                            source!.Cache["currentTarget"] = target;
+                        }
+
+                        _ = function.Body(values);
+                    }
+                }, source);
                 done.SetResult();
             }
             catch (Exception error)
             {
                 done.SetException(error);
             }
-        });
-        return done.Task;
+        }
     }
 
     [JSInvokable]
-    public void Release(int id) => functions.TryRemove(id, out _);
+    public void Release(int id)
+    {
+        _ = functions.TryRemove(id, out _);
+        Post(_ => removed.RemoveWhere(item => item.Id == id));
+    }
+
+    int IdOf(JsFunction function) => (int)functionIds.GetValue(function, _ => ++serial);
 
     object? Pack(object? value)
     {
@@ -461,7 +504,7 @@ public sealed class JsHost
             case double number when !double.IsFinite(number): return new { n = Js.Str(value) };
             case JsRemote remote: return new { h = remote.Id };
             case JsFunction function:
-                int id = (int)functionIds.GetValue(function, _ => ++serial);
+                int id = IdOf(function);
                 functions[id] = function;
                 return new { f = id, p = function.IsPreventing, s = function.IsStopping };
             case JsArray list: return new { a = list.Items.Select(Pack).ToArray() };

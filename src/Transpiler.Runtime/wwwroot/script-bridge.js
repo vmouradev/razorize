@@ -10,6 +10,9 @@ const ends = new WeakMap();
 const nativePath = Event.prototype.composedPath;
 const paths = new WeakMap();
 const typing = new WeakMap();
+const recent = new Map([...["mousemove", "pointermove", "touchmove"].map(type => [type, 1]), ...["mouseup", "pointerup", "pointercancel", "touchend", "touchcancel", "keyup"].map(type => [type, 20])].map(([type, limit]) => [type, { limit, events: [] }]));
+const arrivals = new WeakMap();
+let arrival = 0;
 let left = null;
 for (const type of ["click", "keydown"]) window.addEventListener(type, () => { left = null; }, { capture: true, passive: true });
 const fieldState = new Set(["value", "selectionStart", "selectionEnd"]);
@@ -206,9 +209,10 @@ const groupOf = value => value === window ? "window" : value === document ? "doc
 
 export function connect(host, events) {
   for (const type of events) {
-    window.addEventListener(type, event => { if (portals.size) event.composedPath = reactPath; }, { capture: true, passive: true });
+    window.addEventListener(type, event => { arrivals.set(event, ++arrival); if (portals.size) event.composedPath = reactPath; }, { capture: true, passive: true });
     document.addEventListener(type, event => { last.set(type, event); pathOf(event); }, { capture: true, passive: true });
   }
+  for (const [type, { limit, events }] of recent) window.addEventListener(type, event => { if (!arrivals.has(event)) arrivals.set(event, ++arrival); events.push(event); if (events.length > limit) events.shift(); pathOf(event); }, { capture: true, passive: true });
   const callbacks = new Map();
   const collected = new FinalizationRegistry(id => { callbacks.delete(id); host.invokeMethodAsync("Release", id).catch(() => {}); });
 
@@ -253,6 +257,19 @@ export function connect(host, events) {
     return { r: result, s: seen.filter(item => Object.keys(item[2]).length && (room -= JSON.stringify(item).length) > 0) };
   }
 
+  function listen(target, [since, ...args]) {
+    const [type, listener, options] = args.map(unpack);
+    target.addEventListener(type, listener, options);
+    const start = arrivals.get(typeof since === "string" ? last.get(since) : unpack(since));
+    if (!start) return;
+    for (const event of recent.get(type)?.events ?? []) {
+      if (arrivals.get(event) <= start || target !== window && !pathOf(event).includes(target)) continue;
+      Object.defineProperty(event, "currentTarget", { configurable: true, value: target });
+      listener(event);
+      delete event.currentTarget;
+    }
+  }
+
   function apply({ kind, id, name, args }) {
     if (kind === "event") return last.get(name);
     if (kind === "open") return openPortal(name, find("b" + name), find(id));
@@ -262,7 +279,8 @@ export function connect(host, events) {
     if (kind === "settle") return settleTyping(find(id), args[0]);
     if (kind === "new") return new window[name](...args.map(unpack));
     const target = find(id);
-    if (target === undefined || target === null || name === "unobserve" && !find(args[0]?.h)) return undefined;
+    if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return undefined;
+    if (kind === "listen") return listen(target, args);
     if (name === "focus" && isLateFocus(target)) return undefined;
     if (typing.has(target) && (kind === "set" && fieldState.has(name) || name === "setSelectionRange") && writeTyping(target, kind, name, args.map(unpack))) return undefined;
     if (id.endsWith("/style") && (kind === "set" && name !== "cssText" || /^(set|remove)Property$/.test(name))) {

@@ -92,7 +92,7 @@ public sealed class JsTag : ComponentBase, IDisposable
             captured.Clear();
         }
 
-        string[] captures = Element!.Props.Names().Where(name => JsEvents.IsCapture(name) && Element.Props.Read(name) is JsFunction && captured.Add(name)).ToArray();
+        string[] captures = Element!.Props.Names().Where(name => (JsEvents.IsCapture(name) || JsEvents.IsNative(name)) && Element.Props.Read(name) is JsFunction && captured.Add(name)).ToArray();
         Task listening = captures.Length == 0 ? Task.CompletedTask : Host.Schedule(3, Path, () => Array.ForEach(captures, Listen));
         Task attaching = AttachAsync(Element.Props.Read("ref"));
         return listening.IsCompleted ? attaching : listening;
@@ -107,7 +107,7 @@ public sealed class JsTag : ComponentBase, IDisposable
         }
 
         return Js.Undefined;
-    }), new JsObject().P("capture", true)]);
+    }), new JsObject().P("capture", JsEvents.IsCapture(name))]);
 
     Task AttachAsync(object? target)
     {

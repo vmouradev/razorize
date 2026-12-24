@@ -69,6 +69,30 @@ const Caret = () => {
   };
   return jsxs("div", { children: [jsx("input", { id: "cursor", value: text, onKeyDown: () => {}, onChange: change }), jsx("input", { id: "seguinte" }), jsx("output", { id: "digitado", children: text })] });
 };
+const Line = ({ name }) => { const [count, setCount] = useState(0); useEffect(() => () => log("fim" + name), []); return jsx("button", { className: "linha", onClick: () => setCount(count + 1), children: name + count }); };
+const First = () => { const [text] = useState("um"); return jsx("output", { id: "troca", children: text }); };
+const Second = () => { const ref = useRef("dois"); return jsx("output", { id: "troca", children: ref.current }); };
+const Keyed = () => { const [items, setItems] = useState(["x", "y", "z"]); return jsxs("div", { children: [jsx("button", { id: "tirar", onClick: () => setItems(items.slice(1).reverse()), children: "tirar" }), jsx("output", { id: "linhas", children: items.map(item => jsx(Line, { name: item }, item)) }), items.length > 2 ? jsx(First, {}) : jsx(Second, {})] }); };
+const Fold = () => {
+  const box = useRef(null); const [state, setState] = useState("fechado");
+  const end = event => { if (event.target === box.current && event.propertyName === "height") setState(event.propertyName + " fim"); };
+  return jsxs("div", { children: [jsx("button", { id: "dobrar", onClick: () => { box.current.style.height = "40px"; box.current.style.opacity = "0.5"; }, children: "dobrar" }), jsx("div", { ref: box, onTransitionEnd: end, style: { height: 10, opacity: 1, transition: "height 40ms, opacity 40ms" } }), jsx("output", { id: "dobra", children: state })] });
+};
+const Drag = () => {
+  const [state, setState] = useState("solto"), box = useRef(null);
+  useEffect(() => { const node = box.current; const up = () => { document.removeEventListener("mouseup", up); setState(value => value + " soltou"); }; const down = () => { setState("preso"); document.addEventListener("mouseup", up); }; node.addEventListener("mousedown", down); return () => node.removeEventListener("mousedown", down); }, []);
+  return jsx("output", { id: "arraste", ref: box, children: state });
+};
+const Away = () => {
+  const [open, setOpen] = useState(false), box = useRef(null), now = useRef(false); now.current = open;
+  useEffect(() => { const away = event => { if (now.current && !event.composedPath().includes(box.current)) setOpen(false); }; document.addEventListener("mousedown", away); return () => document.removeEventListener("mousedown", away); }, []);
+  return jsxs("div", { children: [jsx("label", { id: "rotulo", htmlFor: "campo", onMouseDown: () => {}, children: "rotulo" }), jsx("input", { id: "campo", ref: box, onFocus: () => {}, onClick: () => setOpen(!open) }), jsx("output", { id: "aberto", children: open ? "aberto" : "fechado" })] });
+};
+const Shared = () => {
+  const [heard, setHeard] = useState(""), [kept, setKept] = useState(0);
+  useEffect(() => { const hear = event => { const at = event.currentTarget === document ? "d" : event.currentTarget === window ? "w" : "?"; setHeard(value => value + at); document.removeEventListener("apito", hear); }; document.addEventListener("apito", hear); window.addEventListener("apito", hear); return () => window.removeEventListener("apito", hear); }, []);
+  return jsxs("div", { children: [jsx("button", { id: "apitar", onClick: () => { document.dispatchEvent(new CustomEvent("apito", { bubbles: true })); setKept(kept + 1); }, children: "apitar" }), jsx("output", { id: "apitos", children: heard + kept })] });
+};
 const Picks = () => { const [list, setList] = useState([]); return jsxs("div", { children: [["p1", "p2", "p3"].map(id => jsx("button", { id, onClick: () => setList([...list, id]), children: id }, id)), jsx("output", { id: "escolhas", children: list.join() })] }); };
 const Outside = () => {
   const [keys, setKeys] = useState([]), [open, setOpen] = useState(false), [node, setNode] = useState(null), [size, setSize] = useState("-");
@@ -105,7 +129,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -185,6 +209,11 @@ test("translated effects, refs and events act on the browser like the original",
     await page.click("#ordem"); await read("order");
     await page.click("#fixo-y"); await read("radio");
     await page.evaluate(async () => { for (const id of ["p1", "p2", "p3"]) { document.getElementById(id).click(); await new Promise(done => setTimeout(done)); } }); await read("picks");
+    await page.click(".linha >> nth=1"); await page.waitForTimeout(100); await page.click("#tirar"); await read("keyed");
+    await page.click("#dobrar"); await read("transition");
+    await page.click("#arraste"); await read("press and release");
+    await page.click("#rotulo"); await read("event order");
+    await page.click("#apitar"); await read("shared listener"); await page.click("#apitar"); await read("shared listener again");
     await page.click("#abrir"); await read("outside open");
     await page.focus("#um"); await page.keyboard.press("ArrowDown"); await read("outside arrow");
     await page.evaluate(() => document.querySelector("#guardado").click()); await read("outside closure"); await page.click("#abrir"); await page.waitForTimeout(300); await page.focus("#dois");
