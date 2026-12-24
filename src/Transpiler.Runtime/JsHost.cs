@@ -29,6 +29,7 @@ public sealed class JsHost
     readonly List<JsComponent> outlets = [];
     readonly ConcurrentDictionary<int, JsElement> roots = new();
     int rootSerial;
+    int clientId;
     readonly JsReads reads = new();
     readonly Dictionary<(int Id, string Type, string Target), int> removed = [];
     readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
@@ -76,6 +77,8 @@ public sealed class JsHost
     public int Loading { get; set; }
     public JsZone? Zone => field ??= current == this ? JsZone.Read(Ask(new("zone", "", "", [], true))) : null;
     public static JsHost? For(IServiceProvider services) => services.GetService(typeof(IJSRuntime)) is IJSRuntime runtime ? hosts.GetValue(runtime, key => new JsHost(key)) : null;
+
+    internal int NextClientId() => Interlocked.Increment(ref clientId) - 1;
 
     internal void Load(IEnumerable<Func<object?>> effects)
     {

@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace Transpiler.Runtime;
 
 public sealed class JsElement : JsObject
@@ -76,7 +74,7 @@ public static class JsReact
     public static readonly object Portal = new JsSymbol("react.portal");
     public static readonly JsContext Visibility = new(null);
     public static readonly JsContext Boundary = new(null);
-    static int serial;
+    static int detachedId;
 
     [ThreadStatic] static bool isRooted;
     public static bool IsInteractive => isRooted || current is { IsConnected: true };
@@ -247,7 +245,11 @@ public static class JsReact
         Add("useRef", args => Node.Slot(() => new JsObject().P("current", args.Length > 0 ? args[0] : Js.Undefined)));
         Add("createRef", _ => new JsObject().P("current", null));
         Add("useMemo", args => Memo(args, () => Js.Call(args[0], Js.None))); Add("useCallback", args => Memo(args, () => args[0]));
-        Add("useId", _ => Node.Slot(() => new JsObject().P("value", "_r_" + Interlocked.Increment(ref serial).ToString(CultureInfo.InvariantCulture) + "_")).Read("value"));
+        Add("useId", _ => Node.Slot(() =>
+        {
+            int id = Host?.NextClientId() ?? Interlocked.Increment(ref detachedId) - 1;
+            return new JsObject().P("value", "_r_" + Js.Radix(id, 32) + "_");
+        }).Read("value"));
         Add("useEffect", args => Effect(6, args[0], Js.Arg(args, 1))); Add("useLayoutEffect", args => Effect(4, args[0], Js.Arg(args, 1))); Add("useInsertionEffect", args => Effect(1, args[0], Js.Arg(args, 1)));
         Add("useImperativeHandle", Handle); Add("useDebugValue", _ => Js.Undefined);
         Add("useEffectEvent", Latest);
