@@ -1,14 +1,15 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import ts from "typescript";
+import { defaultBindings, indexBindings } from "./script-bindings.js";
 
 const boundNames = element => ts.isOmittedExpression(element) ? [] : ts.isIdentifier(element.name) ? [element.name.text] : element.name.elements.flatMap(boundNames);
 
 const memoize = body => { const known = new Map(); return key => { if (!known.has(key)) known.set(key, body(key)); return known.get(key); }; };
 
-export function createTranslator() {
+export function createTranslator({ bindings = defaultBindings } = {}) {
   const K = ts.SyntaxKind;
-  const provided = new Set(["react", "react/jsx-runtime", "react-dom", "react-dom/client"]);
+  const bindingsByModule = indexBindings(bindings);
   const globals = new Set(["Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "console",
     "window", "document", "navigator", "globalThis", "NaN", "Infinity", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "process", "localStorage", "Date", "Intl", "HTMLElement", "Element", "Node",
     "HTMLInputElement", "HTMLAnchorElement", "ShadowRoot", "MouseEvent", "TouchEvent", "KeyboardEvent", "PointerEvent", "CSS", "performance", "getComputedStyle", "BigInt", "queueMicrotask", "encodeURI", "encodeURIComponent", "decodeURIComponent", "NodeList", "HTMLCollection", "DOMTokenList", "CSSStyleDeclaration", "StyleSheet", "CSSStyleSheet", "SVGElement", "Range", "Selection", "structuredClone", "requestIdleCallback", "cancelIdleCallback", "innerWidth", "innerHeight", "fetch", "crypto", "atob", "btoa", "AbortSignal",
@@ -17,8 +18,6 @@ export function createTranslator() {
   const constructible = new Set(["Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "URL", "Blob", "File", "AbortController", "Event", "CustomEvent",
     "KeyboardEvent", "MouseEvent", "PointerEvent", "ResizeObserver", "MutationObserver", "IntersectionObserver", "DOMRect", "DOMException", "FormData", "FileReader", "URLSearchParams", "DataTransfer", "FocusEvent", "InputEvent", "WheelEvent", "DragEvent", "UIEvent", "MessageChannel", "ArrayBuffer", "Uint8Array", "DataView", "Proxy"]);
   const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
-  const provides = new Set(["Fragment", "Activity", "StrictMode", "Suspense", "version", "jsx", "jsxs", "createElement", "createContext", "use", "useContext", "useState", "useReducer", "useRef", "createRef", "useMemo", "useCallback", "useId", "useEffect", "useLayoutEffect",
-    "useInsertionEffect", "useImperativeHandle", "useDebugValue", "useEffectEvent", "useSyncExternalStore", "forwardRef", "memo", "Component", "PureComponent", "isValidElement", "cloneElement", "createPortal", "createRoot", "flushSync", "unstable_batchedUpdates", "startTransition", "useTransition", "useDeferredValue", "Children"]);
   const modules = new Map();
   const entries = new Map();
   const isFile = path => existsSync(path) && statSync(path).isFile();
@@ -64,7 +63,7 @@ export function createTranslator() {
   }
 
   function resolve(from, spec) {
-    if (provided.has(spec)) return { react: spec };
+    if (bindingsByModule.has(spec)) return { binding: bindingsByModule.get(spec) };
     if (spec.startsWith(".")) {
       const base = join(dirname(from), spec);
       return { file: candidates(base) };
@@ -175,7 +174,7 @@ export function createTranslator() {
     const follow = ([spec, original]) => {
       if (!spec) return local(module, original, seen);
       const target = resolve(file, spec);
-      if (target.react) return { react: target.react, name: original };
+      if (target.binding) return { binding: target.binding, name: original };
       return target.file ? (original === "*" ? { namespace: target.file } : pick(module, target.file, original, seen)) : { missing: spec };
     };
     if (module.exports.has(name)) return follow(module.exports.get(name));
@@ -194,7 +193,7 @@ export function createTranslator() {
     if (!module.imports.has(name)) return null;
     const [spec, original] = module.imports.get(name);
     const target = resolve(module.file, spec);
-    if (target.react) return { react: target.react, name: original };
+    if (target.binding) return { binding: target.binding, name: original };
     if (!target.file) return { missing: spec };
     if (original === "*") return { namespace: target.file };
     return pick(module, target.file, original, seen) ?? { missing: `${spec}#${original}` };
@@ -240,8 +239,12 @@ export function createTranslator() {
       if (name === "undefined") return "Js.Undefined";
       const target = local(module, name);
       if (target?.module) return link(request(target.module, target.name));
-      if (target?.react && !["*", "default"].includes(target.name) && !provides.has(target.name)) return issue(node, `React '${target.name}' is not available.`);
-      if (target?.react) return target.name === "*" || target.name === "default" ? "JsReact.Module" : `Js.Get(JsReact.Module, ${text(target.name)})`;
+      if (target?.binding) {
+        const { name, runtime, members } = target.binding;
+        if (target.name === "*" || target.name === "default") return runtime;
+        if (!members.has(target.name)) return issue(node, `${name} '${target.name}' is not available.`);
+        return `Js.Get(${runtime}, ${text(target.name)})`;
+      }
       if (target?.missing) return issue(node, `Package '${target.missing}' is not available.`);
       if (target?.namespace && load(target.namespace).isCommon) {
         const whole = link(request(load(target.namespace), "$common"));
