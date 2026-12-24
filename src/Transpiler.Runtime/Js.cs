@@ -158,6 +158,9 @@ public static partial class Js
 
     static object? Primitive(object? value) => value is not JsObject item ? value : Plain(item) is { } own and not JsUndefined ? own : Str(value);
     static object? Plain(JsObject item) => item is not (JsRemote or JsDate) && item.TryFind("valueOf", out object? body) && body is JsFunction own && own.Run(item, None) is { } value and not JsObject ? value : Undefined;
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, JsObject> templates = new();
+    public static object? Strings(string id, object?[] cooked, object?[] raw) => templates.GetOrAdd(id, _ => ((JsObject)Arr(cooked)!).P("raw", Arr(raw)));
+    public static object? Default(object? module) => module is JsObject item && True(item.Read("__esModule")) && item.TryFind("default", out _) ? Get(item, "default") : module;
     public static object? Text(object?[] parts) => string.Concat(parts.Select(Str));
     public static object? Add(object? left, object? right)
     {
@@ -223,7 +226,7 @@ public static partial class Js
     public static object? NotSame(object? left, object? right) => !IsSame(left, right);
     public static object? Equal(object? left, object? right) => IsEqual(left, right);
     public static object? NotEqual(object? left, object? right) => !IsEqual(left, right);
-    public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
+    public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is IJsProxy proxy ? proxy.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
     public static object? InstanceOf(object? value, object? type) => type is JsFunction function && (Inherits(value, function) || function.Builder is null && Str(Get(type, "name")) switch
     {
         string name when value is JsRemote remote => remote.IsKind(name),
@@ -276,7 +279,8 @@ public static partial class Js
         return Method(target, Str(key));
     }
 
-    static object? Method(object? target, string name) => IsMethod(target, name) ? new JsFunction(name, args => Builtin(target, name, args)) { Method = name } : Undefined;
+    static object? Method(object? target, string name) => name == "toString" && target is JsObject && Tag(target) == "Object" ? Get(Get(globals["Object"], "prototype"), name) : IsMethod(target, name) ? new JsFunction(name, args => Builtin(target, name, args)) { Method = name }
+        : name == "constructor" && target is not (JsRemote or JsSymbol or JsDate) && target is not JsObject { Parent: not null } && globals.TryGetValue(Tag(target), out object? type) ? type : Undefined;
     public static object? Set(object? target, object? key, object? value)
     {
         if (target is not JsObject item)

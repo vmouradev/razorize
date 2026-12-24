@@ -286,6 +286,7 @@ public static partial class Js
             case "RegExp": return Regex(args[0] is JsRegex own ? own.Source : Str(args[0]), !Nullish(Arg(args, 1)) ? Str(args[1]) : (args[0] as JsRegex)?.Flags ?? "");
             case "Promise": { JsPromise promise = new(); promise.Start((done, failed) => Call(args[0], [done, failed])); return promise; }
             case "Date": return JsDate.Create(args);
+            case "Proxy": return args[0] is JsFunction target ? new JsProxyFunction(target, (JsObject)args[1]!) : new JsProxy((JsObject)args[0]!, (JsObject)args[1]!);
             case string when type.StartsWith("Intl.", StringComparison.Ordinal): return JsIntl.Create(type[5..], args);
             case string when type.EndsWith("Error", StringComparison.Ordinal): return NewError(type, args.Length > 0 ? Str(args[0]) : "");
             default: return JsHost.Current is { } host ? host.New(type, args) : throw Error($"{type} is not defined");
@@ -376,6 +377,11 @@ public static partial class Js
             _ = prototype.P("toString", ((JsObject)Fn("toString", _ => "[object Object]")!).P("call", Fn("call", args => $"[object {Tag(Arg(args, 0))}]")));
         }
 
+        if (name == "Object")
+        {
+            prototype.Define("isPrototypeOf", new JsObject().P("value", Fn("isPrototypeOf", false, false, (self, args) => IsAbove(self, Arg(args, 0)))));
+        }
+
         return function.P("prototype", prototype.P("constructor", function));
     }
     static object? Whole(object?[] args)
@@ -423,7 +429,8 @@ public static partial class Js
         ))),
         ["Function"] = new JsObject().P("prototype", new JsObject().P("toString", ((JsObject)Fn("toString", _ => Undefined)!).P("call", Fn("call", args => $"function {Get(args[0], "name")}() {{ [native code] }}")))),
         ["Reflect"] = Table(("construct", args => Build(args[0] as JsFunction, Each(args[1]).ToArray(), Arg(args, 2) as JsFunction ?? (JsFunction)args[0]!)), ("apply", args => args[0] is JsFunction own ? own.Run(args[1], Each(args[2]).ToArray()) : throw Error("Reflect.apply needs a function")),
-            ("ownKeys", args => Arr(OwnKeys(args[0]))), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1]))),
+            ("defineProperty", args => { _ = Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2)); return T; }
+        ), ("ownKeys", args => Arr(OwnKeys(args[0]))), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1]))),
         ["Math"] = (Table(("abs", args => Math.Abs(ToNumber(args[0]))), ("floor", args => Math.Floor(ToNumber(args[0]))), ("ceil", args => Math.Ceiling(ToNumber(args[0]))),
             ("round", args => Math.Floor(ToNumber(args[0]) + 0.5)), ("trunc", args => Math.Truncate(ToNumber(args[0]))), ("sign", args => (double)Math.Sign(ToNumber(args[0]))), ("sqrt", args => Math.Sqrt(ToNumber(args[0]))),
             ("pow", args => Math.Pow(ToNumber(args[0]), ToNumber(args[1]))), ("sin", args => Math.Sin(ToNumber(args[0]))), ("cos", args => Math.Cos(ToNumber(args[0]))), ("atan2", args => Math.Atan2(ToNumber(args[0]), ToNumber(args[1]))),
@@ -457,6 +464,7 @@ public static partial class Js
             string text when BigInteger.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out BigInteger big) => big,
             _ => throw new JsException(NewError(args[0] is double ? "RangeError" : "SyntaxError", $"Cannot convert {Str(args[0])} to a BigInt"))
         }, null),
+        ["ArrayBuffer"] = Typed("ArrayBuffer", _ => throw Error("Constructor ArrayBuffer requires 'new'"), Table(("isView", args => args[0] is JsRemote view && view.Read("buffer") is JsRemote))),
         ["queueMicrotask"] = Fn("queueMicrotask", args => { JsTasks.Add(() => Call(args[0], None)); return Undefined; }),
         ["encodeURIComponent"] = Fn("encodeURIComponent", args => Encode(Str(Arg(args, 0)), "-_.!~*'()")),
         ["encodeURI"] = Fn("encodeURI", args => Encode(Str(Arg(args, 0)), "-_.!~*'();/?:@&=+$,#")),
@@ -467,7 +475,7 @@ public static partial class Js
         ["Error"] = Typed("Error", args => New("Error", args), null)
     };
     public static object? Global(string name) => !globals.ContainsKey(name) && JsHost.Current is null && JsReact.IsInteractive ? throw new JsPending() : globals.TryGetValue(name, out object? value) ? value : JsHost.Current is { } host ? host.Global(name)
-        : name is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? Fn(name, _ => 0d) : Undefined;
+        : name is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? Fn(name, _ => 0d) : Undefined;
 
     public static object? Self(Func<object?[], object?> create)
     {

@@ -128,7 +128,7 @@ public sealed class JsArray(List<object?> items) : JsObject
     public override IEnumerable<string> Names() => Enumerable.Range(0, Items.Count).Select(index => index.ToString(CultureInfo.InvariantCulture)).Concat(base.Names());
 }
 
-public sealed class JsFunction(string name, Func<object?[], object?> body) : JsObject
+public class JsFunction(string name, Func<object?[], object?> body) : JsObject
 {
     public Func<object?[], object?> Body { get; } = body;
     public Func<object?, object?[], object?>? Receiver { get; init; }

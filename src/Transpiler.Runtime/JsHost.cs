@@ -36,6 +36,7 @@ public sealed class JsHost
     readonly HashSet<JsTag> radios = [];
     readonly ConcurrentDictionary<JsTag, bool> focusable = new();
     readonly Dictionary<double, CancellationTokenSource> timers = [];
+    readonly ConcurrentDictionary<double, double> repeating = new();
     readonly SynchronizationContext? context = SynchronizationContext.Current;
     readonly DotNetObjectReference<JsHost> self;
     List<(int Phase, string Path, Action Body)> queue = [];
@@ -443,6 +444,11 @@ public sealed class JsHost
             return new JsStyle(this, element, Js.Nullish(Js.Arg(args, 1)) ? "" : Js.Str(args[1]));
         }
 
+        if (name == "createTreeWalker" && args[0] is JsRemote root)
+        {
+            return new JsWalker(this, root, Js.Arg(args, 1), Js.Arg(args, 2));
+        }
+
         if (JsReads.IsPure(name))
         {
             return Fetch(target, JsReads.CallKey(name, PackAll(this, args)));
@@ -537,15 +543,40 @@ public sealed class JsHost
 
         return globals[name] = name switch
         {
-            "window" or "globalThis" => Remote("window", ["Window", "EventTarget"]),
+            "window" or "globalThis" or "self" => Remote("window", ["Window", "EventTarget"]),
             "document" => Remote("document", ["HTMLDocument", "Document", "Node", "EventTarget"]),
             "setTimeout" => Js.Fn(name, args => Delay(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
             "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], null, [Environment.TickCount64 * 1d], since is not null)),
-            "clearTimeout" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
+            "setInterval" => Js.Fn(name, args => Repeat(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
+            "clearTimeout" or "clearInterval" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
+            "Node" => Constants(name, ("ELEMENT_NODE", 1), ("TEXT_NODE", 3), ("COMMENT_NODE", 8), ("DOCUMENT_NODE", 9), ("DOCUMENT_FRAGMENT_NODE", 11), ("DOCUMENT_POSITION_DISCONNECTED", 1), ("DOCUMENT_POSITION_PRECEDING", 2), ("DOCUMENT_POSITION_FOLLOWING", 4), ("DOCUMENT_POSITION_CONTAINS", 8), ("DOCUMENT_POSITION_CONTAINED_BY", 16)),
+            "NodeFilter" => Constants(name, ("FILTER_ACCEPT", 1), ("FILTER_REJECT", 2), ("FILTER_SKIP", 3), ("SHOW_ELEMENT", 1), ("SHOW_TEXT", 4), ("SHOW_COMMENT", 128), ("SHOW_ALL", 4294967295)),
             _ when char.IsUpper(name[0]) && name is not ("CSS" or "URL") => Js.Fn(name, _ => throw Js.Error($"Class constructor {name} cannot be invoked without 'new'")),
             "URL" => Remote("window/URL", []),
             _ => Read(Remote("window", []), name)
         };
+    }
+
+    static JsObject Constants(string name, params (string Name, double Value)[] values) => values.Aggregate((JsObject)Js.Fn(name, _ => throw Js.Error("Illegal constructor"))!, (item, value) => item.P(value.Name, value.Value));
+
+    double Repeat(object? body, double time, object?[] args)
+    {
+        double id = ++serial;
+        Next();
+        return id;
+
+        object? Tick(object?[] none)
+        {
+            if (repeating.ContainsKey(id))
+            {
+                Next();
+                _ = Js.Call(body, args);
+            }
+
+            return Js.Undefined;
+        }
+
+        void Next() => repeating[id] = Delay(Js.Fn("tick", Tick), Math.Max(4, time), []);
     }
 
     double Delay(object? body, double? time, object?[] args, bool isAhead = false)
@@ -629,6 +660,11 @@ public sealed class JsHost
 
     object? Cancel(object? id)
     {
+        if (id is double whole && repeating.TryRemove(whole, out double current))
+        {
+            id = current;
+        }
+
         lock (timers)
         {
             if (id is not double key || !timers.Remove(key, out CancellationTokenSource? source))
@@ -866,7 +902,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
             return JsReact.IsInteractive ? throw new JsPending() : Js.Undefined;
         }
 
-        return Id == "window" && key is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? host.Global(key) : host.Read(this, key);
+        return Id == "window" && key is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? host.Global(key) : host.Read(this, key);
     }
 
     public override void Write(string key, object? value)
@@ -888,7 +924,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
 
     public object? Call(string key, object?[] args) => Fields.TryGetValue(key, out object? own) ? own is JsFunction function ? function.Run(this, args) : throw Js.Error($"{key} is not a function")
         : key == "composedPath" && Cache.TryGetValue("path", out object? path) ? path
-        : Id == "window" && key is "setTimeout" or "clearTimeout" or "requestAnimationFrame" or "cancelAnimationFrame" ? Js.Call(host.Global(key), args)
+        : Id == "window" && key is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? Js.Call(host.Global(key), args)
         : JsHost.Current is null ? throw (JsReact.IsInteractive ? new JsPending() : Js.Error($"'{key}' needs the browser.")) : host.Call(this, key, args);
 }
 
