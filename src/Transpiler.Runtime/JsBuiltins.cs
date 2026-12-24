@@ -9,16 +9,17 @@ namespace Transpiler.Runtime;
 public static partial class Js
 {
     static readonly HashSet<string> arrays = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex", "findLast", "indexOf", "lastIndexOf", "includes", "join", "slice", "splice", "concat", "push", "pop", "shift", "unshift", "reverse", "sort", "flat", "flatMap", "fill", "at", "keys", "entries", "values"];
-    static readonly HashSet<string> texts = ["split", "replace", "replaceAll", "includes", "startsWith", "endsWith", "indexOf", "lastIndexOf", "slice", "substring", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "codePointAt", "match", "padStart", "padEnd", "repeat", "normalize", "concat", "localeCompare", "at", "search"];
+    static readonly HashSet<string> texts = ["split", "replace", "replaceAll", "includes", "startsWith", "endsWith", "indexOf", "lastIndexOf", "slice", "substring", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "codePointAt", "match", "matchAll", "padStart", "padEnd", "repeat", "normalize", "concat", "localeCompare", "at", "search"];
     static readonly HashSet<string> maps = ["get", "set", "has", "delete", "add", "clear", "forEach", "keys", "values", "entries"];
 
-    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (target is JsObject && name is "hasOwnProperty" or "propertyIsEnumerable") || target switch
+    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (target is JsObject && name is "hasOwnProperty" or "propertyIsEnumerable") || target switch
     {
         JsArray => arrays.Contains(name),
         string => texts.Contains(name),
         JsMap => maps.Contains(name),
         JsRegex => name is "test" or "exec",
         double => name is "toFixed" or "toLocaleString",
+        JsGenerator => name is "next" or "return" or "throw",
         JsPromise => name is "then" or "catch" or "finally",
         JsDate => JsDate.IsMethod(name),
         JsFunction => name is "call" or "apply" or "bind",
@@ -49,6 +50,11 @@ public static partial class Js
             return target is double number && args.Length > 0 && ToNumber(args[0]) != 10 ? Radix(number, (int)ToNumber(args[0])) : Str(target);
         }
 
+        if (name == iteratorKey)
+        {
+            return Iterator(target);
+        }
+
         if (name is "hasOwnProperty" or "propertyIsEnumerable" && target is JsObject owner)
         {
             return owner.Names().Contains(Str(args[0])) || (name == "hasOwnProperty" && owner is JsArray && args[0] is "length");
@@ -59,8 +65,9 @@ public static partial class Js
             JsArray list => ArrayMethod(list, name, args),
             string text => TextMethod(text, name, args),
             JsMap map => MapMethod(map, name, args),
-            JsRegex regex => name == "test" ? regex.Value.IsMatch(Str(args[0])) : MatchResult(regex.Value.Match(Str(args[0]))),
+            JsRegex regex => name == "test" ? regex.Exec(Str(Arg(args, 0))) is not null : MatchResult(regex, regex.Exec(Str(Arg(args, 0))), Str(Arg(args, 0))),
             double value => name == "toFixed" ? Fixed(value, (int)ToNumber(args.Length > 0 ? args[0] : 0d)) : Str(value),
+            JsGenerator generator => generator.Step(name, Arg(args, 0)),
             JsPromise promise => name == "then" ? promise.Then(Arg(args, 0), Arg(args, 1)) : name == "catch" ? promise.Then(null, Arg(args, 0)) : promise.Finally(Arg(args, 0)),
             JsDate date => date.Call(name),
             JsFunction { Method: string method } when name is "call" or "apply" => Invoke(args[0], method, name == "call" ? args.Skip(1).ToArray() : args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
@@ -89,7 +96,19 @@ public static partial class Js
     }
 
     static string Fixed(double value, int digits) => Math.Abs(value) >= 1e21 ? Str(value) : ((decimal)value == 0 ? 0m : Math.Round(new decimal(value), digits, MidpointRounding.AwayFromZero)).ToString("F" + digits, CultureInfo.InvariantCulture);
-    static JsObject? MatchResult(Match match) => match.Success ? ((JsArray)Arr(match.Groups.Cast<Group>().Select(group => group.Success ? group.Value : Undefined).ToArray())!).P("index", (double)match.Index) : null;
+    static JsRegex Pattern(object? value) => value as JsRegex ?? new JsRegex(value is JsUndefined ? "" : Str(value), "");
+    static object? GroupValue(Group group) => group.Success ? group.Value : Undefined;
+    static JsObject? MatchResult(JsRegex regex, Match? match, string text)
+    {
+        if (match is null)
+        {
+            return null;
+        }
+
+        string[] names = regex.Value.GetGroupNames().Where(name => !char.IsAsciiDigit(name[0])).ToArray();
+        return ((JsArray)Arr(match.Groups.Cast<Group>().Select(GroupValue).ToArray())!).P("index", (double)match.Index).P("input", text)
+            .P("groups", names.Length == 0 ? Undefined : names.Aggregate(new JsObject(), (item, name) => item.P(name, GroupValue(match.Groups[name]))));
+    }
 
     static object? ArrayMethod(JsArray list, string name, object?[] args)
     {
@@ -154,9 +173,9 @@ public static partial class Js
             case "flatMap": return Flat(items.ToArray().Select(Run), 1);
             case "fill": for (int index = Clamp(args, 1, items.Count, 0); index < Clamp(args, 2, items.Count, items.Count); index++) { items[index] = first; } return list;
             case "at": { int index = (int)ToNumber(first); index = index < 0 ? items.Count + index : index; return index >= 0 && index < items.Count ? items[index] : Undefined; }
-            case "keys": return Arr(items.Select((_, index) => (object?)(double)index).ToArray());
-            case "values": return Arr([.. items]);
-            default: return Arr(items.Select((item, index) => Arr([(double)index, item])).ToArray());
+            case "keys": return Walk(EachItem(list).Select((_, index) => (object?)(double)index));
+            case "values": return Walk(EachItem(list));
+            default: return Walk(EachItem(list).Select((item, index) => Arr([(double)index, item])));
         }
     }
 
@@ -174,7 +193,7 @@ public static partial class Js
                     return Arr([text]);
                 }
 
-                string[] parts = first is JsRegex pattern ? pattern.Value.Split(text) : Str(first).Length == 0 ? text.Select(item => item.ToString()).ToArray() : text.Split(Str(first));
+                object?[] parts = first is JsRegex pattern ? pattern.Split(text) : Str(first).Length == 0 ? text.Select(item => item.ToString()).ToArray() : text.Split(Str(first));
                 return Arr(parts.Take(args.Length > 1 ? (int)ToNumber(args[1]) : int.MaxValue).Cast<object?>().ToArray());
             case "replace":
             case "replaceAll":
@@ -197,8 +216,9 @@ public static partial class Js
             case "charAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? text[index].ToString() : ""; }
             case "charCodeAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? (double)text[index] : double.NaN; }
             case "codePointAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? (double)char.ConvertToUtf32(text, index) : Undefined; }
-            case "match": { JsRegex regex = (JsRegex)first!; if (!regex.IsGlobal) { return MatchResult(regex.Value.Match(text)); } object?[] all = regex.Value.Matches(text).Select(match => (object?)match.Value).ToArray(); return all.Length > 0 ? Arr(all) : null; }
-            case "search": return (double)(((JsRegex)first!).Value.Match(text) is { Success: true } match ? match.Index : -1);
+            case "matchAll": { JsRegex regex = Pattern(first); return Walk(regex.Value.Matches(text, (int)regex.LastIndex).Select(match => MatchResult(regex, match, text))); }
+            case "match": { JsRegex regex = Pattern(first); if (!regex.IsGlobal) { return MatchResult(regex, regex.Exec(text), text); } regex.LastIndex = 0; object?[] all = regex.Value.Matches(text).Select(match => (object?)match.Value).ToArray(); return all.Length > 0 ? Arr(all) : null; }
+            case "search": return (double)(Pattern(first).Value.Match(text) is { Success: true } match ? match.Index : -1);
             case "padStart":
             case "padEnd":
                 string fill = args.Length > 1 ? Str(args[1]) : " ";
@@ -241,9 +261,9 @@ public static partial class Js
             case "delete": if (index >= 0) { map.Entries.RemoveAt(index); } return index >= 0;
             case "clear": map.Entries.Clear(); return Undefined;
             case "forEach": foreach ((object? key, object? value) in map.Entries.ToArray()) { Call(args[0], [value, key, map]); } return Undefined;
-            case "keys": return Arr(map.Entries.Select(item => item.Key).ToArray());
-            case "values": return Arr(map.Entries.Select(item => item.Value).ToArray());
-            default: return Arr(map.Entries.Select(item => Arr([item.Key, item.Value])).ToArray());
+            case "keys": return Walk(map.Entries.Select(item => item.Key).ToArray());
+            case "values": return Walk(map.Entries.Select(item => item.Value).ToArray());
+            default: return Walk(map.Entries.Select(item => Arr([item.Key, item.Value])).ToArray());
         }
     }
 
@@ -251,10 +271,10 @@ public static partial class Js
     {
         switch (type)
         {
-            case "Array": return Call(Global(type), args);
+            case "Array": case "Object": return Call(Global(type), args);
             case "Map": case "WeakMap": { JsMap map = new(false); if (args.Length > 0 && !Nullish(args[0])) { foreach (object? item in Each(args[0])) { MapMethod(map, "set", [Get(item, "0"), Get(item, "1")]); } } return map; }
             case "Set": case "WeakSet": { JsMap set = new(true); if (args.Length > 0 && !Nullish(args[0])) { foreach (object? item in Each(args[0])) { MapMethod(set, "add", [item]); } } return set; }
-            case "RegExp": return Regex(args[0] is JsRegex own ? own.Source : Str(args[0]), args.Length > 1 ? Str(args[1]) : "");
+            case "RegExp": return Regex(args[0] is JsRegex own ? own.Source : Str(args[0]), !Nullish(Arg(args, 1)) ? Str(args[1]) : (args[0] as JsRegex)?.Flags ?? "");
             case "Promise": { JsPromise promise = new(); promise.Start((done, failed) => Call(args[0], [done, failed])); return promise; }
             case "Date": return JsDate.Create(args);
             case "Intl.NumberFormat": return new JsNumberFormat(args);
@@ -339,12 +359,13 @@ public static partial class Js
         ),
             ("getOwnPropertyDescriptor", args => Describe(Arg(args, 0), Str(Arg(args, 1)))),
             ("hasOwn", args => Keys(args[0]).Contains(Str(args[1]))), ("freeze", args => args[0]), ("is", args => args[0] is double a && args[1] is double b ? a.Equals(b) : IsSame(args[0], args[1])),
-            ("getPrototypeOf", args => Get(Global(args[0] switch { JsArray => "Array", JsFunction => "Function", JsMap map => map.IsSet ? "Set" : "Map", JsRegex => "RegExp", _ => "Object" }), "prototype")))),
+            ("getOwnPropertySymbols", _ => Arr([])), ("create", args => new JsObject { Parent = args[0] as JsObject }),
+            ("getPrototypeOf", args => args[0] is JsObject { Parent: { } parent } ? parent : Get(Global(args[0] switch { JsArray => "Array", JsFunction => "Function", JsMap map => map.IsSet ? "Set" : "Map", JsRegex => "RegExp", _ => "Object" }), "prototype")))),
         ["Array"] = Typed("Array", args => args.Length == 1 && args[0] is double size ? Arr(Enumerable.Repeat<object?>(Undefined, (int)size).ToArray()) : Arr(args), Table(
             ("isArray", args => Arg(args, 0) is JsArray), ("of", Arr),
             ("from", args =>
             {
-                object?[] items = args[0] is JsObject source and not JsArray and not JsMap ? Enumerable.Range(0, (int)ToNumber(Get(source, "length"))).Select(index => Get(source, (double)index)).ToArray() : Each(args[0]).ToArray();
+                object?[] items = args[0] is JsObject source and not JsArray and not JsMap and not JsGenerator && IteratorOf(source) is null ? Enumerable.Range(0, (int)ToNumber(Get(source, "length"))).Select(index => Get(source, (double)index)).ToArray() : Each(args[0]).ToArray();
                 return Arr(args.Length > 1 ? items.Select((item, index) => Call(args[1], [item, (double)index])).ToArray() : items);
             }
         ))),
@@ -352,12 +373,12 @@ public static partial class Js
         ["Math"] = (Table(("abs", args => Math.Abs(ToNumber(args[0]))), ("floor", args => Math.Floor(ToNumber(args[0]))), ("ceil", args => Math.Ceiling(ToNumber(args[0]))),
             ("round", args => Math.Floor(ToNumber(args[0]) + 0.5)), ("trunc", args => Math.Truncate(ToNumber(args[0]))), ("sign", args => (double)Math.Sign(ToNumber(args[0]))), ("sqrt", args => Math.Sqrt(ToNumber(args[0]))),
             ("pow", args => Math.Pow(ToNumber(args[0]), ToNumber(args[1]))), ("sin", args => Math.Sin(ToNumber(args[0]))), ("cos", args => Math.Cos(ToNumber(args[0]))), ("atan2", args => Math.Atan2(ToNumber(args[0]), ToNumber(args[1]))),
-            ("random", _ => Random.Shared.NextDouble()), ("max", args => args.Select(ToNumber).Aggregate(double.NegativeInfinity, Math.Max)), ("min", args => args.Select(ToNumber).Aggregate(double.PositiveInfinity, Math.Min)))).P("PI", Math.PI),
+            ("hypot", args => Math.Sqrt(args.Sum(item => ToNumber(item) * ToNumber(item)))), ("random", _ => Random.Shared.NextDouble()), ("max", args => args.Select(ToNumber).Aggregate(double.NegativeInfinity, Math.Max)), ("min", args => args.Select(ToNumber).Aggregate(double.PositiveInfinity, Math.Min)))).P("PI", Math.PI),
         ["Number"] = Typed("Number", args => args.Length > 0 ? ToNumber(args[0]) : 0d, (Table(("isNaN", args => args[0] is double.NaN), ("isFinite", args => args[0] is double value && double.IsFinite(value)),
-            ("isInteger", args => args[0] is double value && double.IsInteger(value)), ("parseFloat", Decimal), ("parseInt", Whole))).P("MAX_SAFE_INTEGER", 9007199254740991d).P("MIN_SAFE_INTEGER", -9007199254740991d)),
+            ("isInteger", args => args[0] is double value && double.IsInteger(value)), ("isSafeInteger", args => args[0] is double value && double.IsInteger(value) && Math.Abs(value) <= 9007199254740991d), ("parseFloat", Decimal), ("parseInt", Whole))).P("MAX_SAFE_INTEGER", 9007199254740991d).P("MIN_SAFE_INTEGER", -9007199254740991d).P("EPSILON", double.BitIncrement(1) - 1).P("MAX_VALUE", double.MaxValue).P("MIN_VALUE", double.Epsilon).P("POSITIVE_INFINITY", double.PositiveInfinity).P("NEGATIVE_INFINITY", double.NegativeInfinity).P("NaN", double.NaN)),
         ["String"] = Typed("String", args => args.Length > 0 ? Str(args[0]) : "", Table(("fromCharCode", args => string.Concat(args.Select(item => (char)ToNumber(item)))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))))),
         ["Boolean"] = Typed("Boolean", args => True(Arg(args, 0)), null),
-        ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => string.Intern("Symbol:" + Str(args[0]))))),
+        ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => string.Intern("Symbol:" + Str(args[0]))))).P("iterator", new JsSymbol("Symbol.iterator")),
         ["JSON"] = Table(("stringify", args => Write(args[0]) ?? Undefined), ("parse", args => Read(JsonElement.Parse(Str(args[0]))))),
         ["parseInt"] = Fn("parseInt", Whole),
         ["parseFloat"] = Fn("parseFloat", Decimal),
@@ -410,6 +431,7 @@ public static partial class Js
         double number => double.IsFinite(number) ? Str(value) : "null",
         JsUndefined or JsFunction => null,
         JsDate date => Write(date.Call("toJSON")),
+        JsObject own and not JsRemote when own.TryFind("toJSON", out object? written) && written is JsFunction body => Write(body.Run(own, None)),
         JsArray list => "[" + string.Join(",", list.Items.Select(item => Write(item) ?? "null")) + "]",
         JsObject item => "{" + string.Join(",", item.Names().Select(key => (key, text: Write(item.Read(key)))).Where(pair => pair.text is not null).Select(pair => Write(pair.key) + ":" + pair.text)) + "}",
         _ => "null"

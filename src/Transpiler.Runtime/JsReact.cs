@@ -250,6 +250,8 @@ public static class JsReact
             return new JsElement(source.Type, key, props);
         });
         Add("createPortal", args => args[1] is JsRemote ? new JsElement(Portal, args.Length > 2 && !Js.Nullish(args[2]) ? Js.Str(args[2]) : null, new JsObject().P("children", args[0]).P("target", args[1])) : throw Js.Error("Target container is not a DOM element.")); Add("flushSync", args => Js.Call(args[0], Js.None));
+        Add("startTransition", args => { _ = Js.Call(args[0], Js.None); return Js.Undefined; });
+        Add("useTransition", _ => Js.Arr([false, module.Read("startTransition")])); Add("useDeferredValue", args => args[0]);
         JsObject children = new();
         children.P("toArray", Js.Fn("toArray", args => Js.Arr(Children(args[0]).Where(item => item is not null).Select((item, index) => item is JsElement own ? new JsElement(own.Type, own.Key ?? "." + index, own.Props) : item).ToArray())));
         children.P("map", Js.Fn("map", args => Js.Nullish(args[0]) ? args[0] : Js.Arr(Children(args[0]).Select((item, index) => Js.Call(args[1], [item, (double)index])).Where(item => item is not null).ToArray())));

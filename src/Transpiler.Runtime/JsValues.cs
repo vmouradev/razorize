@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 
 namespace Transpiler.Runtime;
 
@@ -12,6 +11,9 @@ public class JsError(string type) : JsObject { public string Type { get; } = typ
 public class JsObject
 {
     public OrderedDictionary<string, object?> Fields { get; } = [];
+    internal JsObject? Parent { get; set; }
+    internal JsObject? Private { get; set; }
+    internal virtual JsObject Self => this;
 
     public JsObject P(object? key, object? value) { Fields[Js.Str(key)] = value; return this; }
 
@@ -29,13 +31,28 @@ public class JsObject
         return this;
     }
 
-    public virtual object? Read(string key) => !Fields.TryGetValue(key, out object? value) ? Js.Undefined
-        : value is not JsAccessor own ? value : own.Getter is null ? Js.Undefined : own.Getter.Run(this, Js.None);
+    public virtual object? Read(string key) => Read(key, Self);
+    internal object? Read(string key, object? self) => !TryFind(key, out object? value) ? Js.Undefined
+        : value is not JsAccessor own ? value : own.Getter is null ? Js.Undefined : own.Getter.Run(self, Js.None);
+    internal bool TryFind(string key, out object? value)
+    {
+        for (JsObject? item = this; item is not null; item = item.Parent)
+        {
+            if (item.Fields.TryGetValue(key, out value))
+            {
+                return true;
+            }
+        }
+
+        value = null;
+        return false;
+    }
+
     public virtual void Write(string key, object? value)
     {
-        if (Fields.TryGetValue(key, out object? known) && known is JsAccessor own)
+        if (TryFind(key, out object? known) && known is JsAccessor own)
         {
-            _ = own.Setter?.Run(this, [value]);
+            _ = own.Setter?.Run(Self, [value]);
         }
         else
         {
@@ -80,18 +97,13 @@ public sealed class JsFunction(string name, Func<object?[], object?> body) : JsO
 {
     public Func<object?[], object?> Body { get; } = body;
     public Func<object?, object?[], object?>? Receiver { get; init; }
+    public Func<object?[], JsFunction, object?>? Builder { get; set; }
+    public JsObject Prototype => field ??= new JsObject().P("constructor", this);
     public object? Run(object? self, object?[] args) => Receiver is null ? Body(args) : Receiver(self, args);
     public string? Method { get; init; }
     public bool IsPreventing { get; init; }
     public bool IsStopping { get; init; }
-    public override object? Read(string key) => key == "name" && !Fields.ContainsKey(key) ? name : base.Read(key);
-}
-
-public sealed class JsRegex(string source, string flags) : JsObject
-{
-    public string Source { get; } = source;
-    public bool IsGlobal { get; } = flags.Contains('g');
-    public Regex Value { get; } = new(source, RegexOptions.ECMAScript | (flags.Contains('i') ? RegexOptions.IgnoreCase : 0) | (flags.Contains('m') ? RegexOptions.Multiline : 0));
+    public override object? Read(string key) => key is not ("name" or "prototype") || Fields.ContainsKey(key) ? base.Read(key) : key == "name" ? name : Prototype;
 }
 
 public sealed class JsMap(bool isSet) : JsObject
