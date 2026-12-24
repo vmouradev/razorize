@@ -12,7 +12,7 @@ public static partial class Js
     static readonly HashSet<string> texts = ["split", "replace", "replaceAll", "includes", "startsWith", "endsWith", "indexOf", "lastIndexOf", "slice", "substring", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "codePointAt", "match", "matchAll", "padStart", "padEnd", "repeat", "normalize", "concat", "localeCompare", "at", "search"];
     static readonly HashSet<string> maps = ["get", "set", "has", "delete", "add", "clear", "forEach", "keys", "values", "entries"];
 
-    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (name == asyncIteratorKey && target is JsAsyncGenerator) || (target is JsObject && name is "hasOwnProperty" or "propertyIsEnumerable") || target switch
+    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (name == asyncIteratorKey && target is JsAsyncGenerator) || (target is JsObject && name is "hasOwnProperty" or "propertyIsEnumerable" or "isPrototypeOf") || target switch
     {
         JsArray => arrays.Contains(name),
         string => texts.Contains(name),
@@ -60,9 +60,14 @@ public static partial class Js
             return Iterator(target);
         }
 
+        if (name == "isPrototypeOf")
+        {
+            return IsAbove(target, Arg(args, 0));
+        }
+
         if (name is "hasOwnProperty" or "propertyIsEnumerable" && target is JsObject owner)
         {
-            return owner.Names().Contains(Str(args[0])) || (name == "hasOwnProperty" && owner is JsArray && args[0] is "length");
+            return owner.Names().Contains(Str(args[0])) || (name == "hasOwnProperty" && (owner.Fields.ContainsKey(Str(args[0])) || (owner is JsArray && args[0] is "length")));
         }
 
         return target switch
@@ -277,7 +282,7 @@ public static partial class Js
     {
         switch (type)
         {
-            case "Array": case "Object": return Call(Global(type), args);
+            case "Array": case "Object": case "Boolean": case "Number": case "String": return Call(Global(type), args);
             case "Map": case "WeakMap": { JsMap map = new(false); if (args.Length > 0 && !Nullish(args[0])) { foreach (object? item in Each(args[0])) { MapMethod(map, "set", [Get(item, "0"), Get(item, "1")]); } } return map; }
             case "Set": case "WeakSet": { JsMap set = new(true); if (args.Length > 0 && !Nullish(args[0])) { foreach (object? item in Each(args[0])) { MapMethod(set, "add", [item]); } } return set; }
             case "RegExp": return Regex(args[0] is JsRegex own ? own.Source : Str(args[0]), !Nullish(Arg(args, 1)) ? Str(args[1]) : (args[0] as JsRegex)?.Flags ?? "");
@@ -292,7 +297,38 @@ public static partial class Js
     static object? Describe(object? target, string key) => Nullish(target)
         ? Obj().P("set", Fn("set", false, false, (self, args) => Set(self, key, Arg(args, 0)))).P("get", Fn("get", false, false, (self, _) => Get(self, key)))
         : target is not JsObject item || !item.Fields.TryGetValue(key, out object? value) ? Undefined
-        : value is JsAccessor own ? Obj().P("get", own.Getter ?? Undefined).P("set", own.Setter ?? Undefined) : Obj().P("value", value).P("writable", true).P("enumerable", true).P("configurable", true);
+        : value is JsAccessor own ? Obj().P("get", own.Getter ?? Undefined).P("set", own.Setter ?? Undefined) : Obj().P("value", value).P("writable", true).P("enumerable", item.Hidden?.Contains(key) is not true).P("configurable", true);
+
+    static object?[] OwnKeys(object? target) => target is JsObject item ? (item is JsArray ? item.Names().Append("length") : item.OwnNames()).Cast<object?>().ToArray() : Keys(target).Cast<object?>().ToArray();
+
+    static object? Define(object? target, string key, object? descriptor)
+    {
+        if (target is not JsObject item || descriptor is not JsObject source)
+        {
+            throw new JsException(NewError("TypeError", "Object.defineProperty called on non-object"));
+        }
+
+        if (item is JsRemote)
+        {
+            _ = Set(item, key, source.Read("value"));
+        }
+        else
+        {
+            item.Define(key, source);
+        }
+
+        return target;
+    }
+
+    static object? DefineAll(object? target, object? descriptors)
+    {
+        foreach (string key in Nullish(descriptors) ? [] : Keys(descriptors))
+        {
+            _ = Define(target, key, Get(descriptors, key));
+        }
+
+        return target;
+    }
 
     static JsObject Table(params (string Name, Func<object?[], object?> Body)[] functions)
     {
@@ -365,7 +401,10 @@ public static partial class Js
         ),
             ("getOwnPropertyDescriptor", args => Describe(Arg(args, 0), Str(Arg(args, 1)))),
             ("hasOwn", args => Keys(args[0]).Contains(Str(args[1]))), ("freeze", args => args[0]), ("is", args => args[0] is double a && args[1] is double b ? a.Equals(b) : IsSame(args[0], args[1])),
-            ("getOwnPropertySymbols", _ => Arr([])), ("create", args => new JsObject { Parent = args[0] as JsObject }),
+            ("getOwnPropertySymbols", _ => Arr([])), ("create", args => DefineAll(new JsObject { Parent = args[0] as JsObject }, Arg(args, 1))),
+            ("defineProperty", args => Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2))), ("defineProperties", args => DefineAll(Arg(args, 0), Arg(args, 1))),
+            ("getOwnPropertyNames", args => Arr(OwnKeys(args[0]))), ("setPrototypeOf", args => { if (args[0] is JsObject item) { item.Parent = args[1] as JsObject; } return args[0]; }
+        ),
             ("getPrototypeOf", args => args[0] is JsObject { Parent: { } parent } ? parent : Get(Global(args[0] switch { JsArray => "Array", JsFunction => "Function", JsMap map => map.IsSet ? "Set" : "Map", JsRegex => "RegExp", _ => "Object" }), "prototype")))),
         ["Array"] = Typed("Array", args => args.Length == 1 && args[0] is double size ? Arr(Enumerable.Repeat<object?>(Undefined, (int)size).ToArray()) : Arr(args), Table(
             ("isArray", args => Arg(args, 0) is JsArray), ("of", Arr),
@@ -376,6 +415,8 @@ public static partial class Js
             }
         ))),
         ["Function"] = new JsObject().P("prototype", new JsObject().P("toString", ((JsObject)Fn("toString", _ => Undefined)!).P("call", Fn("call", args => $"function {Get(args[0], "name")}() {{ [native code] }}")))),
+        ["Reflect"] = Table(("construct", args => Build(args[0] as JsFunction, Each(args[1]).ToArray(), Arg(args, 2) as JsFunction ?? (JsFunction)args[0]!)), ("apply", args => args[0] is JsFunction own ? own.Run(args[1], Each(args[2]).ToArray()) : throw Error("Reflect.apply needs a function")),
+            ("ownKeys", args => Arr(OwnKeys(args[0]))), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1]))),
         ["Math"] = (Table(("abs", args => Math.Abs(ToNumber(args[0]))), ("floor", args => Math.Floor(ToNumber(args[0]))), ("ceil", args => Math.Ceiling(ToNumber(args[0]))),
             ("round", args => Math.Floor(ToNumber(args[0]) + 0.5)), ("trunc", args => Math.Truncate(ToNumber(args[0]))), ("sign", args => (double)Math.Sign(ToNumber(args[0]))), ("sqrt", args => Math.Sqrt(ToNumber(args[0]))),
             ("pow", args => Math.Pow(ToNumber(args[0]), ToNumber(args[1]))), ("sin", args => Math.Sin(ToNumber(args[0]))), ("cos", args => Math.Cos(ToNumber(args[0]))), ("atan2", args => Math.Atan2(ToNumber(args[0]), ToNumber(args[1]))),
@@ -413,6 +454,7 @@ public static partial class Js
         ["encodeURI"] = Fn("encodeURI", args => Encode(Str(Arg(args, 0)), "-_.!~*'();/?:@&=+$,#")),
         ["TypeError"] = Typed("TypeError", args => New("TypeError", args), null),
         ["RangeError"] = Typed("RangeError", args => New("RangeError", args), null),
+        ["ReferenceError"] = Typed("ReferenceError", args => New("ReferenceError", args), null),
         ["RegExp"] = Typed("RegExp", args => New("RegExp", args), null),
         ["Error"] = Typed("Error", args => New("Error", args), null)
     };

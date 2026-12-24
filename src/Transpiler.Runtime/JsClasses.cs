@@ -51,7 +51,11 @@ public static partial class Js
 
     static bool Inherits(object? value, JsFunction type)
     {
-        object? prototype = type.Read("prototype");
+        return IsAbove(type.Read("prototype"), value);
+    }
+
+    static bool IsAbove(object? prototype, object? value)
+    {
         for (JsObject? item = (value as JsObject)?.Parent; item is not null; item = item.Parent)
         {
             if (ReferenceEquals(item, prototype))

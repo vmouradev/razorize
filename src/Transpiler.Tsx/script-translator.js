@@ -7,18 +7,23 @@ const boundNames = element => ts.isOmittedExpression(element) ? [] : ts.isIdenti
 export function createTranslator() {
   const K = ts.SyntaxKind;
   const provided = new Set(["react", "react/jsx-runtime", "react-dom"]);
-  const globals = new Set(["Object", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "console",
+  const globals = new Set(["Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "console",
     "window", "document", "navigator", "globalThis", "NaN", "Infinity", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "process", "localStorage", "Date", "Intl", "HTMLElement", "Element", "Node",
     "HTMLInputElement", "HTMLAnchorElement", "ShadowRoot", "MouseEvent", "TouchEvent", "KeyboardEvent", "PointerEvent", "CSS", "performance", "getComputedStyle", "BigInt", "queueMicrotask", "encodeURI", "encodeURIComponent"]);
-  const constructible = new Set(["Array", "Error", "TypeError", "RangeError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "URL", "Blob", "File", "AbortController", "Event", "CustomEvent",
+  const constructible = new Set(["Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "URL", "Blob", "File", "AbortController", "Event", "CustomEvent",
     "KeyboardEvent", "MouseEvent", "PointerEvent", "ResizeObserver", "MutationObserver", "IntersectionObserver"]);
-  const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
+  const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
   const provides = new Set(["Fragment", "Activity", "StrictMode", "Suspense", "version", "jsx", "jsxs", "createElement", "createContext", "use", "useContext", "useState", "useReducer", "useRef", "createRef", "useMemo", "useCallback", "useId", "useEffect", "useLayoutEffect",
     "useInsertionEffect", "useImperativeHandle", "useDebugValue", "useEffectEvent", "useSyncExternalStore", "forwardRef", "memo", "Component", "PureComponent", "isValidElement", "cloneElement", "createPortal", "flushSync", "startTransition", "useTransition", "useDeferredValue", "Children"]);
   const modules = new Map();
   const entries = new Map();
   const isFile = path => existsSync(path) && statSync(path).isFile();
   const text = value => JSON.stringify(value).replace(/[\u2028\u2029\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+
+  const isMode = node => ts.isPropertyAccessExpression(node) && node.getText() === "process.env.NODE_ENV";
+  const equality = new Map([[K.EqualsEqualsEqualsToken, true], [K.EqualsEqualsToken, true], [K.ExclamationEqualsEqualsToken, false], [K.ExclamationEqualsToken, false]]);
+  const fixed = node => ts.isParenthesizedExpression(node) ? fixed(node.expression)
+    : ts.isBinaryExpression(node) && equality.has(node.operatorToken.kind) && isMode(node.left) && ts.isStringLiteral(node.right) ? (node.right.text === "production") === equality.get(node.operatorToken.kind) : undefined;
 
   const candidates = base => [base, base + ".mjs", base + ".js", join(base, "index.mjs"), join(base, "index.js")].find(isFile);
 
@@ -38,7 +43,7 @@ export function createTranslator() {
         const { exports } = manifest;
         let target = !exports ? (parts.length ? subpath : manifest.module ?? manifest.main)
           : typeof exports === "string" || !Object.keys(exports).some(item => item.startsWith(".")) ? (parts.length ? undefined : exports) : exports[subpath];
-        while (target && typeof target === "object") target = target.import ?? target.module ?? target.browser ?? target.default;
+        while (target && typeof target === "object") target = target.module ?? target.import ?? target.browser ?? target.default;
         const inner = target && !exports && join(home, target, "package.json");
         if (inner && isFile(inner)) { const own = JSON.parse(readFileSync(inner, "utf8")); return { file: candidates(join(home, target, own.module ?? own.main ?? "index.js")) }; }
         return { file: target && candidates(join(home, target)) };
@@ -152,6 +157,7 @@ export function createTranslator() {
     let counter = 0;
     let temps = [];
     let task = null;
+    let exit = null;
     let maker = null;
     const issue = (node, message) => {
       const { line } = module.source.getLineAndCharacterOfPosition(node.getStart(module.source));
@@ -182,16 +188,16 @@ export function createTranslator() {
         return `Js.Obj()${names.map(item => { const found = find(target.namespace, item); return found?.module ? `.P(${text(item)}, ${link(request(found.module, found.name))})` : ""; }).join("")}`;
       }
       if (globals.has(name) || constructible.has(name)) return `Js.Global(${text(name)})`;
-      if (new RegExp(`\\btypeof ${name.replace(/\$/g, "\\$")}\\b`).test(module.source.text)) return `Js.Fail(${text(`${name} is not defined`)})`;
+      if (name === "require" || new RegExp(`\\btypeof ${name.replace(/\$/g, "\\$")}\\b`).test(module.source.text)) return `Js.Missing(${text(name)})`;
       return issue(node, `Name '${name}' is not available.`);
     }
 
     function region(build) {
-      const outer = [temps, task, maker];
-      [temps, task, maker] = [[], null, null];
+      const outer = [temps, task, maker, exit];
+      [temps, task, maker, exit] = [[], null, null, null];
       const lines = build();
       if (temps.length) lines.unshift(`object? ${temps.map(item => `${item} = null`).join(", ")};`);
-      [temps, task, maker] = outer;
+      [temps, task, maker, exit] = outer;
       return lines.join("\n");
     }
 
@@ -320,6 +326,7 @@ export function createTranslator() {
       if (ts.isTemplateExpression(node)) {
         return `Js.Text(new object?[] { ${[literal(node.head.text), ...node.templateSpans.flatMap(item => [visit(item.expression), literal(item.literal.text)])].join(", ")} })`;
       }
+      if (ts.isConditionalExpression(node) && fixed(node.condition) !== undefined) return visit(fixed(node.condition) ? node.whenTrue : node.whenFalse);
       if (ts.isConditionalExpression(node)) return `(Js.True(${visit(node.condition)}) ? ${visit(node.whenTrue)} : ${visit(node.whenFalse)})`;
       if (ts.isArrayLiteralExpression(node)) return `Js.Arr(${list(node.elements, scope)})`;
       if (ts.isObjectLiteralExpression(node)) {
@@ -372,6 +379,7 @@ export function createTranslator() {
         if (compound.has(operator)) return assign(node.left, value => `Js.${compound.get(operator)}(${value}, ${visit(node.right)})`, scope);
         const logic = { [K.AmpersandAmpersandToken]: "and", [K.BarBarToken]: "or", [K.QuestionQuestionToken]: "nullish",
           [K.AmpersandAmpersandEqualsToken]: "and", [K.BarBarEqualsToken]: "or", [K.QuestionQuestionEqualsToken]: "nullish" }[operator];
+        if (logic === "and" && fixed(node.left) === false || logic === "or" && fixed(node.left)) return visit(node.left);
         if (logic) {
           const saved = temp();
           const isAssignment = ts.isAssignmentOperator(operator);
@@ -477,7 +485,7 @@ export function createTranslator() {
       return `Js.Class(${text(name)}, ${base}, ${Boolean(heritage)}, ${own} => { ${code} })`;
     }
 
-    const leave = value => maker ? `return Js.Result(${value}, ${maker});` : task?.result ? `{ ${task.result} = ${task.generator && value !== "Js.Undefined" ? `await Js.Await(${value})` : value}; return; }` : `return ${value};`;
+    const leave = value => exit ? (exit.isUsed = true, `{ ${exit.value} = ${value}; ${exit.flag} = true; goto ${exit.label}; }`) : maker ? `return Js.Result(${value}, ${maker});` : task?.result ? `{ ${task.result} = ${task.generator && value !== "Js.Undefined" ? `await Js.Await(${value})` : value}; return; }` : `return ${value};`;
 
     function mentions(node, name) {
       return ts.isIdentifier(node) && node.text === name || ts.forEachChild(node, item => mentions(item, name) || undefined) === true;
@@ -564,6 +572,8 @@ export function createTranslator() {
       if (ts.isReturnStatement(node)) return [leave(node.expression ? expression(node.expression, scope) : "Js.Undefined")];
       if (ts.isBlock(node)) return [nested(node, scope)];
       if (ts.isIfStatement(node)) {
+        const verdict = fixed(node.expression), kept = verdict ? node.thenStatement : node.elseStatement;
+        if (verdict !== undefined) return kept ? [nested(kept, scope)] : [];
         return [`if (Js.True(${expression(node.expression, scope)})) ${nested(node.thenStatement, scope)}${node.elseStatement ? ` else ${nested(node.elseStatement, scope)}` : ""}`];
       }
       if (ts.isThrowStatement(node)) return [`throw Js.Thrown(${expression(node.expression, scope)});`];
@@ -609,10 +619,27 @@ export function createTranslator() {
       }
       if (ts.isTryStatement(node)) {
         const inner = new Scope(scope);
-        const caught = node.catchClause && `catch (System.Exception e${++counter}) when (e${counter} is not System.OperationCanceledException) { ${node.catchClause.variableDeclaration ? bind(node.catchClause.variableDeclaration.name, `Js.Caught(e${counter})`, null, inner, true).join("\n") : ""} ${nested(node.catchClause.block, inner)} }`;
-        return [`try ${nested(node.tryBlock, scope)} ${caught ?? ""} ${node.finallyBlock ? `finally ${nested(node.finallyBlock, scope)}` : ""}`];
+        const caught = () => node.catchClause && `catch (System.Exception e${++counter}) when (e${counter} is not System.OperationCanceledException) { ${node.catchClause.variableDeclaration ? bind(node.catchClause.variableDeclaration.name, `Js.Caught(e${counter})`, null, inner, true).join("\n") : ""} ${nested(node.catchClause.block, inner)} }`;
+        if (node.finallyBlock && jumps(node.finallyBlock, true)) {
+          if (jumps(node.tryBlock, false) || node.catchClause && jumps(node.catchClause.block, false)) return [`_ = ${issue(node, "This jump out of a 'try' with an exit in its 'finally' cannot be translated.")};`];
+          const [outer, own, error] = [exit, { value: `x${++counter}`, flag: `b${++counter}`, label: `l${++counter}` }, `f${++counter}`];
+          exit = own;
+          const guarded = nested(node.tryBlock, scope);
+          const handler = caught();
+          exit = outer;
+          return [`{ object? ${own.value} = null; bool ${own.flag} = false; System.Runtime.ExceptionServices.ExceptionDispatchInfo? ${error} = null; try { ${handler ? `try ${guarded} ${handler}` : guarded} } catch (System.Exception e) { ${error} = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e); }
+${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${error}?.Throw(); ${own.isUsed ? `if (${own.flag}) ${leave(own.value)}` : ""} }`];
+        }
+        return [`try ${nested(node.tryBlock, scope)} ${caught()  ?? ""} ${node.finallyBlock ? `finally ${nested(node.finallyBlock, scope)}` : ""}`];
       }
       return [`_ = ${issue(node, `${K[node.kind]} cannot be translated.`)};`];
+    }
+
+    function jumps(block, hasReturn, canBreak = false, canContinue = false) {
+      const visit = item => ts.isFunctionLike(item) || ts.isClassLike(item) ? false : ts.isReturnStatement(item) ? hasReturn
+        : ts.isBreakStatement(item) ? !canBreak || item.label !== undefined : ts.isContinueStatement(item) ? !canContinue || item.label !== undefined
+        : ts.isIterationStatement(item, false) ? jumps(item, hasReturn, true, true) : ts.isSwitchStatement(item) ? jumps(item, hasReturn, true, canContinue) : ts.forEachChild(item, visit) === true;
+      return ts.forEachChild(block, visit) === true;
     }
 
     function hasChange(body, names) {
