@@ -76,6 +76,7 @@ public abstract class JsComponent : ComponentBase
     protected static object? ReadValue(object? value) => value switch
     {
         JsUndefined => null,
+        JsDate date => date.ToClr(),
         JsArray list => list.Items.Select(ReadValue).ToArray(),
         JsFunction or JsMap or JsRegex or JsElement or JsEvent => value,
         JsObject item => item.Names().ToDictionary(name => name, name => ReadValue(item.Read(name))),
@@ -87,6 +88,7 @@ public abstract class JsComponent : ComponentBase
         null or string or bool or double or JsObject or JsUndefined => value,
         DateTime date => JsDate.From(date),
         DateTimeOffset date => JsDate.From(date),
+        DateOnly date => JsDate.From(date.ToDateTime(TimeOnly.MinValue)),
         RenderFragment fragment => JsContent.Read(fragment, services),
         IConvertible number when Type.GetTypeCode(value.GetType()) is >= TypeCode.SByte and <= TypeCode.Decimal => number.ToDouble(CultureInfo.InvariantCulture),
         IDictionary map => map.Keys.Cast<object>().Aggregate(new JsObject(), (item, key) => item.P(key, From(map[key], services))),

@@ -47,6 +47,9 @@ public sealed class JsHost
     int serial;
     bool isClosed;
 
+    readonly ConcurrentDictionary<string, JsonElement> results = new();
+    const int resultLimit = 5000;
+
     JsHost(IJSRuntime runtime)
     {
         this.runtime = runtime;
@@ -54,6 +57,7 @@ public sealed class JsHost
     }
 
     public static JsHost? Current => current;
+    public JsZone? Zone => field ??= current == this ? JsZone.Read(Ask(new("zone", "", "", [], true))) : null;
     public static JsHost? For(IServiceProvider services) => services.GetService(typeof(IJSRuntime)) is IJSRuntime runtime ? hosts.GetValue(runtime, key => new JsHost(key)) : null;
 
     public Task Schedule(int phase, string path, Action body, Action<Exception>? failed = null, bool isLeaving = false)
@@ -287,6 +291,48 @@ public sealed class JsHost
     {
         reads.Track(operation.Kind, operation.Name);
         operations.Add(operation);
+    }
+
+    JsonElement Ask(JsOperation operation)
+    {
+        operations.Add(operation);
+        JsonElement response = worker!.Pause();
+        return response.ValueKind == JsonValueKind.Object && response.TryGetProperty("e", out JsonElement message) ? throw Js.Thrown(Js.NewError("RangeError", message.GetString()!)) : response;
+    }
+
+    public static object? Compute(string type, object?[] settings, string name, object?[] args, double? moment = null)
+    {
+        if ((current ?? JsReact.Host) is not { } host)
+        {
+            return JsReact.IsInteractive ? throw new JsPending() : null;
+        }
+
+        object?[] packed = [PackAll(host, settings), PackAll(host, args), moment];
+        string group = string.Join('\0', type, name, JsonSerializer.Serialize(packed[..2]));
+        string Key(double? value) => $"{group}\0{value}";
+        if (host.results.TryGetValue(Key(moment), out JsonElement known))
+        {
+            return host.Unpack(known, null);
+        }
+
+        if (current is null)
+        {
+            return JsReact.IsInteractive ? throw new JsPending() : null;
+        }
+
+        JsonElement response = host.Ask(new("compute", type, name, packed, true));
+        if (host.results.Count > resultLimit)
+        {
+            host.results.Clear();
+        }
+
+        foreach (JsonElement item in response.EnumerateArray().Skip(1))
+        {
+            host.results[Key(item[0].GetDouble())] = item[1];
+        }
+
+        host.results[Key(moment)] = response[0];
+        return host.Unpack(response[0], null);
     }
 
     public object? Fetch(JsRemote target, string key)
@@ -654,6 +700,7 @@ public sealed class JsHost
             case JsUndefined: return new { u = 1 };
             case double number when !double.IsFinite(number): return new { n = Js.Str(value) };
             case JsRemote remote: return new { h = remote.Id };
+            case JsDate date: return double.IsNaN(date.Value) ? new { d = (double?)null } : new { d = (double?)date.Value };
             case JsFunction function:
                 int id = IdOf(function);
                 functions[id] = function;
@@ -684,6 +731,11 @@ public sealed class JsHost
         if (value.TryGetProperty("n", out JsonElement number))
         {
             return Js.ToNumber(number.GetString());
+        }
+
+        if (value.TryGetProperty("d", out JsonElement moment))
+        {
+            return new JsDate(moment.ValueKind == JsonValueKind.Null ? double.NaN : moment.GetDouble());
         }
 
         if (value.TryGetProperty("m", out _) && operation is not null)

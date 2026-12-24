@@ -21,6 +21,7 @@ public sealed class JsNode : ComponentBase, IDisposable
     int readyVersion = -1;
     bool isComputing;
     bool isIncomplete;
+    internal JsHost? Host => IsConnected ? host : null;
     internal bool IsConnected => host is not null && RendererInfo.IsInteractive;
     public bool IsInteractive { get; private set; }
 

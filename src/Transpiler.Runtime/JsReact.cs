@@ -59,6 +59,8 @@ public static class JsReact
 
     public static bool IsInteractive => current is { IsConnected: true };
 
+    internal static JsHost? Host => current?.Host;
+
     public static object? Run(JsNode node, Func<object?> body)
     {
         JsNode? outer = current;

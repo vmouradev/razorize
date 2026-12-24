@@ -368,7 +368,7 @@ export function createTranslator() {
       if (ts.isNewExpression(node)) {
         const owner = ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && !scope.get(node.expression.expression.text) ? node.expression.expression.text : null;
         const type = owner === "window" || owner === "globalThis" ? node.expression.name.text : node.expression.getText(module.source);
-        if (owner === "window" || type === "Intl.NumberFormat" || constructible.has(type) && !scope.get(type) && !local(module, type)) return `Js.New(${text(type)}, ${list(node.arguments ?? [], scope)})`;
+        if (owner === "window" || /^Intl\.\w+$/.test(type) || constructible.has(type) && !scope.get(type) && !local(module, type)) return `Js.New(${text(type)}, ${list(node.arguments ?? [], scope)})`;
         if (!isForeign(node.expression, scope)) return `Js.Create(${visit(node.expression)}, ${list(node.arguments ?? [], scope)})`;
       }
       if (ts.isBinaryExpression(node)) {

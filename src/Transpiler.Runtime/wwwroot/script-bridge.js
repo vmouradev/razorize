@@ -170,6 +170,22 @@ function find(id) {
   return path.reduce((item, name) => item?.[name], value);
 }
 
+function zone() {
+  const shift = moment => { const date = new Date(moment); return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds()) - moment; };
+  const week = 7 * 86400000, last = Date.UTC(2101, 0, 1);
+  let before = Date.UTC(1800, 0, 1);
+  const starts = [before], shifts = [shift(before)];
+  for (let moment = before + week; moment < last; before = moment, moment += week) {
+    const next = shift(moment);
+    if (next === shifts.at(-1)) continue;
+    let low = before, high = moment;
+    while (high - low > 1) { const middle = Math.floor((low + high) / 2); if (shift(middle) === next) high = middle; else low = middle; }
+    starts.push(high);
+    shifts.push(next);
+  }
+  return [starts, shifts];
+}
+
 const kinds = value => { const names = []; for (let type = Object.getPrototypeOf(value); type && type !== Object.prototype; type = Object.getPrototypeOf(type)) names.push(type.constructor.name); return names; };
 const plain = (value, names) => ({ o: Object.fromEntries(names.map(name => [name, pack(value[name])])) });
 const isPrimitive = value => value === null || ["string", "number", "boolean"].includes(typeof value);
@@ -198,6 +214,7 @@ function pack(value) {
   if (value instanceof IntersectionObserverEntry) return plain(value, ["target", "isIntersecting", "intersectionRatio", "boundingClientRect"]);
   if (value instanceof MutationRecord) return plain(value, ["type", "target", "attributeName"]);
   if (value instanceof Event) return packEvent(value);
+  if (value instanceof Date) return { d: Number.isNaN(value.getTime()) ? null : value.getTime() };
   if (value instanceof Node) return { h: idOf(value), k: kinds(value), c: { nodeType: value.nodeType, nodeName: value.nodeName, ...(value.tagName ? { tagName: value.tagName, ...(value.shadowRoot ? {} : { shadowRoot: null }) } : {}) } };
   const prototype = Object.getPrototypeOf(value);
   return prototype === null || prototype === Object.prototype ? plain(value, Object.keys(value)) : { h: idOf(value), k: kinds(value) };
@@ -238,10 +255,27 @@ export function connect(host, events) {
   function unpack(value) {
     if (value === null || typeof value !== "object") return value;
     if ("h" in value) return find(value.h) ?? null;
+    if ("d" in value) return new Date(value.d ?? NaN);
     if ("f" in value) return callback(value);
     if ("a" in value) return value.a.map(unpack);
     if ("o" in value) return Object.fromEntries(Object.entries(value.o).map(([name, item]) => [name, unpack(item)]));
     return "n" in value ? Number(value.n) : undefined;
+  }
+
+  function compute(type, name, settings, args, moment) {
+    const rest = args.map(unpack);
+    if (moment === null) return [pack(type === "Date" ? Date[name](...rest) : new Intl[type](...settings.map(unpack))[name](...rest))];
+    const own = type === "Date" ? null : new Intl[type](...settings.map(unpack));
+    const run = date => own ? own[name](date) : date[name](...rest);
+    const result = run(new Date(moment));
+    if (typeof result !== "string") return [pack(result)];
+    const near = [];
+    for (let step = -42; step <= 42; step++) {
+      const date = new Date(moment);
+      date.setDate(date.getDate() + step);
+      if (step && !Number.isNaN(date.getTime())) near.push([date.getTime(), run(date)]);
+    }
+    return [result, ...near];
   }
 
   function evaluate(target, key) {
@@ -288,6 +322,8 @@ export function connect(host, events) {
     if (kind === "track") return trackTyping(find(id));
     if (kind === "enter") return enterTyping(find(id), name);
     if (kind === "settle") return settleTyping(find(id), args[0]);
+    if (kind === "zone") return zone();
+    if (kind === "compute") return compute(id, name, ...args);
     if (kind === "new") return new window[name](...args.map(unpack));
     const target = find(id);
     if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return undefined;
@@ -316,6 +352,7 @@ export function connect(host, events) {
 
   function run(operations) {
     const scanning = operations.at(-1)?.kind === "scan" && operations.pop();
+    const isRaw = ["zone", "compute"].includes(operations.at(-1)?.kind);
     let result;
     for (const [index, operation] of operations.entries()) {
       try {
@@ -326,7 +363,7 @@ export function connect(host, events) {
       }
     }
     if (result instanceof Promise) result.catch(() => {});
-    if (!scanning) return pack(result);
+    if (!scanning) return isRaw ? result : pack(result);
     try { return scan(scanning.id, scanning.name, scanning.args[0]); } catch (error) { return { e: error.message }; }
   }
 }

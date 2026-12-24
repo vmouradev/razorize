@@ -21,7 +21,6 @@ public static partial class Js
         double => name is "toFixed" or "toLocaleString",
         JsGenerator or JsAsyncGenerator => name is "next" or "return" or "throw",
         JsPromise => name is "then" or "catch" or "finally",
-        JsDate => JsDate.IsMethod(name),
         JsFunction => name is "call" or "apply" or "bind",
         _ => false
     };
@@ -42,7 +41,7 @@ public static partial class Js
     {
         if (name == "valueOf")
         {
-            return target is JsDate own ? own.Value : target;
+            return target;
         }
 
         if (name == "toString")
@@ -76,11 +75,10 @@ public static partial class Js
             string text => TextMethod(text, name, args),
             JsMap map => MapMethod(map, name, args),
             JsRegex regex => name == "test" ? regex.Exec(Str(Arg(args, 0))) is not null : MatchResult(regex, regex.Exec(Str(Arg(args, 0))), Str(Arg(args, 0))),
-            double value => name == "toFixed" ? Fixed(value, (int)ToNumber(args.Length > 0 ? args[0] : 0d)) : Str(value),
+            double value => name == "toFixed" ? Fixed(value, (int)ToNumber(args.Length > 0 ? args[0] : 0d)) : Invoke(JsIntl.Create("NumberFormat", args), "format", [value]),
             JsGenerator generator => generator.Step(name, Arg(args, 0)),
             JsAsyncGenerator stream => stream.Step(name, Arg(args, 0)),
             JsPromise promise => name == "then" ? promise.Then(Arg(args, 0), Arg(args, 1)) : name == "catch" ? promise.Then(null, Arg(args, 0)) : promise.Finally(Arg(args, 0)),
-            JsDate date => date.Call(name),
             JsFunction { Method: string method } when name is "call" or "apply" => Invoke(args[0], method, name == "call" ? args.Skip(1).ToArray() : args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
             JsFunction function => name switch
             {
@@ -288,7 +286,7 @@ public static partial class Js
             case "RegExp": return Regex(args[0] is JsRegex own ? own.Source : Str(args[0]), !Nullish(Arg(args, 1)) ? Str(args[1]) : (args[0] as JsRegex)?.Flags ?? "");
             case "Promise": { JsPromise promise = new(); promise.Start((done, failed) => Call(args[0], [done, failed])); return promise; }
             case "Date": return JsDate.Create(args);
-            case "Intl.NumberFormat": return new JsNumberFormat(args);
+            case string when type.StartsWith("Intl.", StringComparison.Ordinal): return JsIntl.Create(type[5..], args);
             case string when type.EndsWith("Error", StringComparison.Ordinal): return NewError(type, args.Length > 0 ? Str(args[0]) : "");
             default: return JsHost.Current is { } host ? host.New(type, args) : throw Error($"{type} is not defined");
         }
@@ -352,8 +350,17 @@ public static partial class Js
         JsFunction => "Function",
         JsRegex => "RegExp",
         JsMap map => map.IsSet ? "Set" : "Map",
+        JsDate => "Date",
         _ => "Object"
     };
+
+    internal static JsObject DatePrototype => (JsObject)((JsObject)globals["Date"]!).Read("prototype")!;
+    static JsObject DateType()
+    {
+        JsObject type = Typed("Date", _ => Invoke(new JsDate(JsDate.Now), "toString", None), Table(("now", _ => JsDate.Now), ("UTC", args => JsDate.Utc(args)), ("parse", args => JsDate.Parse(Str(Arg(args, 0))))));
+        _ = JsDate.Describe((JsObject)type.Read("prototype")!);
+        return type;
+    }
 
     static JsObject Typed(string name, Func<object?[], object?> body, object? members)
     {
@@ -440,7 +447,8 @@ public static partial class Js
         ["Promise"] = Typed("Promise", _ => throw Error("Promise constructor cannot be invoked without 'new'"), Table(("resolve", args => JsPromise.Of(Arg(args, 0))), ("reject", args => { JsPromise promise = new(); promise.Reject(Arg(args, 0)); return promise; }
         ),
             ("all", args => JsPromise.All(Each(args[0]).ToArray(), false)), ("allSettled", args => JsPromise.All(Each(args[0]).ToArray(), true)), ("race", args => JsPromise.Race(Each(args[0]).ToArray())))),
-        ["Date"] = Typed("Date", _ => Fail("Date text needs the time zone of the browser."), Table(("now", _ => JsDate.Now))),
+        ["Date"] = DateType(),
+        ["Intl"] = Table(((string[])["NumberFormat", "DateTimeFormat", "RelativeTimeFormat", "ListFormat", "PluralRules", "Collator", "DisplayNames"]).Select(name => (name, (Func<object?[], object?>)(args => JsIntl.Create(name, args)))).ToArray()),
         ["BigInt"] = Typed("BigInt", args => args[0] switch
         {
             BigInteger => args[0],
@@ -468,9 +476,19 @@ public static partial class Js
     }
 
     public static object? TypeOfGlobal(string name) => !globals.ContainsKey(name) && JsHost.Current is null && JsReact.IsInteractive
-        ? name is "window" or "document" or "globalThis" or "navigator" or "localStorage" or "performance" or "Intl" ? "object" : "function" : TypeOf(Global(name));
+        ? name is "window" or "document" or "globalThis" or "navigator" or "localStorage" or "performance" ? "object" : "function" : TypeOf(Global(name));
 
-    static readonly JsonSerializerOptions relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    static string Quote(string text) => $"\"{System.Text.RegularExpressions.Regex.Replace(text, @"[""\\\x00-\x1f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]", match => match.Value[0] switch
+    {
+        '"' => "\\\"",
+        '\\' => @"\\",
+        '\b' => @"\b",
+        '\f' => @"\f",
+        '\n' => @"\n",
+        '\r' => @"\r",
+        '\t' => @"\t",
+        char letter => "\\u" + ((int)letter).ToString("x4", CultureInfo.InvariantCulture)
+    })}\"";
     static object? Stringify(object?[] args)
     {
         JsFunction? replacer = Arg(args, 1) as JsFunction;
@@ -480,11 +498,7 @@ public static partial class Js
 
         string? Write(object? holder, string key, object? value, string level)
         {
-            if (value is JsDate date)
-            {
-                value = date.Call("toJSON");
-            }
-            else if (value is JsObject own and not JsRemote && own.TryFind("toJSON", out object? written) && written is JsFunction body)
+            if (value is JsObject own and not JsRemote && own.TryFind("toJSON", out object? written) && written is JsFunction body)
             {
                 value = body.Run(own, [key]);
             }
@@ -494,12 +508,12 @@ public static partial class Js
             return value switch
             {
                 null => "null",
-                string text => JsonSerializer.Serialize(text, relaxed),
+                string text => Quote(text),
                 bool => Str(value),
                 double number => double.IsFinite(number) ? Str(value) : "null",
                 JsUndefined or JsFunction or JsSymbol => null,
                 JsArray items => Wrap('[', ']', items.Items.Select((item, index) => Write(items, Str((double)index), item, next) ?? "null"), level),
-                JsObject item => Wrap('{', '}', item.Names().Where(name => allowed is null || allowed.Contains(name)).Select(name => (name, text: Write(item, name, item.Read(name), next))).Where(pair => pair.text is not null).Select(pair => JsonSerializer.Serialize(pair.name, relaxed) + (indent.Length > 0 ? ": " : ":") + pair.text), level),
+                JsObject item => Wrap('{', '}', item.Names().Where(name => allowed is null || allowed.Contains(name)).Select(name => (name, text: Write(item, name, item.Read(name), next))).Where(pair => pair.text is not null).Select(pair => Quote(pair.name) + (indent.Length > 0 ? ": " : ":") + pair.text), level),
                 _ => "null"
             };
         }
