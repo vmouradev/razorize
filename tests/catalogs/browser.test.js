@@ -112,3 +112,32 @@ test("translated code that talks to the browser follows the original", { timeout
   if (process.env.SHOW_STATES) console.log(JSON.stringify(expected));
   await run(address, expected);
 });
+
+test("a stationary pointer leaves a button displaced by a render", async t => {
+  const source = `import { useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [shown, show] = useState(false);
+  return jsxs("main", { children: [
+    shown && jsx("div", { id: "notice", style: { height: "100px" }, onClick: () => show(false), children: "Notice" }),
+    jsx("button", { onClick: () => show(true), children: "Show" })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "hover", source);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    const button = page.locator("button");
+    for (let pass = 0; pass < 2; pass++) {
+      await button.hover();
+      assert.equal(await button.evaluate(element => element.matches(":hover")), true);
+      await button.click();
+      await page.locator("#notice").waitFor();
+      await page.waitForFunction(() => document.querySelector("#notice:hover"), null, { polling: 100, timeout: 3000 });
+      assert.equal(await button.evaluate(element => element.matches(":hover")), false);
+      await page.click("#notice");
+      await page.locator("#notice").waitFor({ state: "detached" });
+    }
+    await page.close();
+  }
+});

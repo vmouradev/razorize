@@ -89,3 +89,36 @@ test("translated class components follow the life cycle of the original", { time
   if (process.env.SHOW_STATES) console.log(JSON.stringify(expected, null, 1));
   await run(address, expected);
 });
+
+test("a blur update sees the focus at dispatch until the handler moves it", async t => {
+  const source = `import { Component, createRef } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export class App extends Component {
+  state = { left: false };
+  target = createRef();
+  componentDidUpdate() {
+    const active = document.activeElement;
+    if (active === document.body) this.target.current.focus();
+    document.body.setAttribute("data-transition", active.tagName + ":" + document.activeElement.id);
+  }
+  render() {
+    return jsxs("main", { children: [
+      jsx("input", { id: "field", onBlur: () => this.setState({ left: true }) }),
+      jsx("button", { id: "move", children: "Move" }),
+      jsx("div", { id: "destination", ref: this.target, tabIndex: -1, children: this.state.left ? "Moved" : "Ready" })
+    ] });
+  }
+}`;
+  const { react, address, browser } = await openApp(t, "blur", source);
+  async function read(url) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.click("#field");
+    await page.click("#move");
+    await page.locator("body[data-transition]").waitFor();
+    return page.evaluate(() => [document.body.dataset.transition, document.activeElement.id]);
+  }
+  const expected = await read(react);
+  assert.deepEqual(expected, ["BODY:destination", "destination"]);
+  assert.deepEqual(await read(address), expected);
+});
