@@ -47,12 +47,14 @@ class Stubborn extends Component { static getDerivedStateFromError() { return { 
 class Catcher extends Component { state = { text: "" }; componentDidCatch(error) { this.setState({ text: error.message }); } render() { return this.state.text ? jsx("output", { children: "tardio" + this.state.text }) : this.props.children; } }
 const Trouble = ({ name, where, wrap: Wrap = "div" }) => { const [when, setWhen] = useState(false); return jsxs("section", { children: [button("estourar-" + name, () => setWhen(!when)), jsx(Guard, { name, children: jsxs(Wrap, { children: [jsx(Bomb, { when, where, name }), jsx(Bomb, { when, where, name: name + "2" })] }) })] }); };
 class Clicks extends Component { state = { n: 0 }; render() { return jsxs("p", { children: [jsx("output", { children: "cliques" + this.state.n }), button("errar", () => { this.setState({ n: this.state.n + 1 }); throw new Error("falha no clique"); })] }); } }
+class Fixed extends Component { state = { n: 0 }; componentDidMount() { log("fixo"); this.setState({ n: 5 }); } componentWillUnmount() { log("fixosaiu"); } render() { return jsx("output", { children: "fixo" + this.state.n }); } }
+const Swap = () => { const [on, setOn] = useState(true); return jsxs("p", { children: [on ? jsx("b", { children: "com" }, "k") : jsx(Still, { value: 7 }), jsx(Fixed, {}), on && jsx("i", {}, "i"), button("trocar", () => setOn(!on))] }); };
 export function App() {
   const [step, setStep] = useState(0);
   return jsxs("main", { children: [button("passo", () => setStep(step + 1)), step < 3 && jsx(Life, { name: "a", value: step, step: 2, children: jsx(Life, { name: "b", value: 0, step: 1, tone: undefined }) }), jsx(Early, { value: step }), jsx(Still, { value: step > 1 ? 1 : 0 }), jsx(Picky, { value: step }),
-    jsx(Tone, { value: step > 1 ? "escuro" : "claro", children: jsx(Wall, { children: jsx(Toned, {}) }) }), jsx(Toned, {}), jsx(Holder, {}), jsx(Trouble, { name: "d", where: "desenho" }), jsx(Trouble, { name: "e", where: "efeito" }), jsx(Trouble, { name: "t", where: "desenho", wrap: Stubborn }), jsx(Trouble, { name: "c", where: "desenho", wrap: Catcher }), jsx(Guard, { name: "clique", children: jsx(Clicks, {}) })] });
+    jsx(Tone, { value: step > 1 ? "escuro" : "claro", children: jsx(Wall, { children: jsx(Toned, {}) }) }), jsx(Toned, {}), jsx(Holder, {}), jsx(Trouble, { name: "d", where: "desenho" }), jsx(Trouble, { name: "e", where: "efeito" }), jsx(Trouble, { name: "t", where: "desenho", wrap: Stubborn }), jsx(Trouble, { name: "c", where: "desenho", wrap: Catcher }), jsx(Guard, { name: "clique", children: jsx(Clicks, {}) }), jsx(Swap, {})] });
 }`;
-const clicks = ["passo", "somar-a", "somar-b", "passo", "forcar", "passo", "dobrar", "dobrar", "sumir", "estourar-d", "refazer-d", "estourar-d", "refazer-d", "estourar-e", "estourar-t", "estourar-c", "errar", "errar", "passo"];
+const clicks = ["passo", "somar-a", "somar-b", "passo", "forcar", "passo", "dobrar", "dobrar", "sumir", "estourar-d", "refazer-d", "estourar-d", "refazer-d", "estourar-e", "estourar-t", "estourar-c", "errar", "errar", "trocar", "trocar", "passo"];
 
 test("translated class components follow the life cycle of the original", { timeout: 180000 }, async t => {
   const { react, address, browser, output } = await openApp(t, "classes", source);
