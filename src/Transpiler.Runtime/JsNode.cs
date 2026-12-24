@@ -12,7 +12,7 @@ public sealed class JsNode : ComponentBase, IDisposable
     [Parameter] public object? Props { get; set; }
     [Parameter] public JsScope? Scope { get; set; }
     [Parameter] public string Path { get; set; } = "";
-    bool isDisposed;
+    internal bool IsDisposed { get; private set; }
     [Inject] private IServiceProvider Services { get; set; } = default!;
     JsHost? host;
     object? output;
@@ -40,7 +40,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         {
             if (ReferenceEquals(scope.Context, context))
             {
-                return scope.Value;
+                return scope.Value is JsCell cell ? cell.Read(this) : scope.Value;
             }
         }
 
@@ -53,7 +53,7 @@ public sealed class JsNode : ComponentBase, IDisposable
     }
 
     public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Type)), Type) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Props)), Props)
-        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? Task.CompletedTask : base.SetParametersAsync(parameters);
+        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? JsCell.Spread(Scope, Path) : base.SetParametersAsync(parameters);
 
     protected override void OnParametersSet() => version++;
 
@@ -118,7 +118,7 @@ public sealed class JsNode : ComponentBase, IDisposable
             isComputing = false;
         }
 
-        if (!isDisposed)
+        if (!IsDisposed)
         {
             StateHasChanged();
         }
@@ -137,7 +137,12 @@ public sealed class JsNode : ComponentBase, IDisposable
 
     public void Dispose()
     {
-        isDisposed = true;
+        IsDisposed = true;
+        for (JsScope? scope = Scope; scope is not null; scope = scope.Parent)
+        {
+            (scope.Value as JsCell)?.Forget(this);
+        }
+
         if (host is not null)
         {
             host.Rendered(this);

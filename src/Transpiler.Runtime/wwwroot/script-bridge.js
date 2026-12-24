@@ -204,6 +204,7 @@ function pack(value) {
 }
 
 const messageLimit = 16000;
+const partLimit = 12000;
 const chain = node => { const nodes = []; for (let item = node; item instanceof Element && nodes.length < 16; item = item.assignedSlot ?? item.parentElement ?? item.getRootNode().host) nodes.push(item); return nodes; };
 const groupOf = value => value === window ? "window" : value === document ? "document" : value instanceof Element ? "Element" : value.constructor.name;
 
@@ -216,10 +217,19 @@ export function connect(host, events) {
   const callbacks = new Map();
   const collected = new FinalizationRegistry(id => { callbacks.delete(id); host.invokeMethodAsync("Release", id).catch(() => {}); });
 
+  let parcel = 0;
+  function carry(value) {
+    const text = JSON.stringify(value).replace(/[^ -~]/g, letter => "\\u" + letter.charCodeAt(0).toString(16).padStart(4, "0"));
+    if (text.length <= 2 * partLimit) return value;
+    const id = ++parcel;
+    for (let start = 0; start < text.length; start += partLimit) host.invokeMethodAsync("Receive", id, text.slice(start, start + partLimit)).catch(error => console.error(error));
+    return { parcel: id };
+  }
+
   function callback({ f: id, p: isPreventing, s: isStopping }) {
     const known = callbacks.get(id)?.deref();
     if (known) return known;
-    const created = (...args) => { if (isPreventing && args[0]?.cancelable) args[0].preventDefault(); if (isStopping) args[0]?.stopPropagation?.(); host.invokeMethodAsync("Raise", id, args.map(pack)).catch(error => console.error(error)); };
+    const created = (...args) => { if (isPreventing && args[0]?.cancelable) args[0].preventDefault(); if (isStopping) args[0]?.stopPropagation?.(); host.invokeMethodAsync("Raise", id, [carry(args.map(pack))].flat()).catch(error => console.error(error)); };
     callbacks.set(id, new WeakRef(created));
     collected.register(created, id);
     return created;
@@ -246,12 +256,13 @@ export function connect(host, events) {
   function scan(id, key, { groups, nodes }) {
     const target = find(id);
     if (target === undefined || target === null) return { r: { u: 1 }, s: [] };
-    const targets = new Set([target, window, document, ...chain(target), ...nodes.map(find).flatMap(chain)]);
+    const known = nodes.map(find).filter(Boolean);
     const result = pack(evaluate(target, key));
-    const seen = [...targets].map(item => {
-      const values = {};
-      for (const name of (item === target && id.includes("/") ? groups["Element/" + id.split("/")[1]] : groups[groupOf(item)]) ?? []) try { values[name] = pack(evaluate(item, name)); } catch { continue; }
-      return [item === target ? id : idOf(item), item instanceof CSSStyleDeclaration || item instanceof DOMTokenList || item instanceof DOMStringMap ? [] : kinds(item), values];
+    const styles = new Map(known.filter(item => item instanceof Element && item.style && item.style !== target).map(item => [item.style, idOf(item) + "/style"]));
+    const seen = [...new Set([target, window, document, ...styles.keys(), ...known.filter(item => !(item instanceof Element)), ...chain(target), ...known.flatMap(chain)])].map(item => {
+      const values = {}, own = item === target ? id : styles.get(item) ?? idOf(item);
+      for (const name of (own.includes("/") ? groups["Element/" + own.split("/")[1]] : groups[groupOf(item)]) ?? []) try { values[name] = pack(evaluate(item, name)); } catch { continue; }
+      return [own, item instanceof CSSStyleDeclaration || item instanceof DOMTokenList || item instanceof DOMStringMap ? [] : kinds(item), values];
     });
     let room = messageLimit - JSON.stringify(result ?? null).length;
     return { r: result, s: seen.filter(item => Object.keys(item[2]).length && (room -= JSON.stringify(item).length) > 0) };
@@ -296,20 +307,26 @@ export function connect(host, events) {
   }
 
   return {
-    run(operations) {
-      const scanning = operations.at(-1)?.kind === "scan" && operations.pop();
-      let result;
-      for (const [index, operation] of operations.entries()) {
-        try {
-          result = apply(operation);
-        } catch (error) {
-          if (index === operations.length - 1 && operation.isRead) return { e: error.message };
-          console.error(error);
-        }
-      }
-      if (result instanceof Promise) result.catch(() => {});
-      if (!scanning) return pack(result);
-      try { return scan(scanning.id, scanning.name, scanning.args[0]); } catch (error) { return { e: error.message }; }
-    }
+    frame: () => new Promise(done => {
+      const late = setTimeout(done, 1000);
+      requestAnimationFrame(() => { clearTimeout(late); done(); });
+    }),
+    run: operations => carry(run(operations))
   };
+
+  function run(operations) {
+    const scanning = operations.at(-1)?.kind === "scan" && operations.pop();
+    let result;
+    for (const [index, operation] of operations.entries()) {
+      try {
+        result = apply(operation);
+      } catch (error) {
+        if (index === operations.length - 1 && operation.isRead) return { e: error.message };
+        console.error(error);
+      }
+    }
+    if (result instanceof Promise) result.catch(() => {});
+    if (!scanning) return pack(result);
+    try { return scan(scanning.id, scanning.name, scanning.args[0]); } catch (error) { return { e: error.message }; }
+  }
 }

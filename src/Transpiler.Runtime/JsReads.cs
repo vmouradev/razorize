@@ -36,9 +36,9 @@ public sealed class JsReads
             Remember(keys.TryGetValue(target.Group, out List<string>? known) ? known : keys[target.Group] = [], key, keyLimit);
         }
 
-        if (target.Group == "Element")
+        if (target.Group is not ("window" or "document" or ""))
         {
-            Remember(nodes, target.Id, nodeLimit);
+            Remember(nodes, target.Id.Split('/')[0], nodeLimit);
         }
 
         return new { groups = keys, nodes };
