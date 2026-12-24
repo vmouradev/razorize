@@ -4,12 +4,14 @@ import ts from "typescript";
 
 const boundNames = element => ts.isOmittedExpression(element) ? [] : ts.isIdentifier(element.name) ? [element.name.text] : element.name.elements.flatMap(boundNames);
 
+const memoize = body => { const known = new Map(); return key => { if (!known.has(key)) known.set(key, body(key)); return known.get(key); }; };
+
 export function createTranslator() {
   const K = ts.SyntaxKind;
   const provided = new Set(["react", "react/jsx-runtime", "react-dom"]);
   const globals = new Set(["Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "console",
     "window", "document", "navigator", "globalThis", "NaN", "Infinity", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "process", "localStorage", "Date", "Intl", "HTMLElement", "Element", "Node",
-    "HTMLInputElement", "HTMLAnchorElement", "ShadowRoot", "MouseEvent", "TouchEvent", "KeyboardEvent", "PointerEvent", "CSS", "performance", "getComputedStyle", "BigInt", "queueMicrotask", "encodeURI", "encodeURIComponent",
+    "HTMLInputElement", "HTMLAnchorElement", "ShadowRoot", "MouseEvent", "TouchEvent", "KeyboardEvent", "PointerEvent", "CSS", "performance", "getComputedStyle", "BigInt", "queueMicrotask", "encodeURI", "encodeURIComponent", "decodeURIComponent", "NodeList", "HTMLCollection", "DOMTokenList", "CSSStyleDeclaration", "StyleSheet", "CSSStyleSheet", "SVGElement", "Range", "Selection", "structuredClone", "requestIdleCallback", "cancelIdleCallback", "innerWidth", "innerHeight", "fetch", "crypto", "atob", "btoa", "AbortSignal",
     "self", "setInterval", "clearInterval", "matchMedia", "getSelection", "sessionStorage", "location", "history", "screen", "Window", "Document", "DocumentFragment", "EventTarget", "Text", "Comment", "Animation", "CSSTransition", "CSSAnimation", "NodeFilter"]);
   const isGlobal = name => globals.has(name) || constructible.has(name) || /^(HTML|SVG)\w*Element$/.test(name);
   const constructible = new Set(["Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "URL", "Blob", "File", "AbortController", "Event", "CustomEvent",
@@ -133,6 +135,7 @@ export function createTranslator() {
         }
       } else if (!ts.isEmptyStatement(node) && !(ts.isExpressionStatement(node) && ts.isStringLiteral(node.expression))) module.effects.push(node);
     }
+    const loose = [];
     for (const node of module.effects) {
       const own = new Set();
       const visit = item => {
@@ -141,10 +144,22 @@ export function createTranslator() {
         if (ts.isVariableDeclaration(item)) { boundNames(item).forEach(name => own.add(name)); return item.initializer && visit(item.initializer); }
         return ts.isIdentifier(item) && !isGlobal(item.text) && !own.has(item.text) ? item.text : ts.forEachChild(item, visit);
       };
-      module.declarations.get(visit(node))?.attached.push(node);
+      const call = ts.isExpressionStatement(node) && ts.isCallExpression(node.expression) ? node.expression : null;
+      const isDirect = call && ts.isIdentifier(call.expression) && !isGlobal(call.expression.text);
+      const target = module.declarations.get(isDirect ? call.arguments.map(visit).find(Boolean) : visit(node));
+      if (target) target.attached.push(node); else loose.push(node);
     }
+    if (loose.length) declare("$effects", { attached: loose });
     return module;
   }
+
+  // Node and the bundlers hand the whole CommonJS value to a default import made by a strict ES module.
+  const isStrict = memoize(file => {
+    if (file.endsWith(".mjs")) return true;
+    for (let folder = dirname(file); dirname(folder) !== folder; folder = dirname(folder)) if (isFile(join(folder, "package.json"))) return JSON.parse(readFileSync(join(folder, "package.json"), "utf8")).type === "module";
+    return false;
+  });
+  const pick = (module, file, name, seen) => name === "default" && load(file).isCommon && isStrict(module.file) ? { module: load(file), name: "$common" } : find(file, name, seen);
 
   function namesOf(file, seen = new Set()) {
     if (!file || seen.has(file)) return [];
@@ -161,7 +176,7 @@ export function createTranslator() {
       if (!spec) return local(module, original, seen);
       const target = resolve(file, spec);
       if (target.react) return { react: target.react, name: original };
-      return target.file ? (original === "*" ? { namespace: target.file } : find(target.file, original, seen)) : { missing: spec };
+      return target.file ? (original === "*" ? { namespace: target.file } : pick(module, target.file, original, seen)) : { missing: spec };
     };
     if (module.exports.has(name)) return follow(module.exports.get(name));
     const isLast = spec => Boolean(load(resolve(file, spec).file ?? file).isCommon);
@@ -182,7 +197,7 @@ export function createTranslator() {
     if (target.react) return { react: target.react, name: original };
     if (!target.file) return { missing: spec };
     if (original === "*") return { namespace: target.file };
-    return find(target.file, original, seen) ?? { missing: `${spec}#${original}` };
+    return pick(module, target.file, original, seen) ?? { missing: `${spec}#${original}` };
   }
 
   function request(module, name) {
@@ -228,7 +243,10 @@ export function createTranslator() {
       if (target?.react && !["*", "default"].includes(target.name) && !provides.has(target.name)) return issue(node, `React '${target.name}' is not available.`);
       if (target?.react) return target.name === "*" || target.name === "default" ? "JsReact.Module" : `Js.Get(JsReact.Module, ${text(target.name)})`;
       if (target?.missing) return issue(node, `Package '${target.missing}' is not available.`);
-      if (target?.namespace && load(target.namespace).isCommon) return link(request(load(target.namespace), "$common"));
+      if (target?.namespace && load(target.namespace).isCommon) {
+        const whole = link(request(load(target.namespace), "$common"));
+        return name.startsWith("$require") ? whole : `Js.Namespace(${whole}, ${isStrict(module.file)})`;
+      }
       if (target?.namespace) {
         const names = namesOf(target.namespace);
         return `Js.Obj()${names.map(item => { const found = find(target.namespace, item); return found?.module ? `.P(${text(item)}, ${link(request(found.module, found.name))})` : ""; }).join("")}`;
@@ -750,9 +768,11 @@ ${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${err
       const inner = new Scope(top);
       return [...[...hoisted(item)].map(name => `object? ${inner.add(name)} = Js.Undefined;`), ...statement(item, inner)];
     });
+    if (module.declarations.has("$effects") && entry.name !== "$effects") attached.push(`_ = ${link(request(module, "$effects"))};`);
     const own = temps.length ? `object? ${temps.map(item => `${item} = null`).join(", ")};` : "";
     const code = [own, `v${entry.id} = ${value};`, ...attached].join("\n        ");
-    const body = value.startsWith("Js.Fn(") && !attached.length ? code : `try { ${code} } catch (System.OperationCanceledException) { s${entry.id} = false; throw; }`;
+    const body = value.startsWith("Js.Fn(") && !attached.length ? code : `using JsLoading loading = new(JsHost.Current);
+        try { ${code} } catch { s${entry.id} = false; throw; }`;
     return `    object? v${entry.id};
     bool s${entry.id};
     public object? ${entry.id}

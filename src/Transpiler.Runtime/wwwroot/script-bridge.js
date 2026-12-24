@@ -223,7 +223,7 @@ function pack(value) {
   if (value === undefined) return { u: 1 };
   if (typeof value === "number" && !Number.isFinite(value)) return { n: String(value) };
   if (isPrimitive(value)) return value;
-  if (typeof value === "function") return { m: 1 };
+  if (typeof value === "function") return /^[A-Z]/.test(value.name) && value !== Object && value !== Function && window[value.name] === value ? { g: value.name } : { m: 1 };
   if (typeof value !== "object") return String(value);
   if (Array.isArray(value) || value instanceof NodeList || value instanceof HTMLCollection || value instanceof TouchList || value instanceof DOMRectList) return { a: [...value].map(pack) };
   if (value instanceof DOMRectReadOnly) return plain(value, ["x", "y", "width", "height", "top", "right", "bottom", "left"]);
@@ -262,10 +262,17 @@ export function connect(host, events) {
     return { parcel: id };
   }
 
+  let emitting = null;
+  function emit(target, event) {
+    const outer = emitting, { heard } = emitting = { event, heard: [] };
+    try { target.dispatchEvent(event); } finally { emitting = outer; }
+    return [event, heard];
+  }
+
   function callback({ f: id, p: isPreventing, s: isStopping }) {
     const known = callbacks.get(id)?.deref();
     if (known) return known;
-    const created = (...args) => { if (isPreventing && args[0]?.cancelable) args[0].preventDefault(); if (isStopping) args[0]?.stopPropagation?.(); host.invokeMethodAsync("Raise", id, [carry(args.map(pack))].flat()).catch(error => console.error(error)); };
+    const created = (...args) => { if (emitting && args[0] === emitting.event) return void emitting.heard.push([args[0].currentTarget, id]); if (isPreventing && args[0]?.cancelable) args[0].preventDefault(); if (isStopping) args[0]?.stopPropagation?.(); host.invokeMethodAsync("Raise", id, [carry(args.map(pack))].flat()).catch(error => console.error(error)); };
     callbacks.set(id, new WeakRef(created));
     collected.register(created, id);
     return created;
@@ -309,8 +316,9 @@ export function connect(host, events) {
   function scan(id, key, { groups, nodes }) {
     const target = find(id);
     if (target === undefined || target === null) return { r: { u: 1 }, s: [] };
-    const known = nodes.map(find).filter(Boolean);
     const result = pack(evaluate(target, key));
+    if (Object.hasOwn(target, "constructor")) return { r: result, s: [] };
+    const known = nodes.map(find).filter(Boolean);
     const styles = new Map(known.filter(item => item instanceof Element && item.style && item.style !== target).map(item => [item.style, idOf(item) + "/style"]));
     const seen = [...new Set([target, window, document, ...styles.keys(), ...known.filter(item => !(item instanceof Element)), ...chain(target), ...known.flatMap(chain)])].map(item => {
       const values = {}, own = item === target ? id : styles.get(item) ?? idOf(item);
@@ -347,6 +355,7 @@ export function connect(host, events) {
     const target = find(id);
     if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return undefined;
     if (kind === "listen") return listen(target, args);
+    if (kind === "emit") return emit(target, unpack(args[0]));
     if (name === "focus" && isLateFocus(target)) return undefined;
     if (kind === "focus") return moveFocus(target, name, [args[0], ...args.slice(1).map(unpack)]);
     if (typing.has(target) && (kind === "set" && fieldState.has(name) || name === "setSelectionRange") && writeTyping(target, kind, name, args.map(unpack))) return undefined;

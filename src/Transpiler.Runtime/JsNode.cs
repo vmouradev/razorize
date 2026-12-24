@@ -98,6 +98,11 @@ public sealed class JsNode : ComponentBase, IDisposable
 
     object? Compute()
     {
+        if (JsHost.Current is null && host?.Loading > 0)
+        {
+            throw new JsPending();
+        }
+
         position = 0;
         undo.Clear();
         int count = slots.Count;

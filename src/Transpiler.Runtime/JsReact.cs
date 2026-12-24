@@ -213,7 +213,7 @@ public static class JsReact
         module.P("Fragment", Fragment).P("Activity", Activity).P("StrictMode", Fragment).P("Suspense", Fragment).P("version", "19.0.0");
         module.P("Component", JsInstance.Component).P("PureComponent", JsInstance.PureComponent);
         Add("jsx", Element); Add("jsxs", Element); Add("createElement", Create);
-        Add("createContext", args => { JsContext context = new(Js.Arg(args, 0)); context.P("Provider", context); return context; });
+        Add("createContext", args => { JsContext context = new(Js.Arg(args, 0)); context.P("Provider", context).P("Consumer", Js.Fn("Consumer", input => Js.Call(Js.Get(input[0], "children"), [Context([context])]))); return context; });
         Add("use", Context); Add("useContext", Context); Add("useState", State); Add("useReducer", Reduce);
         Add("useRef", args => Node.Slot(() => new JsObject().P("current", args.Length > 0 ? args[0] : Js.Undefined)));
         Add("createRef", _ => new JsObject().P("current", null));
@@ -223,7 +223,7 @@ public static class JsReact
         Add("useImperativeHandle", Handle); Add("useDebugValue", _ => Js.Undefined);
         Add("useEffectEvent", Latest);
         Add("useSyncExternalStore", Store);
-        Add("forwardRef", args => Js.Fn("forwardRef", input => Js.Call(args[0], [input[0], Js.Get(input[0], "ref") is JsUndefined ? null : Js.Get(input[0], "ref")])));
+        Add("forwardRef", args => Js.Fn("forwardRef", input => Js.Call(args[0], [Js.In("ref", input[0]) is true ? Js.Omit(input[0], ["ref"]) : input[0], Js.Get(input[0], "ref") is JsUndefined ? null : Js.Get(input[0], "ref")])));
         Add("memo", args => args[0]);
         Add("isValidElement", args => args[0] is JsElement);
         Add("cloneElement", args =>

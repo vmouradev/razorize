@@ -13,6 +13,7 @@ const values = `
 import tag, { half as divide, list as shared } from "./parts.mjs";
 import * as parts from "./parts.mjs";
 import { size } from "pack";
+import { extra } from "./extra.mjs";
 const table = { b: 1, 2: "dois", a: [1, , 3], 1: "um" };
 const [first, , third = "padrão"] = ["x", "y"];
 let total = 0;
@@ -72,6 +73,7 @@ var Old = function () { function Old(name) { checkClass(this, Old); this.name = 
 var Newer = function (parent) { inherit(Newer, parent); var above = makeSuper(Newer); function Newer() { var self; checkClass(this, Newer); for (var count = arguments.length, args = new Array(count), index = 0; index < count; index++) args[index] = arguments[index]; self = above.call.apply(above, [this].concat(args)); self.extra = args.length; return self; } return makeClass(Newer, [{ key: "read", value: function () { return Object.getPrototypeOf(Newer.prototype).read.call(this) + "!"; } }]); }(Old);
 var Fresh = function (parent) { inherit(Fresh, parent); var above = makeSuper(Fresh); function Fresh() { checkClass(this, Fresh); return above.apply(this, arguments); } return makeClass(Fresh); }(Shape);
 export const cases = {
+  ...extra,
   compiled: () => { const old = new Old("ab"), newer = Newer.make("abc", 1), fresh = new Fresh("novo"); newer.size = 2; let failed; try { Old("x"); } catch (error) { failed = error.message; } const seen = {}; Object.defineProperty(seen, "oculto", { value: 1, configurable: true }); Object.defineProperty(seen, "claro", { get: () => 2, enumerable: true }); Object.defineProperties(seen, { outro: { value: 3, enumerable: true } }); seen.depois = 4;
     return [old.read(), old.size, newer.read(), newer.extra, newer instanceof Old, newer instanceof Newer, newer.constructor === Newer, fresh.label(), fresh instanceof Shape, fresh instanceof Fresh, failed, Object.keys(old), Object.keys(seen), JSON.stringify(seen), { ...seen }, seen.oculto, "oculto" in seen, seen.hasOwnProperty("oculto"), Object.getOwnPropertyNames(seen), Object.keys(Old.prototype), Reflect.ownKeys(seen).length, Reflect.apply(Math.max, null, [1, 5]), Reflect.has(seen, "claro")]; },
   numbers: () => [0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, -0, 5 % 3, -5 % 3, 7 / 0, 0 / 0, 2 ** 10, 1.5e300, 100, 0.000001, 1 / 3].map(String),
@@ -154,6 +156,28 @@ export const list = Object.freeze(["l"]);
 const label = "tag";
 export default label;`;
 
+const extra = `
+import old from "old";
+import * as whole from "old";
+import { loose } from "old/loose";
+import named from "old/tools/named";
+import * as reexported from "./reexported.mjs";
+import { seen } from "./effects.mjs";
+const label = (parts, ...values) => [parts, parts.raw, values];
+const same = () => label\`a\${1}b\`[0];
+export const extra = {
+  packages: () => [old.twice(4), old.deep.value, whole.default.twice(6), named.default, loose, Object.keys(reexported).sort(), reexported.first, old.name, old.mode],
+  effects: () => seen,
+  tagged: () => { const own = { n: 3, tag(parts, value) { return parts[0] + value * this.n; } }; return [label\`x\${1}\\n\${"y"}\`, own.tag\`v\${2}\`, same() === same(), String.raw\`a\\n\${1}\`]; },
+  labels: () => { const out = []; outer: for (let i = 0; i < 4; i++) { for (const j of [0, 1, 2]) { if (j === 1 && i === 1) continue outer; if (i === 3) break outer; out.push(i * 10 + j); } out.push("fim" + i); } block: { if (out.length) break block; out.push("nunca"); } let n = 0; again: do { n++; while (true) { if (n < 3) continue again; break again; } } while (true); return [out, n]; },
+  proxies: () => { const log = []; const own = new Proxy({ a: 1 }, { get: (target, key) => { log.push(key); return target[key] ?? "sem"; }, set: (target, key, value) => { target[key] = value * 2; return true; }, has: (_, key) => key === "x" }); own.b = 4; const call = new Proxy((a, b) => a + b, { apply: (target, self, args) => target(...args) * 10, get: (_, key) => key + "!" }); return [own.a, own.b, own.c, "x" in own, "a" in own, call(1, 2), call.nome, typeof call, log]; },
+  arrays: () => { const list = [3, 1, 2, 1]; return [list.findLastIndex(x => x === 1), list.reduceRight((all, x, i) => all + x + ":" + i, ""), list.toSorted(), list.toReversed(), list.toSpliced(1, 2, 9), list.with(-1, 7), list.indexOf(1, 2), list.indexOf(1, -1), list.lastIndexOf(1, 2), list.includes(3, 1), [1, 2, 3, 4, 5].copyWithin(0, 3), [3, undefined, 1, NaN].sort((a, b) => a - b).length, [5, undefined, 1].sort(), list]; },
+  texts: () => ["abcdef".substr(-3, 2), "abcdef".substr(1), "abc".endsWith("b", 2), "abcabc".lastIndexOf("abc", 2), "ÁB".toLocaleLowerCase(), " a ".trimLeft(), "\\ud800a".isWellFormed(), "\\ud800a".toWellFormed(), "a\\udc00".codePointAt(1), "😀".codePointAt(0)],
+  numbers: () => [(123.456).toPrecision(4), (0.00001).toPrecision(1), (1e-9).toPrecision(3), (123456).toPrecision(2), (0).toPrecision(3), (12345).toExponential(2), (0.5).toExponential(), Math.sign(NaN), Math.sign(-3), Math.log2(8), Math.log10(1000), Math.cbrt(27), Math.clz32(1), Math.imul(0xffffffff, 5), Math.fround(0.1), Math.tan(0), Math.exp(0), Math.LN2],
+  detached: () => { const list = Function.prototype.bind.call(Function.prototype.call, [].slice); const cut = [].slice.bind([4, 5, 6], 1); return [list([1, 2, 3], 1), cut(), cut(2), Function.prototype.call.call(function (x) { return this.a + x; }, { a: 1 }, 2), Function.prototype.apply.call(Math.max, null, [1, 9]), ({}).hasOwnProperty.call({ a: 1 }, "a"), "".trim.call(" b ")]; },
+  objects: () => { class Kind { get [Symbol.toStringTag]() { return "tipo"; } } return [({}).constructor === Object, [].constructor === Array, "a".constructor === String, ({}).toString === Object.prototype.toString, Object.groupBy([1, 2, 3], x => x % 2 ? "impar" : "par"), Reflect.set({}, "a", 1), decodeURIComponent("%C3%A1%20b"), Object.isFrozen(1), Object.getOwnPropertyDescriptors({ a: 1 }), new Kind()[Symbol.toStringTag]]; }
+};`;
+
 test("translated scripts give the same values as Node", async t => {
   const root = mkdtempSync(join(tmpdir(), "script-translator-"));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -162,6 +186,19 @@ test("translated scripts give the same values as Node", async t => {
   writeFileSync(join(root, "node_modules/pack/node.mjs"), 'import { readFileSync } from "node:fs"; export const size = readFileSync ? 12 : 0;');
   writeFileSync(join(root, "node_modules/pack/dist/index.js"), 'export { size } from "./size.js";');
   writeFileSync(join(root, "node_modules/pack/dist/size.js"), "export const size = 12;");
+  mkdirSync(join(root, "node_modules/old/cjs"), { recursive: true });
+  writeFileSync(join(root, "node_modules/old/package.json"), '{"name":"old","exports":{".":{"default":"./index.js"},"./loose":{"module":"./loose.js","default":"./loose.mjs"},"./tools/*":{"import":"./cjs/*.js"}}}');
+  writeFileSync(join(root, "node_modules/old/index.js"), "'use strict';\nif (process.env.NODE_ENV === 'production') { module.exports = require('./cjs/production.js'); } else { module.exports = require('./cjs/missing.js'); }");
+  writeFileSync(join(root, "node_modules/old/cjs/production.js"), "const { factor } = require('./factor.json'); exports.twice = value => value * factor; exports.deep = { value: require('./named').default }; exports.name = 'antigo'; exports.mode = typeof module + typeof define;");
+  writeFileSync(join(root, "node_modules/old/loose.js"), 'import named from "./cjs/named.js"; export const loose = named;');
+  writeFileSync(join(root, "node_modules/old/loose.mjs"), 'import named from "./cjs/named.js"; export const loose = named.default;');
+  writeFileSync(join(root, "node_modules/old/cjs/factor.json"), '{"factor":2}');
+  writeFileSync(join(root, "node_modules/old/cjs/named.js"), 'Object.defineProperty(exports, "__esModule", { value: true }); exports.default = "padrao";');
+  writeFileSync(join(root, "reexported.mjs"), 'export * from "./reexported-parts.mjs"; export const first = 1;');
+  writeFileSync(join(root, "reexported-parts.mjs"), "export const second = 2; export default 3;");
+  writeFileSync(join(root, "effects-setup.mjs"), "let prefix = ''; export const setup = value => { prefix = value; }; export const read = value => prefix + value;");
+  writeFileSync(join(root, "effects.mjs"), 'import { setup, read } from "./effects-setup.mjs"; const log = []; function add(value) { log.push(value); } add("um"); setup("p:"); add(read("dois")); export const seen = { get log() { return log; } };');
+  writeFileSync(join(root, "extra.mjs"), extra);
   writeFileSync(join(root, "values.mjs"), values);
   writeFileSync(join(root, "parts.mjs"), parts);
   const translator = createTranslator();

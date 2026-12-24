@@ -160,6 +160,7 @@ public static partial class Js
     static object? Plain(JsObject item) => item is not (JsRemote or JsDate) && item.TryFind("valueOf", out object? body) && body is JsFunction own && own.Run(item, None) is { } value and not JsObject ? value : Undefined;
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, JsObject> templates = new();
     public static object? Strings(string id, object?[] cooked, object?[] raw) => templates.GetOrAdd(id, _ => ((JsObject)Arr(cooked)!).P("raw", Arr(raw)));
+    public static object? Namespace(object? module, bool isStrict) => !isStrict && module is JsObject own && True(own.Read("__esModule")) ? module : new JsObject { Parent = module as JsObject }.P("default", module);
     public static object? Default(object? module) => module is JsObject item && True(item.Read("__esModule")) && item.TryFind("default", out _) ? Get(item, "default") : module;
     public static object? Text(object?[] parts) => string.Concat(parts.Select(Str));
     public static object? Add(object? left, object? right)

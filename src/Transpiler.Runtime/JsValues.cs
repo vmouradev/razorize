@@ -146,7 +146,7 @@ public class JsFunction(string name, Func<object?[], object?> body) : JsObject
             return field;
         }
     }
-    public object? Run(object? self, object?[] args) => Receiver is null ? Body(args) : Receiver(self, args);
+    public object? Run(object? self, object?[] args) => Method is not null && !Js.Nullish(self) ? Js.Invoke(self, Method, args) : Receiver is null ? Body(args) : Receiver(self, args);
     public string? Method { get; init; }
     public override IEnumerable<string> Names() => base.Names().Where(key => key != "prototype");
     public bool IsPreventing { get; init; }

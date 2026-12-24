@@ -79,3 +79,14 @@ public static class JsKinds
         : html.TryGetValue(tag, out string? name) ? [$"HTML{name}Element", .. name is "Audio" or "Video" ? (string[])["HTMLMediaElement"] : [], "HTMLElement", "Element", "Node", "EventTarget"]
         : ["HTMLElement", "Element", "Node", "EventTarget"];
 }
+
+public sealed class JsPrototype(JsHost host, string name) : JsObject, IJsProxy
+{
+    public string Name { get; } = name;
+    readonly JsRemote remote = host.Remote($"window/{name}/prototype", []);
+
+    public object? Has(string key) => Fields.ContainsKey(key) || host.Has(remote, key) is true;
+    public override object? Read(string key) => Fields.ContainsKey(key) ? base.Read(key) : host.Has(remote, key) is true ? Js.Fn(key, false, false, (self, args) => self is JsRemote item ? item.Native(key, args) : Js.Invoke(self, key, args)) : Js.Undefined;
+    public JsObject? Describe(string key) => host.Has(remote, key) is not true ? null : new JsObject()
+        .P("get", Js.Fn("get", false, false, (self, _) => Js.Get(self, key))).P("set", Js.Fn("set", false, false, (self, args) => Js.Set(self, key, Js.Arg(args, 0)))).P("configurable", true).P("enumerable", true);
+}
