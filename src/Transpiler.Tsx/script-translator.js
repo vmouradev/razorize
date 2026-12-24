@@ -303,7 +303,10 @@ export function createTranslator() {
       if (ts.isNumericLiteral(node)) return Number.isFinite(Number(node.text)) ? `(object?)${Number(node.text)}d` : "(object?)double.PositiveInfinity";
       if (ts.isBigIntLiteral(node)) return `Js.Big(${text(String(BigInt(node.text.slice(0, -1))))})`;
       if (node.kind === K.ThisKeyword) return scope.get("this") ?? "Js.Undefined";
-      if (ts.isYieldExpression(node)) return `(await ${task.generator}.${node.asteriskToken ? "All" : "Yield"}(${node.expression ? visit(node.expression) : "Js.Undefined"}))`;
+      if (ts.isYieldExpression(node)) {
+        const value = node.expression ? visit(node.expression) : "Js.Undefined";
+        return `(await ${task.generator}.${node.asteriskToken ? "All" : "Yield"}(${task.result && !node.asteriskToken ? `await Js.Await(${value})` : value}))`;
+      }
       if (ts.isMetaProperty(node) && scope.get("new.target")) return scope.get("new.target");
       if (ts.isClassExpression(node)) return classOf(node, scope, node.name?.text ?? "");
       if (ts.isAwaitExpression(node)) return task ? `(await Js.Await(${visit(node.expression)}))` : issue(node, "Top-level await cannot be translated.");
@@ -385,8 +388,7 @@ export function createTranslator() {
     function lambda(node, scope, name) {
       const inner = new Scope(scope);
       const isAsync = node.modifiers?.some(item => item.kind === K.AsyncKeyword);
-      if (node.asteriskToken && isAsync) return issue(node, "Async generator functions cannot be translated.");
-      const run = node.asteriskToken ? { generator: `g${++counter}` } : isAsync ? { promise: `p${++counter}`, result: `r${++counter}` } : null;
+      const run = node.asteriskToken ? { generator: `g${++counter}`, ...isAsync && { result: `r${++counter}` } } : isAsync ? { promise: `p${++counter}`, result: `r${++counter}` } : null;
       const self = !ts.isArrowFunction(node) && usesThis(node) ? inner.add("this") : null;
       const own = node.name && ts.isFunctionExpression(node) && mentions(node.body, node.name.text) ? `own${++counter}` : null;
       const code = region(() => {
@@ -395,6 +397,7 @@ export function createTranslator() {
       });
       const isPreventing = always(node, "preventDefault"), isStopping = always(node, "stopPropagation");
       const created = `Js.Fn(${text(name)}, ${isPreventing || isStopping || self ? `${isPreventing}, ${isStopping}, ` : ""}${self ? `(${self}, a)` : "a"} => { ${!run ? code
+        : run.generator && isAsync ? `return Js.AsyncGenerator(async ${run.generator} => { object? ${run.result} = Js.Undefined; try { ${code} } catch (System.Exception e) { ${run.generator}.Fail(e); } finally { ${run.generator}.Finish(${run.result}); } });`
         : run.generator ? `return Js.Generator(async ${run.generator} => { ${code} });`
         : `return Js.Async(async ${run.promise} => { object? ${run.result} = Js.Undefined; try { ${code} } catch (System.Exception e) { ${run.promise}.Reject(Js.Caught(e)); } finally { ${run.promise}.Resolve(${run.result}); } });`} })`;
       return own ? `Js.Self(${own} => ${created})` : created;
@@ -475,7 +478,7 @@ export function createTranslator() {
       return `Js.Class(${text(name)}, ${base}, ${Boolean(heritage)}, ${own} => { ${code} })`;
     }
 
-    const leave = value => maker ? `return Js.Result(${value}, ${maker});` : task?.promise ? `{ ${task.result} = ${value}; return; }` : `return ${value};`;
+    const leave = value => maker ? `return Js.Result(${value}, ${maker});` : task?.result ? `{ ${task.result} = ${task.generator && value !== "Js.Undefined" ? `await Js.Await(${value})` : value}; return; }` : `return ${value};`;
 
     function mentions(node, name) {
       return ts.isIdentifier(node) && node.text === name || ts.forEachChild(node, item => mentions(item, name) || undefined) === true;
@@ -583,11 +586,16 @@ export function createTranslator() {
         }
         return [`{ ${start.join("\n")} for (; ${node.condition ? `Js.True(${expression(node.condition, inner)})` : "true"}; ${node.incrementor ? `_ = ${expression(node.incrementor, inner)}` : ""}) ${nested(node.statement, inner)} }`];
       }
-      if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !node.awaitModifier) {
+      if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
         const inner = new Scope(scope);
         const item = `i${++counter}`;
         const target = node.initializer;
         const lines = ts.isVariableDeclarationList(target) ? bind(target.declarations[0].name, item, null, inner, Boolean(target.flags & ts.NodeFlags.BlockScoped)) : [`_ = ${assign(target, () => item, inner)};`];
+        if (node.awaitModifier) {
+          if (!task) return [`_ = ${issue(node, "Top-level await cannot be translated.")};`];
+          const [source, open, step] = [`i${++counter}`, `i${++counter}`, `i${++counter}`];
+          return [`{ object? ${source} = Js.AsyncIterator(${expression(node.expression, scope)}); bool ${open} = false; try { while (true) { ${open} = false; object? ${step} = await Js.Await(Js.Invoke(${source}, "next", Js.None)); if (Js.True(Js.Get(${step}, "done"))) break; object? ${item} = Js.Get(${step}, "value"); ${open} = true; ${lines.join("\n")} ${nested(node.statement, inner)} } } finally { if (${open}) _ = await Js.Close(${source}); } }`];
+        }
         return [`foreach (var ${item} in Js.${ts.isForOfStatement(node) ? "Each" : "Keys"}(${expression(node.expression, scope)})) { ${lines.join("\n")} ${nested(node.statement, inner)} }`];
       }
       if (ts.isSwitchStatement(node)) {

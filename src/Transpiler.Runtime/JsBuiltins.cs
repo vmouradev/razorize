@@ -12,14 +12,14 @@ public static partial class Js
     static readonly HashSet<string> texts = ["split", "replace", "replaceAll", "includes", "startsWith", "endsWith", "indexOf", "lastIndexOf", "slice", "substring", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "codePointAt", "match", "matchAll", "padStart", "padEnd", "repeat", "normalize", "concat", "localeCompare", "at", "search"];
     static readonly HashSet<string> maps = ["get", "set", "has", "delete", "add", "clear", "forEach", "keys", "values", "entries"];
 
-    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (target is JsObject && name is "hasOwnProperty" or "propertyIsEnumerable") || target switch
+    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (name == asyncIteratorKey && target is JsAsyncGenerator) || (target is JsObject && name is "hasOwnProperty" or "propertyIsEnumerable") || target switch
     {
         JsArray => arrays.Contains(name),
         string => texts.Contains(name),
         JsMap => maps.Contains(name),
         JsRegex => name is "test" or "exec",
         double => name is "toFixed" or "toLocaleString",
-        JsGenerator => name is "next" or "return" or "throw",
+        JsGenerator or JsAsyncGenerator => name is "next" or "return" or "throw",
         JsPromise => name is "then" or "catch" or "finally",
         JsDate => JsDate.IsMethod(name),
         JsFunction => name is "call" or "apply" or "bind",
@@ -50,6 +50,11 @@ public static partial class Js
             return target is double number && args.Length > 0 && ToNumber(args[0]) != 10 ? Radix(number, (int)ToNumber(args[0])) : Str(target);
         }
 
+        if (name == asyncIteratorKey)
+        {
+            return target;
+        }
+
         if (name == iteratorKey)
         {
             return Iterator(target);
@@ -68,6 +73,7 @@ public static partial class Js
             JsRegex regex => name == "test" ? regex.Exec(Str(Arg(args, 0))) is not null : MatchResult(regex, regex.Exec(Str(Arg(args, 0))), Str(Arg(args, 0))),
             double value => name == "toFixed" ? Fixed(value, (int)ToNumber(args.Length > 0 ? args[0] : 0d)) : Str(value),
             JsGenerator generator => generator.Step(name, Arg(args, 0)),
+            JsAsyncGenerator stream => stream.Step(name, Arg(args, 0)),
             JsPromise promise => name == "then" ? promise.Then(Arg(args, 0), Arg(args, 1)) : name == "catch" ? promise.Then(null, Arg(args, 0)) : promise.Finally(Arg(args, 0)),
             JsDate date => date.Call(name),
             JsFunction { Method: string method } when name is "call" or "apply" => Invoke(args[0], method, name == "call" ? args.Skip(1).ToArray() : args.Length > 1 && !Nullish(args[1]) ? Each(args[1]).ToArray() : None),
@@ -378,7 +384,7 @@ public static partial class Js
             ("isInteger", args => args[0] is double value && double.IsInteger(value)), ("isSafeInteger", args => args[0] is double value && double.IsInteger(value) && Math.Abs(value) <= 9007199254740991d), ("parseFloat", Decimal), ("parseInt", Whole))).P("MAX_SAFE_INTEGER", 9007199254740991d).P("MIN_SAFE_INTEGER", -9007199254740991d).P("EPSILON", double.BitIncrement(1) - 1).P("MAX_VALUE", double.MaxValue).P("MIN_VALUE", double.Epsilon).P("POSITIVE_INFINITY", double.PositiveInfinity).P("NEGATIVE_INFINITY", double.NegativeInfinity).P("NaN", double.NaN)),
         ["String"] = Typed("String", args => args.Length > 0 ? Str(args[0]) : "", Table(("fromCharCode", args => string.Concat(args.Select(item => (char)ToNumber(item)))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))))),
         ["Boolean"] = Typed("Boolean", args => True(Arg(args, 0)), null),
-        ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => string.Intern("Symbol:" + Str(args[0]))))).P("iterator", new JsSymbol("Symbol.iterator")),
+        ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => string.Intern("Symbol:" + Str(args[0]))))).P("iterator", new JsSymbol("Symbol.iterator")).P("asyncIterator", new JsSymbol("Symbol.asyncIterator")),
         ["JSON"] = Table(("stringify", Stringify), ("parse", args => Read(JsonElement.Parse(Str(args[0]))))),
         ["parseInt"] = Fn("parseInt", Whole),
         ["parseFloat"] = Fn("parseFloat", Decimal),
