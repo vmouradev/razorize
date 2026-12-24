@@ -131,6 +131,7 @@ const Balloon = () => { const [target, setTarget] = useState(null); useEffect(()
 const Mode = createContext("a");
 const Still = () => { const count = useRef(0); count.current++; return jsx("output", { id: "parado", children: count.current }); };
 const Reader = () => jsx("output", { id: "contexto", children: useContext(Mode) });
+const Paint = () => { const [seen, setSeen] = useState(""); return jsxs("div", { style: { position: "fixed", top: 0, right: 80 }, children: [jsx("button", { id: "pintar", onClick: () => requestAnimationFrame(() => { const before = window.quadros; requestAnimationFrame(() => setSeen(String(window.quadros > before))); }), children: "pintar" }), jsx("output", { id: "pintado", children: seen })] }); };
 const Supply = createContext(null);
 const Leaf = () => jsx("output", { id: "folha", children: useContext(Supply).count });
 const Between = () => { const count = useRef(0); count.current++; return jsxs("p", { children: [jsx("output", { id: "meio", children: count.current }), jsx(Leaf, {})] }); };
@@ -173,7 +174,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Supplier, { children: jsx(Between, {}) }), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Paint, {}), jsx(Supplier, { children: jsx(Between, {}) }), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 const program = id => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
 var builder = WebApplication.CreateBuilder(args);
@@ -288,6 +289,21 @@ test("translated effects, refs and events act on the browser like the original",
   await other.waitForSelector("#loja");
   await other.waitForTimeout(400);
   assert.equal(await other.textContent("#loja"), "a", "Module state must not reach another user");
+  const slow = await browser.newPage();
+  await slow.addInitScript(() => {
+    let waiting = [];
+    window.quadros = 0;
+    window.requestAnimationFrame = body => waiting.push(body);
+    setInterval(() => { const ready = waiting; waiting = []; window.quadros++; ready.forEach(body => body(performance.now())); }, 100);
+  });
+  await slow.goto(address);
+  await slow.waitForFunction(() => document.querySelector("#ticks")?.textContent === "3", null, { timeout: 20000 });
+  for (let turn = 0; turn < 3; turn++) {
+    await slow.click("#pintar");
+    await slow.waitForTimeout(500);
+    assert.equal(await slow.textContent("#pintado"), "true", "An animation frame must wait for the browser to draw");
+  }
+  await slow.close();
   const distant = await browser.newPage();
   await distant.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), 70)); });
   await distant.goto(address);

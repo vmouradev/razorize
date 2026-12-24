@@ -297,6 +297,10 @@ export function connect(host, events) {
   }
 
   return {
+    frame: () => new Promise(done => {
+      const late = setTimeout(done, 1000);
+      requestAnimationFrame(() => { clearTimeout(late); done(); });
+    }),
     run(operations) {
       const scanning = operations.at(-1)?.kind === "scan" && operations.pop();
       let result;

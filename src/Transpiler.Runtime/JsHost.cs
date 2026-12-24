@@ -417,7 +417,7 @@ public sealed class JsHost
             "window" or "globalThis" => Remote("window", ["Window", "EventTarget"]),
             "document" => Remote("document", ["HTMLDocument", "Document", "Node", "EventTarget"]),
             "setTimeout" => Js.Fn(name, args => Delay(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
-            "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], 16, [Environment.TickCount64 * 1d], since is not null)),
+            "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], null, [Environment.TickCount64 * 1d], since is not null)),
             "clearTimeout" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
             _ when char.IsUpper(name[0]) && name is not ("CSS" or "URL") => Js.Fn(name, _ => throw Js.Error($"Class constructor {name} cannot be invoked without 'new'")),
             "URL" => Remote("window/URL", []),
@@ -425,7 +425,7 @@ public sealed class JsHost
         };
     }
 
-    double Delay(object? body, double time, object?[] args, bool isAhead = false)
+    double Delay(object? body, double? time, object?[] args, bool isAhead = false)
     {
         double id = ++serial;
         CancellationTokenSource source = new();
@@ -438,14 +438,18 @@ public sealed class JsHost
         {
             try
             {
-                if (!isAhead)
+                if (!isAhead && time is { } wait)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, time)), source.Token);
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, wait)), source.Token);
+                }
+                else if (!isAhead)
+                {
+                    await bridge!.InvokeVoidAsync("frame", source.Token);
                 }
 
                 await HandleAsync(() => { if (Cancel(id) is true) { _ = Js.Call(body, args); } }, null, double.NegativeInfinity, isAhead);
             }
-            catch (OperationCanceledException)
+            catch (Exception error) when (error is OperationCanceledException or JSDisconnectedException or ObjectDisposedException)
             {
                 source.Dispose();
             }
