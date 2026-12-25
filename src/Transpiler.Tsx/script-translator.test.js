@@ -141,6 +141,7 @@ export const cases = {
   segments: () => [["grapheme", "e\u0301👍🏽a"], ["word", "Olá, mundo 2x"], ["sentence", "Um. Dois?"]].map(([granularity, text]) => Array.from(new Intl.Segmenter("pt", { granularity }).segment(text), item => [item.segment, item.index, item.isWordLike])),
   described: () => { const key = Symbol("k"), own = Object.defineProperties({}, { [key]: { value: () => 5 }, plain: { value: 1 } }); return [own[key](), own.plain, Object.keys(own)]; },
   replaced: () => [choose(), addon.owner],
+  blanks: () => ["a \\u00a0b\\u3000\\u200bc".replace(/\\p{White_Space}|\\p{Cf}/gu, "_"), "a b".replace(/[^\\P{White_Space}]/u, "-")],
   remaining: () => { const key = Symbol("k"), { a, ...rest } = { a: 1, b: 2, [key]: 3 }; return [a, rest, rest[key]]; },
   wrapped: () => { const map = new Map([["a", 1], ["b", 2]]), wrap = inner => Object.assign(Object.create(inner), { next() { const { value, done } = inner.next(); return done ? { value, done } : { value: [value], done }; } }); const empty = new Map(), late = empty.values(); empty.set("x", 1); return [Array.from(wrap(map.values())), [...wrap(map.entries())], [...late], [...empty.values()]]; },
   resolved: () => [{}, { useGrouping: false, minimumFractionDigits: 4 }, { useGrouping: true }].map(options => new Intl.NumberFormat("en-US", options).resolvedOptions()),

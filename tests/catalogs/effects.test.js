@@ -168,9 +168,9 @@ const Visit = () => {
     const visit = (shown, moves) => { const walker = document.createTreeWalker(box.current, shown, { acceptNode: filter }); for (const move of moves.split(" ")) { const node = walker[move](); names.push(node ? node.id || node.nodeValue : "-"); } };
     visit(1, "firstChild firstChild nextSibling nextSibling previousSibling parentNode parentNode lastChild previousNode");
     visit(4, "nextNode nextNode nextNode nextNode previousNode previousNode previousNode");
-    setSeen(names.join() + inside.current.parentNode.className);
+    setSeen(names.join() + inside.current.parentNode.className + [...document.querySelectorAll(".texto")].map(item => item.value));
   }, []);
-  return jsxs("div", { style: { position: "fixed", top: 0, right: 240 }, children: [jsx("div", { ref: box, hidden: true, children: jsxs("ul", { id: "lista-a", children: [jsx("li", { id: "pula", children: jsx("b", { id: "neto", children: "n" }) }), jsx("li", { id: "corta", children: jsx("b", { id: "nunca", children: "x" }) }), jsx("li", { id: "fica", children: "f" })] }) }), createPortal(jsx("i", { ref: inside }), stand), jsx("output", { id: "visita", children: seen })] });
+  return jsxs("div", { style: { position: "fixed", top: 0, right: 240 }, children: [jsx("div", { ref: box, hidden: true, children: jsxs("ul", { id: "lista-a", children: [jsx("li", { id: "pula", children: jsx("b", { id: "neto", children: "n" }) }), jsx("li", { id: "corta", children: jsx("b", { id: "nunca", children: "x" }) }), jsx("li", { id: "fica", children: "f" })] }) }), createPortal(jsx("i", { ref: inside }), stand), jsx("textarea", { className: "texto", hidden: true, value: undefined, defaultValue: undefined, readOnly: true, children: "dentro do campo" }), jsx("textarea", { className: "texto", hidden: true, defaultValue: "padrao", readOnly: true }), jsx("output", { id: "visita", children: seen })] });
 };
 export function App() {
   const [step, setStep] = useState(0);

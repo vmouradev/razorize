@@ -185,7 +185,15 @@ public static class JsRender
             }
 
             if (name == "dangerouslySetInnerHTML") { if (!Js.Nullish(value)) { markup = Js.Get(value, "__html"); } continue; }
-            if (tag == "textarea" && name is "value" or "defaultValue" && tag == "textarea") { children = value; continue; }
+            if (tag == "textarea" && name is "value" or "defaultValue")
+            {
+                if (!Js.Nullish(value) && (name == "value" || Js.Nullish(element.Props.Read("value"))))
+                {
+                    children = value;
+                }
+
+                continue;
+            }
             if (name.Length > 2 && name.StartsWith("on", StringComparison.Ordinal) && char.IsUpper(name[2])) { JsEvents.Add(builder, tag, element, owner, name, value); continue; }
             if (name == "style" && isConcealing) { continue; }
             if (name == "style") { string css = Style(value); if (css.Length > 0) { builder.AddAttribute(10, "style", css); } continue; }
