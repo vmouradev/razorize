@@ -2,6 +2,34 @@
 
 Transpilador em C# para converter componentes de bibliotecas de interface em componentes Blazor. O objetivo é preservar estrutura, estilos e comportamento e gerar código Razor editável.
 
+## Usar no terminal
+
+Instale o comando `transpilador` uma vez. É preciso ter o Node.js e o SDK do .NET 11.
+
+```powershell
+dotnet build tools/Transpiler.Inspect -c Release
+cd src/Transpiler.Tsx
+npm ci --ignore-scripts
+npm link --ignore-scripts
+```
+
+Depois, `transpilador` abre a tela em qualquer pasta. Digite `help` para ver os comandos, `help convert` para os detalhes de um deles e `sair` para fechar. Os comandos também funcionam direto.
+
+```powershell
+transpilador help
+transpilador convert ./minha-biblioteca --out ./saida --name MinhaUI
+```
+
+| Comando | Uso |
+| --- | --- |
+| `convert` | Converte uma biblioteca em componentes Blazor |
+| `inspect` | Mostra o que existe em uma biblioteca |
+| `verify` | Compara a biblioteca gerada com a original |
+| `fetch` | Baixa uma versão fixa de uma biblioteca |
+| `resources` | Lista estilos, imagens, fontes e licenças |
+
+No terminal, o resultado é um resumo. Com `--json`, ou quando a saída é enviada a outro programa, ele sai em JSON. `npm unlink --global transpiler-tsx` remove o comando.
+
 ## Arquitetura
 
 O núcleo trabalha com uma representação intermediária tipada. Os leitores traduzem os conceitos de cada tecnologia de origem para essa representação. As operações de análise percorrem o modelo antes da geração de Razor.

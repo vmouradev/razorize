@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { analyzeBindings, readExpression } from "./reader.js";
 import { optimizeSource } from "./optimizer.js";
@@ -7,6 +8,7 @@ import { convertLibrary } from "./library.js";
 import { convertPackage } from "./package-library.js";
 import { convertResources } from "./resources.js";
 import { collectClasses, convertStyles } from "./styles.js";
+import { commands, help, openSession, show, showError, unknown, version } from "./terminal.js";
 
 function inspect(source, mode, extraArgs) {
   switch (mode) {
@@ -116,12 +118,30 @@ async function run([mode, folder, ...args]) {
   return inspect(source, mode, extraArgs);
 }
 
-try {
-  console.log(JSON.stringify(await run(process.argv.slice(2))));
-} catch (error) {
-  const { code, line, column, message } = error;
-  const diagnostic = line ? { code, line, column, message } :
-    { code: "input", line: 1, column: 1, message: "Unable to read TSX input." };
-  console.error(JSON.stringify(diagnostic));
-  process.exitCode = 1;
+async function start(args) {
+  const isJson = args.includes("--json") || !process.stdout.isTTY;
+  args = args.filter(arg => arg !== "--json");
+  const [command, topic] = args;
+  const isKnown = Object.hasOwn(commands, command ?? "");
+  const isTyped = process.stdin.isTTY && !command?.startsWith("--");
+  try {
+    if (["help", "--help", "-h"].includes(command)) return console.log(help(topic));
+    if (["version", "--version"].includes(command)) return console.log(version());
+    if (!command && isTyped) {
+      if (isJson) return console.log(help());
+      await openSession(run);
+      process.exitCode = 0;
+      return;
+    }
+    if (!isKnown && isTyped) throw unknown(command);
+    const result = await run(args);
+    console.log(isKnown && !isJson ? show(args, result) : JSON.stringify(result));
+  } catch (error) {
+    process.exitCode = 1;
+    if (error.code === "unknown-command" || !isJson && isKnown) return console.error(showError(error, command));
+    const { code, line, column, message } = error;
+    console.error(JSON.stringify(line ? { code, line, column, message } : { code: "input", line: 1, column: 1, message: "Unable to read TSX input." }));
+  }
 }
+
+await start(process.argv.slice(2));
