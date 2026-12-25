@@ -66,7 +66,17 @@ public abstract class JsComponent : ComponentBase, IDisposable
         }
     }
 
+    int entering;
+    JsTurn? turn;
     internal bool IsDisposed { get; private set; }
+    internal void Enter() => Interlocked.Increment(ref entering);
+    internal void Enter(JsTurn current)
+    {
+        turn = current;
+        _ = Interlocked.Decrement(ref entering);
+    }
+
+    internal JsTurn? Unsettled(JsHost own) => !IsDisposed ? null : turn is { IsEnded: false } ? turn : Volatile.Read(ref entering) > 0 ? own.OpenTurn() : null;
     internal void Refresh() => _ = InvokeAsync(StateHasChanged);
 
     public virtual void Dispose()

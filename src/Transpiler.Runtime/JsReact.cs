@@ -22,10 +22,10 @@ internal sealed class JsTurn
     public bool IsEnded { get; private set; }
     public void Then(Func<Task> callback) => callbacks.Add(callback);
 
-    public void End(Action<Func<Task>> run)
+    public List<Func<Task>> End()
     {
         IsEnded = true;
-        callbacks.ForEach(run);
+        return callbacks;
     }
 }
 
@@ -33,38 +33,33 @@ public sealed class JsEffect(int phase) : JsObject
 {
     JsFunction? cleanup;
     object? waiting;
-    JsTurn? turn;
-    JsComponent? page;
+    bool isGone;
     public object? Body { get; set; }
     public object? Deps { get; set; }
     public bool IsPending { get; set; }
     public bool IsInsertion => phase == 1;
 
-    public Task Start(JsHost host, string path, Action<Exception> failed)
+    public Task Start(JsHost host, string path, Action<Exception> failed, JsComponent? page = null)
     {
         IsPending = false;
         Task cleaning = Stop(host, path, failed);
+        page?.Enter();
         object? body = Body;
         JsObject own = new();
         waiting = own;
         Task running = host.Schedule(phase, path, () =>
         {
+            page?.Enter(host.OpenTurn());
             Clean();
             cleanup = Js.Call(body, Js.None) as JsFunction;
-            turn = host.OpenTurn();
             if (waiting == own)
             {
                 waiting = null;
-                return;
             }
-
-            if (page?.IsDisposed is true)
+            else if (waiting is null)
             {
-                turn.Then(() => Leave(host, path, failed));
-                return;
+                _ = Stop(host, path, failed, isGone, page);
             }
-
-            Clean();
         }, failed);
         return cleaning.IsCompleted ? running : cleaning;
     }
@@ -75,24 +70,11 @@ public sealed class JsEffect(int phase) : JsObject
         return Stop(host, path, failed);
     }
 
-    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false, JsComponent? owner = null)
+    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false, JsComponent? page = null)
     {
-        page = owner;
         waiting = null;
-        return cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, () => Finish(host, path, failed), failed, isLeaving);
-    }
-
-    Task Leave(JsHost host, string path, Action<Exception> failed) => host.Schedule(8, path, () => Finish(host, path, failed), failed, true);
-
-    void Finish(JsHost host, string path, Action<Exception> failed)
-    {
-        if (page?.IsDisposed is true && turn is { IsEnded: false })
-        {
-            turn.Then(() => Leave(host, path, failed));
-            return;
-        }
-
-        Clean();
+        isGone = isLeaving;
+        return cleanup is null ? Task.CompletedTask : isLeaving ? host.Leave(page, phase == 6 ? 5 : 0, path, Clean, failed) : host.Schedule(phase == 4 ? 2 : phase - 1, path, Clean, failed);
     }
 
     void Clean()

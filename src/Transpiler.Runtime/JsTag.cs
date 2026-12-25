@@ -173,6 +173,8 @@ public sealed class JsTag : ComponentBase, IDisposable
         _ => null
     };
 
+    static JsComponent? PageOf(JsScope? scope) => scope is null || ReferenceEquals(scope.Context, JsReact.Page) ? scope?.Value as JsComponent : PageOf(scope.Parent);
+
     static void Clear(object? target, JsFunction? clean) => _ = clean is null ? Assign(target, null) : clean.Body(Js.None);
 
     public void Dispose()
@@ -185,13 +187,13 @@ public sealed class JsTag : ComponentBase, IDisposable
         else if (attached is not null and not JsUndefined)
         {
             JsRemote? node = Node;
-            _ = Host.Schedule(2, Path, () =>
+            _ = Host.Leave(PageOf(Scope), 0, Path, () =>
             {
                 if (attached is JsFunction || ReferenceEquals(Js.Get(attached, "current"), node))
                 {
                     Clear(attached, detach);
                 }
-            }, isLeaving: true);
+            });
         }
     }
 }

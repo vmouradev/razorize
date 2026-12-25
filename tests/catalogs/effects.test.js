@@ -361,3 +361,79 @@ export const App = () => {
   assert.deepEqual(expected, [0, 0]);
   assert.deepEqual(await run(address), expected, output());
 });
+
+test("parents and children enter and leave in the same order", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "order", `
+import { useEffect, useInsertionEffect, useLayoutEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
+const useSteps = (name, box) => {
+  useInsertionEffect(() => { log(name + ":insere"); return () => log(name + ":tira"); }, []);
+  useLayoutEffect(() => { log(name + ":mede" + Boolean(box.current)); return () => log(name + ":solta" + Boolean(box.current)); }, []);
+  useEffect(() => { log(name + ":liga"); return () => log(name + ":desliga"); }, []);
+};
+const mark = (name, box) => node => { box.current = node; log(name + (node ? ":ref" : ":semref")); };
+const Child = ({ name }) => { const box = useRef(null), ref = useRef(null); ref.current ??= mark(name, box); useSteps(name, box); return jsx("i", { ref: ref.current, children: name }); };
+const Parent = () => { const box = useRef(null), ref = useRef(null); ref.current ??= mark("pai", box); useSteps("pai", box); return jsxs("b", { ref: ref.current, children: [jsx(Child, { name: "um" }), jsx(Child, { name: "dois" })] }); };
+const Quick = () => { const [on, setOn] = useState(true), box = useRef(null); useSteps("rapido", box); useLayoutEffect(() => { setOn(false); }, []); return on ? jsx(Child, { name: "breve" }) : jsx("u", { children: "fim" }); };
+export const App = () => { const [open, setOpen] = useState(""); return jsxs("main", { children: [jsx("button", { id: "pai", onClick: () => setOpen(open ? "" : "pai") }), jsx("button", { id: "rapido", onClick: () => setOpen("rapido") }), open === "pai" && jsx(Parent, {}), open === "rapido" && jsx(Quick, {})] }); };
+`);
+  const run = async url => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#rapido");
+    await page.waitForTimeout(500);
+    const seen = [];
+    for (const id of ["pai", "pai", "rapido"]) {
+      await page.click("#" + id);
+      await page.waitForTimeout(700);
+      seen.push(await page.evaluate(() => { const text = document.body.getAttribute("data-log"); document.body.removeAttribute("data-log"); return text; }));
+    }
+    await page.close();
+    return seen;
+  };
+  const expected = await run(react);
+  assert.match(expected[2], /breve:solta/);
+  assert.deepEqual(await run(address), expected, output());
+});
+
+test("a component removed by the page leaves in the same order", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "leave-order", `
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+let turns = 0;
+const log = text => { const item = document.createElement("li"); item.textContent = text; document.body.append(item); };
+const useSteps = (name, turn, box) => {
+  useLayoutEffect(() => { log(turn + name + ":mede"); queueMicrotask(() => log(turn + name + ":tarefa")); return () => log(turn + name + ":solta" + Boolean(box.current)); }, []);
+  useEffect(() => { log(turn + name + ":liga"); return () => log(turn + name + ":desliga"); }, []);
+};
+const Child = ({ turn }) => { const box = useRef(null); useSteps("filho", turn, box); return jsx("i", { ref: box }); };
+export const App = () => {
+  const box = useRef(null), turn = useRef(0), ref = useRef(null), [size, setSize] = useState(0);
+  turn.current ||= ++turns;
+  ref.current ??= node => { box.current = node; log(turn.current + (node ? "ref" : "semref")); };
+  useSteps("pai", turn.current, box);
+  useLayoutEffect(() => setSize(document.body.offsetWidth), []);
+  return jsxs("output", { ref: ref.current, children: [size > 0 && "aqui", jsx(Child, { turn: turn.current })] });
+};
+`, "toggle");
+  // Each turn is read alone: a slow click may never open the component, and that is not what is measured here.
+  const run = async (url, waits) => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForTimeout(1000);
+    const seen = [];
+    for (const wait of waits) {
+      await page.evaluate(wait => new Promise(done => { document.getElementById("alternar").click(); setTimeout(() => { document.getElementById("alternar").click(); done(); }, wait); }), wait);
+      await page.waitForTimeout(400);
+      seen.push(await page.evaluate(() => { const items = [...document.querySelectorAll("body > li")]; items.forEach(item => item.remove()); return items.map(item => item.textContent.replace(/^\d+/, "")); }));
+    }
+    await page.close();
+    return seen.filter(item => item.length);
+  };
+  const [expected] = await run(react, [300]);
+  assert.ok(expected.includes("paisolta") === false && expected.includes("pai:soltatrue"), expected.join());
+  const waits = [300, ...Array.from({ length: 24 }, (_, index) => index * 3)], seen = await run(address, waits);
+  assert.ok(seen.length > 12, `${seen.length} turns opened`);
+  for (const item of seen) assert.deepEqual(item, expected, output());
+});

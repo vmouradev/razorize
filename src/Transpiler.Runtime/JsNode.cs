@@ -181,7 +181,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         {
             host.Rendered(this);
             bool isHidden = JsScope.IsHidden(Scope);
-            await Task.WhenAll(slots.OfType<JsEffect>().Where(item => item.IsPending != (isHidden && !item.IsInsertion)).Select(item => isHidden && !item.IsInsertion ? item.Pause(host, Path, Fail) : item.Start(host, Path, Fail)).ToArray());
+            await Task.WhenAll(slots.OfType<JsEffect>().Where(item => item.IsPending != (isHidden && !item.IsInsertion)).Select(item => isHidden && !item.IsInsertion ? item.Pause(host, Path, Fail) : item.Start(host, Path, Fail, Find(JsReact.Page) as JsComponent)).ToArray());
             await host.LoadAsync();
         }
     }

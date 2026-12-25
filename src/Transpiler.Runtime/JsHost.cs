@@ -189,10 +189,24 @@ public sealed class JsHost
 
     void EndTurns(Action<Func<Task>> run)
     {
-        List<JsTurn> ended = turnsOpen;
+        List<Func<Task>> callbacks = [.. turnsOpen.SelectMany(item => item.End())];
         turnsOpen = [];
-        ended.ForEach(item => item.End(run));
+        if (callbacks.Count > 0)
+        {
+            run(() => Task.WhenAll([.. callbacks.Select(callback => callback())]));
+        }
     }
+
+    internal Task Leave(JsComponent? page, int phase, string path, Action body, Action<Exception>? failed = null) => Schedule(phase, path, () =>
+    {
+        if (page?.Unsettled(this) is { } turn)
+        {
+            turn.Then(() => Leave(page, phase, path, body, failed));
+            return;
+        }
+
+        body();
+    }, failed, true);
 
     public async Task RunAsync(Action body)
     {
