@@ -589,7 +589,7 @@ public static partial class Js
         ? Fn("anonymous", _ => JsHost.Current is { } host ? host.Global("globalThis") : ServerGlobal())
         : throw new JsException(NewError("EvalError", "Code generation from strings is not supported"));
 
-    public static object? Global(string name) => !globals.ContainsKey(name) && JsHost.Current is null && JsReact.IsInteractive ? throw new JsPending() : globals.TryGetValue(name, out object? value) ? value : JsHost.Current is { } host ? host.Global(name)
+    public static object? Global(string name) => globals.TryGetValue(name, out object? value) ? value : JsHost.Browser is { } host ? host.Global(name)
         : name is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? Fn(name, _ => 0d) : Undefined;
 
     public static object? Self(Func<object?[], object?> create)

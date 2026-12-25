@@ -131,7 +131,7 @@ public static class JsReact
     static int detachedId;
 
     [ThreadStatic] static bool isRooted;
-    public static bool IsInteractive => isRooted || current is { IsConnected: true };
+    public static bool IsInteractive => isRooted || current is { IsConnected: true } || JsHost.Draft is not null;
 
     internal static T Root<T>(bool isInteractive, Func<T> body)
     {
@@ -140,9 +140,9 @@ public static class JsReact
         try { return body(); } finally { isRooted = outer; }
     }
 
-    internal static JsHost? Host => current?.Host;
+    internal static JsHost? Host => current?.Host ?? JsHost.Draft;
 
-    public static object? Run(JsNode node, Func<object?> body)
+    public static object? Run(JsNode? node, Func<object?> body)
     {
         JsNode? outer = current;
         current = node;

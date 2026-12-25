@@ -53,12 +53,7 @@ public static partial class Js
     public static object? Fail(string message) => throw new NotSupportedException(message);
     public static object? Missing(string name)
     {
-        if (JsHost.Current is null && JsReact.IsInteractive)
-        {
-            throw new JsPending();
-        }
-
-        object? value = JsHost.Current is not null ? Get(Global("window"), name) : name == "global" ? ServerGlobal() : Undefined;
+        object? value = JsHost.Browser is not null ? Get(Global("window"), name) : name == "global" ? ServerGlobal() : Undefined;
         return value is JsUndefined ? throw new JsException(NewError("ReferenceError", $"{name} is not defined")) : value;
     }
 

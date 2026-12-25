@@ -474,3 +474,46 @@ export const App = () => { const [kind, setKind] = useState(""); return jsxs("ma
   assert.match(expected[0][1], /ao entrar/);
   assert.deepEqual(await run(address, expected), expected, output());
 });
+
+test("a render that needs the browser continues where it stopped", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "paused-render", `
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
+const calls = {};
+const count = name => { calls[name] = (calls[name] ?? 0) + 1; return calls[name]; };
+const memo = compute => { let known, result; return key => { if (key !== known) { known = key; result = compute(key); } return result; }; };
+const zone = memo(key => { count("zone"); return new Intl.DateTimeFormat("pt-BR", { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2024, key, 1))).split(" "); });
+const width = memo(key => { count("width"); return [window.innerWidth > key ? "largo" : "estreito"]; });
+const loaded = (() => { const size = window.innerHeight > 1 ? "alto" : "baixo"; return { size }; })();
+const Reader = ({ name, read, step }) => { const runs = count(name + step); return jsx("b", { children: name + ":" + read(step)[0] + ":" + (runs > 0) }); };
+const Derived = ({ step }) => { const [seen, setSeen] = useState(step), [turns, setTurns] = useState(0); if (seen !== step) { setSeen(step); setTurns(turns + 1); } useEffect(() => { log("derivado" + seen + "/" + turns); }); return jsx("i", { children: seen + "/" + turns }); };
+const Late = ({ step }) => { const box = useRef(null), text = useMemo(() => document.title.length >= 0 ? "titulo" + step : "", [step]); useLayoutEffect(() => { log("mede" + (box.current.offsetWidth >= 0)); return () => log("solta" + step); }, [step]); return jsx("u", { ref: box, children: text + loaded.size }); };
+const Micro = ({ step }) => { const order = []; Promise.resolve().then(() => order.push("depois")); order.push("antes"); return jsx("s", { children: order.join() + step }); };
+export const App = () => { const [step, setStep] = useState(0); return jsxs("main", { children: [
+  jsx("button", { id: "passo", onClick: () => setStep(step + 1) }), jsx("button", { id: "conta", onClick: () => log(calls.zone + "," + calls.width) }),
+  jsx(Reader, { name: "mes", read: zone, step }), jsx(Reader, { name: "tela", read: width, step }), jsx(Derived, { step }), jsx(Late, { step }), jsx(Micro, { step }),
+  step > 1 && jsx("ol", { children: Array.from({ length: 30 }, (_, index) => jsx("li", { children: jsx(Reader, { name: "n" + index, read: memo(key => [getComputedStyle(document.body).display + key + index]), step }) }, index)) })] }); };
+`);
+  const run = async (url, target) => {
+    const page = await browser.newPage();
+    const errors = [], seen = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => message.type() === "error" && !/favicon|404/.test(message.text()) && errors.push(message.text()));
+    await page.goto(url);
+    await page.waitForSelector("#passo");
+    const read = () => page.evaluate(() => [document.body.getAttribute("data-log"), [...document.querySelectorAll("main > :not(button), main li")].map(item => item.tagName + item.textContent)]);
+    for (const id of ["", "passo", "passo", "conta", "passo", "conta"]) {
+      if (id) await page.click("#" + id);
+      for (const limit = Date.now() + 8000; target && Date.now() < limit && JSON.stringify(await read()) !== JSON.stringify(target[seen.length]);) await page.waitForTimeout(50);
+      await page.waitForTimeout(400);
+      seen.push(await read());
+      await page.evaluate(() => document.body.removeAttribute("data-log"));
+    }
+    await page.close();
+    return [...seen, errors];
+  };
+  const expected = await run(react);
+  assert.equal(expected[3][0], "3,3 ");
+  assert.deepEqual(await run(address, expected), expected, output().slice(-3000));
+});

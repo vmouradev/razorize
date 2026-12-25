@@ -18,6 +18,9 @@ public sealed class JsHost
     static readonly HashSet<string> silent = ["addEventListener", "removeEventListener", "setAttribute", "removeAttribute", "focus", "blur", "click", "select", "scrollTo", "scroll", "scrollBy", "scrollIntoView", "setProperty", "removeProperty",
         "add", "remove", "setSelectionRange", "setPointerCapture", "releasePointerCapture", "observe", "unobserve", "disconnect", "preventDefault", "stopPropagation", "stopImmediatePropagation", "setItem", "removeItem", "append", "prepend", "appendChild", "insertBefore"];
     [ThreadStatic] static JsHost? current;
+    [ThreadStatic] static JsWorker? drafting;
+    [ThreadStatic] static JsHost? draft;
+    readonly List<Action> postponed = [];
 
     readonly IJSRuntime runtime;
     readonly ConcurrentDictionary<string, WeakReference<JsRemote>> remotes = new();
@@ -83,8 +86,61 @@ public sealed class JsHost
 
     public static JsHost? Current => current;
     public int Loading { get; set; }
-    public JsZone? Zone => field ??= current == this ? JsZone.Read(Ask(new("zone", "", "", [], true))) : null;
+    internal static JsHost? Draft => draft;
+    internal static JsHost? Browser => current ?? (JsReact.IsInteractive ? Await() : null);
+    public JsZone? Zone => field ??= Browser == this ? JsZone.Read(Ask(new("zone", "", "", [], true))) : null;
     public static JsHost? For(IServiceProvider services) => services.GetService(typeof(IJSRuntime)) is IJSRuntime runtime ? hosts.GetValue(runtime, key => new JsHost(key)) : null;
+
+    internal static JsHost Await()
+    {
+        if (draft is not { } own || (own.Loading > 0 && !own.tail.IsCompleted))
+        {
+            throw new JsPending();
+        }
+
+        _ = drafting!.Pause();
+        (current, draft) = (own, null);
+        own.reads.Forget();
+        _ = JsReact.Run(null, () =>
+        {
+            own.RunLoads();
+            return null;
+        });
+        return own;
+    }
+
+    internal void Postpone(Action action) => postponed.Add(action);
+
+    internal JsWorker? Compute(Action body)
+    {
+        JsWorker own = null!;
+        own = JsWorker.Start(() =>
+        {
+            (draft, drafting) = (this, own);
+            try { JsTasks.Run(body); } finally { (draft, drafting, current) = (null, null, null); }
+        });
+        bool isPaused = own.Step();
+        List<Action> actions = [.. postponed];
+        postponed.Clear();
+        try
+        {
+            if (isPaused)
+            {
+                return own;
+            }
+
+            using (own)
+            {
+                own.Error?.Throw();
+            }
+
+            return null;
+        }
+        finally
+        {
+            actions.ForEach(action => action());
+        }
+    }
 
     internal int NextClientId() => Interlocked.Increment(ref clientId) - 1;
 
@@ -201,7 +257,9 @@ public sealed class JsHost
         body();
     }, failed, true);
 
-    public async Task RunAsync(Action body)
+    public Task RunAsync(Action body) => RunAsync(() => JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(() => { RunLoads(); body(); }); } finally { current = null; } }));
+
+    internal async Task RunAsync(Func<JsWorker> start)
     {
         List<Func<Task>> callbacks;
         Task previous = tail;
@@ -210,6 +268,7 @@ public sealed class JsHost
         await previous;
         try
         {
+            using JsWorker own = start();
             if (isClosed)
             {
                 return;
@@ -221,7 +280,6 @@ public sealed class JsHost
             }
 
             await ConnectAsync();
-            using JsWorker own = JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(() => { RunLoads(); body(); }); } finally { current = null; } });
             worker = own;
             while (own.Step())
             {
@@ -486,9 +544,9 @@ public sealed class JsHost
             return host.Unpack(known, null);
         }
 
-        if (current is null)
+        if (Browser is null)
         {
-            return JsReact.IsInteractive ? throw new JsPending() : null;
+            return null;
         }
 
         JsonElement response = host.Ask(new("compute", type, name, packed, true));
@@ -513,9 +571,9 @@ public sealed class JsHost
             return known;
         }
 
-        if (current is null)
+        if (Browser is null)
         {
-            return JsReact.IsInteractive ? throw new JsPending() : Js.Undefined;
+            return Js.Undefined;
         }
 
         operations.Add(new("scan", target.Id, key, [reads.Plan(target, key)], true));
@@ -1217,8 +1275,8 @@ public readonly struct JsLoading : IDisposable
     readonly JsHost? host;
     public JsLoading(JsHost? host)
     {
-        this.host = host;
-        _ = host?.Loading += 1;
+        this.host = host ?? JsHost.Draft;
+        _ = this.host?.Loading += 1;
     }
 
     public void Dispose() => _ = host?.Loading -= 1;
@@ -1267,9 +1325,9 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
             return Js.Undefined;
         }
 
-        if (JsHost.Current is null)
+        if (JsHost.Browser is null)
         {
-            return JsReact.IsInteractive ? throw new JsPending() : Js.Undefined;
+            return Js.Undefined;
         }
 
         return IsShared(key) ? Js.Global(key) : host.Read(this, key);
@@ -1295,13 +1353,13 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     }
 
     public override IEnumerable<string> Names() => Fields.Keys;
-    public object? Has(string key) => Fields.ContainsKey(key) || Cache.ContainsKey(key) || (JsSymbol.IsKey(key) ? false : JsHost.Current is null ? JsReact.IsInteractive ? throw new JsPending() : false : host.Has(this, key) is true);
+    public object? Has(string key) => Fields.ContainsKey(key) || Cache.ContainsKey(key) || (!JsSymbol.IsKey(key) && JsHost.Browser is not null && host.Has(this, key) is true);
 
     public object? Call(string key, object?[] args) => Fields.TryGetValue(key, out object? own) ? own is JsFunction function ? function.Run(this, args) : throw Js.Wrong($"{key} is not a function")
         : host.Patched(this, key) is { } patched ? patched.Run(this, args) : Native(key, args);
     public object? Native(string key, object?[] args) => key == "composedPath" && Cache.TryGetValue("path", out object? path) ? path
         : IsShared(key) ? Js.Call(Js.Global(key), args)
-        : JsHost.Current is null ? throw (JsReact.IsInteractive ? new JsPending() : Js.Error($"'{key}' needs the browser.")) : host.Call(this, key, args);
+        : JsHost.Browser is null ? throw Js.Error($"'{key}' needs the browser.") : host.Call(this, key, args);
 }
 
 sealed class JsWorker : IDisposable
