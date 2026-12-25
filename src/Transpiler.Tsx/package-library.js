@@ -23,7 +23,7 @@ function fail(code, message) {
   throw Object.assign(new Error(message), { code });
 }
 
-function component(namespace, { name, parameters }, script, defaults = []) {
+function memberOf(parameters) {
   const declared = parameters.flatMap(item => [`    [Parameter] public ${eventType(item)} ${item.name} { get; set; }`,
     ...(item.objectName ? [`    [Parameter] public object? ${item.objectName} { get; set; }`] : [])]);
   const writes = parameters.flatMap(({ name: parameter, objectName, source, kind, isNumeric, binds }) => {
@@ -32,21 +32,48 @@ function component(namespace, { name, parameters }, script, defaults = []) {
       : kind === "style" ? `SetStyle(props, ${parameter});` : kind.startsWith("text") ? `SetText(props, ${key}, ${parameter}, ${Boolean(isNumeric)});` : `Set(props, ${key}, ${parameter});`,
     ...(objectName ? [`Set(props, ${key}, ${objectName});`] : [])];
   });
+  return { declared, writes };
+}
+
+const signature = ({ name, objectName, source, kind, isNumeric, binds }) => JSON.stringify([name, objectName, source, kind, isNumeric, binds]);
+
+// Libraries with style properties repeat hundreds of them in every component, which can exhaust the memory of the compiler.
+function sharedParameters(models) {
+  const owners = new Map();
+  for (const model of models) for (const key of model.parameters.map(signature)) owners.set(key, (owners.get(key) ?? new Set()).add(model.name));
+  const groups = new Map();
+  for (const names of owners.values()) if (names.size > 1) groups.set([...names].join(), { names, size: (groups.get([...names].join())?.size ?? 0) + 1 });
+  const taken = new Set(models.flatMap(model => [model.name, ...model.parameters.flatMap(item => [item.name, item.objectName])]));
+  const bases = new Map();
+  for (const { names } of [...groups.values()].filter(item => item.size >= 100).sort((a, b) => b.names.size * b.size - a.names.size * a.size)) {
+    if ([...names].some(item => bases.has(item))) continue;
+    const keys = new Set([...owners].filter(([, own]) => own.size >= names.size && [...names].every(item => own.has(item))).map(([key]) => key));
+    let name = "SharedParameters";
+    for (let index = 2; taken.has(name); index++) name = "SharedParameters" + index;
+    taken.add(name);
+    const base = { name, keys, parameters: models.find(item => names.has(item.name)).parameters.filter(item => keys.has(signature(item))) };
+    for (const item of names) bases.set(item, base);
+  }
+  return bases;
+}
+
+function component(namespace, { name, parameters }, { script, defaults = [], base }) {
+  const { declared, writes } = memberOf(base ? parameters.filter(item => !base.keys.has(signature(item))) : parameters);
   return `#nullable enable
 using Microsoft.AspNetCore.Components;
 using ${namespace}.Runtime;
 
 namespace ${namespace}.Components;
 
-public sealed class ${name} : JsComponent
+public ${script ? "sealed" : "abstract"} class ${name} : ${base?.name ?? "JsComponent"}
 {
 ${declared.join("\n")}
-
+${script ? `
     protected override object? ScriptType => ${script};
-
+` : ""}
     protected override void WriteProps(JsObject props)
     {
-${[...writes, ...defaults.map(({ source, value }) => `if (props.Read(${JSON.stringify(source)}) is JsUndefined) { _ = props.P(${JSON.stringify(source)}, ${value}); }`)].map(item => "        " + item).join("\n")}
+${[...(base ? ["base.WriteProps(props);"] : []), ...writes, ...defaults.map(({ source, value }) => `if (props.Read(${JSON.stringify(source)}) is JsUndefined) { _ = props.P(${JSON.stringify(source)}, ${value}); }`)].map(item => "        " + item).join("\n")}
     }
 }
 `;
@@ -275,7 +302,9 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   const write = (path, content) => files.set(path, Buffer.from(content.replaceAll("\r\n", "\n")));
   const library = `src/${name}/`;
   const scriptOf = id => `${name}.Scripts.Library.For(ScriptServices).${id}`;
-  for (const { model, id, mount } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, mount ? `Js.Call(${scriptOf(mount)}, [${[id, ...(pluginEntry ? [pluginEntry.id] : [])].map(scriptOf).join(", ")}])` : scriptOf(id), model.name === provider ? defaults.map(({ source, found }) => ({ source, value: scriptOf(found.id) })) : []));
+  const bases = sharedParameters(converted.map(item => item.model));
+  for (const base of new Set(bases.values())) write(`${library}Components/${base.name}.cs`, component(name, base, {}));
+  for (const { model, id, mount } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, { base: bases.get(model.name), script: mount ? `Js.Call(${scriptOf(mount)}, [${[id, ...(pluginEntry ? [pluginEntry.id] : [])].map(scriptOf).join(", ")}])` : scriptOf(id), defaults: model.name === provider ? defaults.map(({ source, found }) => ({ source, value: scriptOf(found.id) })) : [] }));
   write(`${library}Scripts/Library.cs`, translator.emit(name + ".Scripts", "Library", [...kept]).replace("using Transpiler.Runtime;", `using ${name}.Runtime;`).replace("public sealed class Library", "internal sealed class Library"));
   for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("_content/Transpiler.Runtime/", `_content/${scope}/`).replaceAll("Transpiler.Runtime", name + ".Runtime"));
   write(`${library}wwwroot/script-bridge.js`, readFileSync(join(runtime, "wwwroot/script-bridge.js"), "utf8"));
