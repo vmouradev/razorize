@@ -24,6 +24,12 @@ public sealed class JsHost
     readonly ConcurrentDictionary<int, JsFunction> functions = new();
     readonly ConditionalWeakTable<JsFunction, object> functionIds = [];
     readonly Dictionary<string, object?> globals = [];
+    readonly Dictionary<string, JsRemote> shapes = [];
+    readonly Dictionary<(string Tag, string Name), bool> members = [];
+    readonly HashSet<string> written = [];
+    readonly List<JsRemote> lasting = [];
+    readonly string family = $"n{Guid.NewGuid():N}-";
+    int born;
     readonly List<JsPrototype> prototypes = [];
     readonly ConcurrentQueue<Func<object?>> loads = new();
     readonly List<JsComponent> outlets = [];
@@ -504,6 +510,7 @@ public sealed class JsHost
             ("window", "document") => Remote("document", []),
             ("document", "activeElement") when EventFocus() is { } focused => focused,
             (_, "ownerDocument") when target.IsKind("Element") => Remote("document", []),
+            (_, ['_', ..]) when PlainTag(target) is not null && !written.Contains(name) => Js.Undefined,
             (not "document", "ownerDocument") when !target.IsKind("Node") => Js.Undefined,
             _ => Fetch(target, "get\0" + name)
         };
@@ -514,8 +521,55 @@ public sealed class JsHost
         JsRemote source when source.Cache.GetValueOrDefault("type") is "keydown" => source.Cache.GetValueOrDefault("target") as JsRemote,
         _ => null
     };
-    public object? Has(JsRemote target, string name) => Fetch(target, "has\0" + name);
-    public void Write(JsRemote target, string name, object? value) => Queue(new("set", target.Id, name, name == "value" && since is JsRemote ? [Pack(value), Pack(since)] : [Pack(value)], false));
+    public object? Has(JsRemote target, string name)
+    {
+        if (PlainTag(target) is not { } tag)
+        {
+            return Fetch(target, "has\0" + name);
+        }
+
+        if (!members.TryGetValue((tag, name), out bool isMember))
+        {
+            members[(tag, name)] = isMember = Fetch(target, "member\0" + name) is true;
+        }
+
+        return isMember || (written.Contains(name) && Fetch(target, "has\0" + name) is true);
+    }
+
+    static string? PlainTag(JsRemote target) => target.Cache.GetValueOrDefault("tagName") is string tag && !tag.Contains('-') ? target.Name + tag : null;
+
+    JsRemote? Make(string name, object?[] args)
+    {
+        int size = name == "createElementNS" ? 2 : 1;
+        string key = string.Join('\0', args.Take(name.StartsWith("createElement", StringComparison.Ordinal) ? size : 0).Select(Js.Str).Prepend(name));
+        if (args.Length < size || key.Contains('-') || !args.Skip(size).All(Js.Nullish))
+        {
+            return null;
+        }
+
+        if (!shapes.TryGetValue(key, out JsRemote? shape))
+        {
+            JsRemote? first = Request(new("call", "document", name, PackAll(this, args), true)) as JsRemote;
+            if (first is not null)
+            {
+                shapes[key] = first.Copy(first.Id);
+            }
+
+            return first;
+        }
+
+        JsRemote made = shape.Copy($"{family}{++born}");
+        remotes[made.Id] = new(made);
+        Queue(new("make", made.Id, name, PackAll(this, args), false));
+        return made;
+    }
+
+    public void Write(JsRemote target, string name, object? value)
+    {
+        _ = written.Add(name);
+        Queue(new("set", target.Id, name, name == "value" && since is JsRemote ? [Pack(value), Pack(since)] : [Pack(value)], false));
+    }
+
     public void Open(string slot, JsRemote target) => Queue(new("open", target.Id, slot, [], false));
     public void TrackTyping(JsRemote field) => Queue(new("track", field.Id, "", [], false));
     public void EnterTyping(JsRemote field, string type) => Queue(new("enter", field.Id, type, [], false));
@@ -639,6 +693,11 @@ public sealed class JsHost
             return Fetch(target, JsReads.CallKey(name, PackAll(this, args)));
         }
 
+        if (target.Id == "document" && name is "createElement" or "createElementNS" or "createTextNode" or "createComment" && Make(name, args) is { } made)
+        {
+            return made;
+        }
+
         isFocusMoved |= name is "focus" or "blur" or "click";
         if (name is "addEventListener" or "removeEventListener" && Js.Arg(args, 1) is JsFunction listener)
         {
@@ -715,6 +774,11 @@ public sealed class JsHost
 
         JsRemote created = new(this, id, kinds);
         remotes[id] = new(created);
+        if (id is "window" or "document")
+        {
+            lasting.Add(created);
+        }
+
         return created;
     }
 
@@ -1042,7 +1106,8 @@ public sealed class JsHost
 
         if (value.TryGetProperty("a", out JsonElement list))
         {
-            return Js.Arr(list.EnumerateArray().Select(item => Unpack(item, null)).ToArray());
+            object?[] items = [.. list.EnumerateArray().Select(item => Unpack(item, null))];
+            return value.TryGetProperty("l", out _) ? new JsList([.. items]) : Js.Arr(items);
         }
 
         if (value.TryGetProperty("o", out JsonElement fields))
@@ -1115,6 +1180,17 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     public string Group => Id is "window" or "document" ? Id : Id.Contains('/') ? "Element/" + Id.Split('/')[1] : IsKind("Element") ? "Element" : kinds.FirstOrDefault("");
     public bool IsKind(string name) => kinds.Contains(name);
     internal string Name => kinds.FirstOrDefault("Object");
+    internal JsRemote Copy(string id)
+    {
+        JsRemote copy = new(host, id, kinds);
+        foreach ((string key, object? value) in Cache)
+        {
+            copy.Cache[key] = value;
+        }
+
+        return copy;
+    }
+
     bool IsShared(string key) => Id == "window" && (key is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" || Js.IsOwnGlobal(key));
 
     public override object? Read(string key)
@@ -1124,7 +1200,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
             return own;
         }
 
-        if (Id == "window" && key == "trustedTypes")
+        if (JsSymbol.IsKey(key) || (Id == "window" && key == "trustedTypes"))
         {
             return Js.Undefined;
         }
@@ -1139,7 +1215,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
 
     public override void Write(string key, object? value)
     {
-        if (JsHost.Current is null || (value is JsFunction && !key.StartsWith("on", StringComparison.Ordinal)) || (value is JsObject and not (JsFunction or JsRemote or JsArray or JsDate)))
+        if (JsHost.Current is null || JsSymbol.IsKey(key) || (value is JsFunction && !key.StartsWith("on", StringComparison.Ordinal)) || (value is JsObject and not (JsFunction or JsRemote or JsArray or JsDate)))
         {
             Fields[key] = value;
             return;
@@ -1147,12 +1223,17 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
 
         _ = Cache.Remove(key);
         _ = Stable.Remove("get\0" + key);
+        if (Id == "window" && key.StartsWith('_'))
+        {
+            Stable["get\0" + key] = value;
+        }
+
         _ = Stable.Remove("has\0" + key);
         host.Write(this, key, value);
     }
 
     public override IEnumerable<string> Names() => Fields.Keys;
-    public object? Has(string key) => Fields.ContainsKey(key) || Cache.ContainsKey(key) || (JsHost.Current is null ? JsReact.IsInteractive ? throw new JsPending() : false : host.Has(this, key) is true);
+    public object? Has(string key) => Fields.ContainsKey(key) || Cache.ContainsKey(key) || (JsSymbol.IsKey(key) ? false : JsHost.Current is null ? JsReact.IsInteractive ? throw new JsPending() : false : host.Has(this, key) is true);
 
     public object? Call(string key, object?[] args) => Fields.TryGetValue(key, out object? own) ? own is JsFunction function ? function.Run(this, args) : throw Js.Error($"{key} is not a function")
         : host.Patched(this, key) is { } patched ? patched.Run(this, args) : Native(key, args);

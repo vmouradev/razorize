@@ -220,7 +220,10 @@ function keep(event, events, limit) {
 function idOf(value) {
   if (ids.has(value)) return ids.get(value);
   const own = value instanceof Element && value.getAttributeNames().find(name => name.startsWith("_bl_"));
-  const id = own ? "b" + own.slice(4) : "o" + ++serial;
+  return register(value, own ? "b" + own.slice(4) : "o" + ++serial);
+}
+
+function register(value, id) {
   ids.set(value, id);
   objects.set(id, new WeakRef(value));
   // shortcut: only the last 1000 browser objects without a page reference stay alive, release them from C# if one is needed for longer
@@ -280,13 +283,14 @@ function pack(value) {
   if (isPrimitive(value)) return value;
   if (typeof value === "function") return /^[A-Z]/.test(value.name) && value !== Object && value !== Function && window[value.name] === value ? { g: value.name } : { m: 1 };
   if (typeof value !== "object") return String(value);
-  if (Array.isArray(value) || value instanceof NodeList || value instanceof HTMLCollection || value instanceof TouchList || value instanceof DOMRectList) return { a: [...value].map(pack) };
+  if (Array.isArray(value)) return { a: value.map(pack) };
+  if ([NodeList, HTMLCollection, window.TouchList, DOMRectList].some(type => type && value instanceof type)) return { a: [...value].map(pack), l: 1 };
   if (value instanceof DOMRectReadOnly) return plain(value, ["x", "y", "width", "height", "top", "right", "bottom", "left"]);
   if (value instanceof Touch) return plain(value, ["identifier", "clientX", "clientY", "pageX", "pageY", "screenX", "screenY"]);
   if (value instanceof ResizeObserverEntry) return plain(value, ["target", "contentRect", "borderBoxSize", "contentBoxSize"]);
   if (value instanceof ResizeObserverSize) return plain(value, ["blockSize", "inlineSize"]);
   if (value instanceof IntersectionObserverEntry) return plain(value, ["target", "isIntersecting", "intersectionRatio", "boundingClientRect"]);
-  if (value instanceof MutationRecord) return plain(value, ["type", "target", "attributeName"]);
+  if (value instanceof MutationRecord) return plain(value, ["type", "target", "attributeName", "addedNodes", "removedNodes", "previousSibling", "nextSibling"]);
   if (value instanceof Event) return packEvent(value);
   if (value instanceof Date) return { d: Number.isNaN(value.getTime()) ? null : value.getTime() };
   if (value instanceof Node) return { h: idOf(value), k: kinds(value), c: { nodeType: value.nodeType, nodeName: value.nodeName, ...(value.tagName ? { tagName: value.tagName, ...(value.shadowRoot ? {} : { shadowRoot: null }) } : {}) } };
@@ -373,6 +377,7 @@ export function connect(host, events) {
     const [kind, name, detail] = key.split("\0");
     if (kind === "get") return read(target, name);
     if (kind === "has") return name in target;
+    if (kind === "member") return name in Object.getPrototypeOf(target);
     if (kind === "call") return target[name](...JSON.parse(detail).map(unpack));
     const style = getComputedStyle(target, detail || null);
     return name in style ? style[name] : style.getPropertyValue(name);
@@ -447,6 +452,7 @@ export function connect(host, events) {
     if (kind === "settle") return settleTyping(find(id), args[0]);
     if (kind === "zone") return zone();
     if (kind === "compute") return compute(id, name, ...args);
+    if (kind === "make") return void register(document[name](...args.map(unpack)), id);
     if (kind === "new") return new window[name](...args.map(unpack));
     const target = find(id);
     if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return kind === "focus" || kind === "emit" ? [] : undefined;
