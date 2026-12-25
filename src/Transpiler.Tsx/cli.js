@@ -74,7 +74,7 @@ async function run([mode, folder, ...args]) {
     const known = ["--out", "--name", ...(options["--package"] ? ["--package", "--provider", "--plugin"] : [])];
     if (!folder || flags.length % 2 || selection.some(name => !name) || rest.length !== Object.keys(options).length * 2 || !options["--out"] || !options["--name"] ||
       Object.entries(options).some(([key, value]) => !known.includes(key) || !value) || (options["--package"] && !isScriptAllowed)) {
-      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--package name [--provider Name] [--plugin module#export]] [--select name] [--strict] [--dry-run] [--no-js]"), { code: "option", line: 1, column: 1 });
+      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--package name [--provider Name[:property=export]] [--plugin module#export]] [--select name] [--strict] [--dry-run] [--no-js]"), { code: "option", line: 1, column: 1 });
     }
     try {
       const { exitCode, ...result } = options["--package"]

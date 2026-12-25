@@ -165,7 +165,7 @@ await renderer.Dispatcher.InvokeAsync(async () => {
 
 test("a published package becomes a typed library that reads Blazor content", async t => {
   const { root, input, options } = workspace(t);
-  const result = await convertPackage(input, options);
+  const result = await convertPackage(input, { ...options, provider: "Provider:tone=VERSION" });
   assert.equal(result.exitCode, 2, JSON.stringify(result.diagnostics));
   assert.equal(result.isPromoted, true, JSON.stringify(result.diagnostics));
   assert.deepEqual(result.totals, { exports: 6, complete: 5, blocked: 1 });
@@ -179,6 +179,8 @@ test("a published package becomes a typed library that reads Blazor content", as
   assert.deepEqual(meter.parameters.map(item => [item.name, item.isRequired]), [["From", false], ["SetValue", false], ["Label", true], ["Unit", false], ["OnRead", false]]);
   assert.match(readFileSync(join(root, "out/THIRD-PARTY-NOTICES.txt"), "utf8"), /@acme\/ui@2\.1\.0[\s\S]*MIT License/);
   assert.equal(readFileSync(join(root, "out/src/Demo.Ui/wwwroot/demo-ui.css"), "utf8"), source["node_modules/@acme/ui/styles.css"]);
+
+  assert.match(readFileSync(join(root, "out/src/Demo.Ui/Components/Provider.cs"), "utf8"), /is JsUndefined\) \{ _ = props\.P\("tone", Demo\.Ui\.Scripts\.Library\.For\(ScriptServices\)\.\w+\)/);
 
   const app = join(root, "app");
   mkdirSync(app);
@@ -194,6 +196,7 @@ test("a published package becomes a typed library that reads Blazor content", as
   const sorted = text => text.replace(/<(\w+)((?: [\w-]+="[^"]*")+)/g, (_, tag, attributes) => `<${tag} ${attributes.match(/[\w-]+="[^"]*"/g).sort().join(" ")}`).replaceAll(" />", ">").replaceAll('class=" extra"', 'class="extra"');
   assert.deepEqual(lines.map(sorted), [html("first", ""), html("second", "secondTrue"), html("second", "secondTrue!")].map(sorted));
 
+  options.provider = "Provider:tone=VERSION";
   assert.equal((await convertPackage(input, options)).changes.files.added.length, 0);
   writeFileSync(join(root, "out/src/Demo.Ui/Components/Tab.cs"), "edited");
   const conflict = await convertPackage(input, options);

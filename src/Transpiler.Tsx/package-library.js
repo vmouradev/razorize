@@ -23,7 +23,7 @@ function fail(code, message) {
   throw Object.assign(new Error(message), { code });
 }
 
-function component(namespace, { name, parameters }, script) {
+function component(namespace, { name, parameters }, script, defaults = []) {
   const declared = parameters.flatMap(item => [`    [Parameter] public ${eventType(item)} ${item.name} { get; set; }`,
     ...(item.objectName ? [`    [Parameter] public object? ${item.objectName} { get; set; }`] : [])]);
   const writes = parameters.flatMap(({ name: parameter, objectName, source, kind, isNumeric, binds }) => {
@@ -46,7 +46,7 @@ ${declared.join("\n")}
 
     protected override void WriteProps(JsObject props)
     {
-${writes.map(item => "        " + item).join("\n")}
+${[...writes, ...defaults.map(({ source, value }) => `if (props.Read(${JSON.stringify(source)}) is JsUndefined) { _ = props.P(${JSON.stringify(source)}, ${value}); }`)].map(item => "        " + item).join("\n")}
     }
 }
 `;
@@ -158,9 +158,11 @@ ${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ?
 `;
 }
 
-export async function convertPackage(folder, { packageName, provider = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build, contracts }) {
+export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build, contracts }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) fail("invalid-package", "The package name is not valid.");
+  // "Name:property=export" gives the provider a value that the package exports.
+  const [provider = null, settings = ""] = wrapper?.split(":") ?? [];
   const root = realpathSync.native(folder);
   const target = outputFolder(root, output);
   if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
@@ -202,6 +204,13 @@ export async function convertPackage(folder, { packageName, provider = null, plu
   const pluginFile = plugin && entryOf(pluginModule);
   const pluginEntry = pluginFile && translator.add(pluginFile, pluginName);
   if (plugin && (!pluginEntry || translator.reach(pluginEntry).some(item => item.issues.length))) fail("unknown-plugin", `The plugin '${plugin}' cannot be translated.`);
+  const defaults = settings.split(",").filter(Boolean).map(item => {
+    const [source, exportName] = item.split("=");
+    const entry = exportName && entryOf(packageName);
+    const found = entry && translator.add(entry, exportName);
+    if (!found || translator.reach(found).some(own => own.issues.length)) fail("unknown-export", `The package does not export '${exportName}' for the provider.`);
+    return { source, found };
+  });
   const mountOf = file => {
     if (!mounts.has(file)) mounts.set(file, translator.add(file, "adapt"));
     return mounts.get(file);
@@ -213,7 +222,7 @@ export async function convertPackage(folder, { packageName, provider = null, plu
     const entry = entryOf(spec);
     const found = entry ? translator.add(entry, ...path) : null;
     const { mount } = components.get(exportName);
-    const reached = found ? [found, ...(mount ? [mountOf(mount), ...(pluginEntry ? [pluginEntry] : [])] : [])].flatMap(item => translator.reach(item)) : [];
+    const reached = found ? [found, ...(mount ? [mountOf(mount), ...(pluginEntry ? [pluginEntry] : [])] : []), ...(exportName === provider ? defaults.map(item => item.found) : [])].flatMap(item => translator.reach(item)) : [];
     const place = ({ file, line }) => ({ origin: mounts.has(file) ? "razorize" : inside(file), line, column: 1 });
     const issues = reached.flatMap(item => item.issues.map(issue => ({ code: "unsupported-script", ...place(issue), reason: issue.message })));
     if (!found) issues.push({ code: "not-a-component", origin: inside(entry ?? join(home, "package.json")), line: 1, column: 1, reason: "The export is not declared in the package." });
@@ -263,7 +272,7 @@ export async function convertPackage(folder, { packageName, provider = null, plu
   const write = (path, content) => files.set(path, Buffer.from(content.replaceAll("\r\n", "\n")));
   const library = `src/${name}/`;
   const scriptOf = id => `${name}.Scripts.Library.For(ScriptServices).${id}`;
-  for (const { model, id, mount } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, mount ? `Js.Call(${scriptOf(mount)}, [${[id, ...(pluginEntry ? [pluginEntry.id] : [])].map(scriptOf).join(", ")}])` : scriptOf(id)));
+  for (const { model, id, mount } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, mount ? `Js.Call(${scriptOf(mount)}, [${[id, ...(pluginEntry ? [pluginEntry.id] : [])].map(scriptOf).join(", ")}])` : scriptOf(id), model.name === provider ? defaults.map(({ source, found }) => ({ source, value: scriptOf(found.id) })) : []));
   write(`${library}Scripts/Library.cs`, translator.emit(name + ".Scripts", "Library", [...kept]).replace("using Transpiler.Runtime;", `using ${name}.Runtime;`).replace("public sealed class Library", "internal sealed class Library"));
   for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("_content/Transpiler.Runtime/", `_content/${scope}/`).replaceAll("Transpiler.Runtime", name + ".Runtime"));
   write(`${library}wwwroot/script-bridge.js`, readFileSync(join(runtime, "wwwroot/script-bridge.js"), "utf8"));
