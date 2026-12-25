@@ -132,6 +132,47 @@ export declare function Panel(props: PanelProps): string;`);
   assert.deepEqual(readPackageTypes(file).describe("Panel").parameters.map(item => item.source).sort(), ["aria-level", "onClose", "onOpen", "pt"]);
 });
 
+test("parameters that many components repeat are declared once", async t => {
+  const root = mkdtempSync(join(tmpdir(), "shared-parameters-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const input = join(root, "in"), home = join(input, "node_modules", "sample-ui"), output = join(root, "out"), app = join(root, "app");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(app);
+  const shared = Array.from({ length: 120 }, (_, index) => "tone" + index);
+  writeFileSync(join(home, "package.json"), JSON.stringify({ name: "sample-ui", version: "1.0.0", license: "MIT", types: "index.d.ts", module: "index.mjs" }));
+  writeFileSync(join(home, "index.d.ts"), `interface Shared { ${shared.map(item => `${item}?: string;`).join(" ")} }
+export interface BoxProps extends Shared { label: string }
+export declare function Box(props: BoxProps): string;
+export interface CardProps extends Shared { count: number }
+export declare function Card(props: CardProps): string;
+export interface PlainProps { tone1?: string }
+export declare function Plain(props: PlainProps): string;`);
+  writeFileSync(join(home, "index.mjs"), `export const Box = props => "box " + props.label + " " + props.tone1 + " " + props.tone119;
+export const Card = props => "card " + props.count + " " + props.tone7;
+export const Plain = props => "plain " + props.tone1;`);
+  const result = await convertPackage(input, { packageName: "sample-ui", name: "Demo.Ui", output, compile: () => [] });
+  assert.equal(result.exitCode, 0, JSON.stringify(result.diagnostics));
+  const declared = name => [...readFileSync(join(output, "src/Demo.Ui/Components", name + ".cs"), "utf8").matchAll(/\[Parameter\] public \S+ (\w+) /g)].map(match => match[1]);
+  assert.deepEqual([declared("Box"), declared("Card"), declared("Plain"), declared("SharedParameters").length], [["Label"], ["Count"], ["Tone1"], 120]);
+  writeFileSync(join(app, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+<ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /><ProjectReference Include="../out/src/Demo.Ui/Demo.Ui.csproj" /></ItemGroup></Project>`);
+  writeFileSync(join(app, "Program.cs"), `using Demo.Ui.Components;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+await using var services = new ServiceCollection().BuildServiceProvider();
+await using var renderer = new HtmlRenderer(services, NullLoggerFactory.Instance);
+await renderer.Dispatcher.InvokeAsync(async () => {
+    var box = await renderer.RenderComponentAsync<Box>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Label"] = "a", ["Tone1"] = "b", ["Tone119"] = "c" }));
+    var card = await renderer.RenderComponentAsync<Card>(ParameterView.FromDictionary(new Dictionary<string, object?> { ["Count"] = 2d, ["Tone7"] = "d" }));
+    Console.WriteLine(box.ToHtmlString() + "|" + card.ToHtmlString());
+});`);
+  const run = spawnSync("dotnet", ["run", "-c", "Release", "--project", app], { encoding: "utf8", windowsHide: true });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout.trim().split("\n").at(-1), "box a b c|card 2 d");
+});
+
 test("typed text components render without a framework or its type declarations", async t => {
   const root = mkdtempSync(join(tmpdir(), "plain-ui-"));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));

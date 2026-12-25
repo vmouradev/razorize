@@ -21,6 +21,8 @@ public sealed class JsHost
     [ThreadStatic] static JsWorker? drafting;
     [ThreadStatic] static JsHost? draft;
     readonly List<Action> postponed = [];
+    const int pausedLimit = 8;
+    int paused;
 
     readonly IJSRuntime runtime;
     readonly ConcurrentDictionary<string, WeakReference<JsRemote>> remotes = new();
@@ -99,6 +101,7 @@ public sealed class JsHost
         }
 
         _ = drafting!.Pause();
+        _ = Interlocked.Decrement(ref own.paused);
         (current, draft) = (own, null);
         own.reads.Forget();
         _ = JsReact.Run(null, () =>
@@ -113,6 +116,11 @@ public sealed class JsHost
 
     internal JsWorker? Compute(Action body)
     {
+        if (Volatile.Read(ref paused) >= pausedLimit)
+        {
+            throw new JsPending();
+        }
+
         JsWorker own = null!;
         own = JsWorker.Start(() =>
         {
@@ -126,6 +134,7 @@ public sealed class JsHost
         {
             if (isPaused)
             {
+                _ = Interlocked.Increment(ref paused);
                 return own;
             }
 
