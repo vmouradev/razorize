@@ -418,6 +418,16 @@ public static partial class Js
 
         return function.P("prototype", prototype.P("constructor", function));
     }
+    static object? Above(object? value)
+    {
+        if (value is JsObject { Parent: { } parent })
+        {
+            return parent;
+        }
+
+        object? found = Get(Global(value switch { JsArray => "Array", JsFunction => "Function", JsMap map => map.IsSet ? "Set" : "Map", JsRegex => "RegExp", JsPromise => "Promise", _ => "Object" }), "prototype");
+        return !ReferenceEquals(found, value) ? found : value is JsArray ? Get(Global("Object"), "prototype") : Null;
+    }
     static object? Whole(object?[] args)
     {
         Match match = System.Text.RegularExpressions.Regex.Match(Str(args[0]).TrimStart(), args.Length > 1 && ToNumber(args[1]) == 16 ? "^[+-]?(?:0[xX])?([0-9a-fA-F]+)" : @"^[+-]?(\d+)");
@@ -454,7 +464,7 @@ public static partial class Js
             ("defineProperty", args => Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2))), ("defineProperties", args => DefineAll(Arg(args, 0), Arg(args, 1))),
             ("getOwnPropertyNames", args => Arr(OwnKeys(args[0]))), ("setPrototypeOf", args => { if (args[0] is JsObject item) { item.Parent = args[1] as JsObject; } return args[0]; }
         ),
-            ("getPrototypeOf", args => args[0] is JsObject { Parent: { } parent } ? parent : Get(Global(args[0] switch { JsArray => "Array", JsFunction => "Function", JsMap map => map.IsSet ? "Set" : "Map", JsRegex => "RegExp", JsPromise => "Promise", _ => "Object" }), "prototype")))),
+            ("getPrototypeOf", args => Above(args[0])))),
         ["Array"] = Typed("Array", args => args.Length == 1 && args[0] is double size ? Arr(Enumerable.Repeat<object?>(Undefined, (int)size).ToArray()) : Arr(args), Table(
             ("isArray", args => Arg(args, 0) is JsArray and not JsTypedArray or JsProxy { IsList: true }), ("of", Arr),
             ("from", args =>

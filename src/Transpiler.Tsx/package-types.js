@@ -70,11 +70,12 @@ export function readPackageTypes(input, contracts = defaultContracts) {
     if (matches.length > 1) throw Object.assign(new Error(`Multiple component contracts match '${name}'.`), { code: "ambiguous-component" });
     const [{ adapter, model: { props: own, defaults, isPolymorphic, slots = [] } }] = matches;
     const parameters = [];
-    const used = new Set(["AdditionalAttributes", "ScriptScope", "ScriptType", "ScriptServices", "WriteProps", "Set", "SetText", "SetStyle", "SetEvent", "ReadFlag", "ReadNumber", "ReadText", "ReadValue", "Js", "Dispose", "Equals", "GetType", "ToString", "GetHashCode", name]);
+    // Blazor finds parameters without looking at the letter case.
+    const used = new Set(["AdditionalAttributes", "ScriptScope", "ScriptType", "ScriptServices", "WriteProps", "Set", "SetText", "SetStyle", "SetEvent", "ReadFlag", "ReadNumber", "ReadText", "ReadValue", "Js", "Dispose", "Equals", "GetType", "ToString", "GetHashCode", name].map(item => item.toLowerCase()));
     function add(property, kind, { isNumeric = false, isRequired = false, label = property, suffix = "Value", source = property } = {}) {
       let parameter = property === "children" && kind === "content" ? "ChildContent" : pascal(label);
-      while (used.has(parameter)) parameter += suffix;
-      used.add(parameter);
+      while (used.has(parameter.toLowerCase())) parameter += suffix;
+      used.add(parameter.toLowerCase());
       parameters.push({ name: parameter, source, kind, isNumeric, isRequired });
     }
 
@@ -88,7 +89,7 @@ export function readPackageTypes(input, contracts = defaultContracts) {
       add(property.name, kind === "text-number" ? "text" : kind, { isNumeric, label: adapter.rename?.(property.name), isRequired: !(property.flags & ts.SymbolFlags.Optional) && !defaults?.getProperty(property.name) });
     }
     if (isPolymorphic) add("component", "text");
-    if (isPolymorphic && !used.has("ChildContent")) add("children", "content");
+    if (isPolymorphic && !used.has("childcontent")) add("children", "content");
     for (const slot of slots) add(slot === "default" ? "children" : slot, "content", slot === "default" ? {} : { suffix: "Content", source: "#" + slot });
     for (const item of parameters.filter(own => own.source.startsWith("onUpdate:"))) {
       const bound = parameters.find(own => own.source === item.source.slice(9));

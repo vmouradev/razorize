@@ -75,13 +75,29 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
     return known && condition(exports[known[0]])?.replaceAll("*", subpath.slice(known[1].length, subpath.length - known[2].length));
   }
 
+  function dynamicImports(source) {
+    const found = [];
+    const visit = node => {
+      if (ts.isCallExpression(node) && node.expression.kind === K.ImportKeyword && node.arguments.length === 1 && ts.isStringLiteralLike(node.arguments[0])) found.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return found;
+  }
+
   // CommonJS files become one lazy value: the body runs once, and every require is an import of the enclosing module.
   function parse(file) {
-    const code = readFileSync(file, "utf8");
+    const written = readFileSync(file, "utf8");
+    // import("x") becomes a promise of the module, or a rejected one when it is not installed. The import goes at the end to keep the line numbers.
+    const loads = file.endsWith(".json") || !/\bimport\s*\(/.test(written) ? [] : dynamicImports(ts.createSourceFile(file, written, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+    const isInstalled = node => { const { file: found, binding } = resolve(file, node.arguments[0].text); return Boolean(found || binding); };
+    let code = written;
+    for (const [index, node] of [...loads.entries()].reverse()) code = `${code.slice(0, node.getStart())}${isInstalled(node) ? `Promise.resolve().then(() => $import${index})` : `Promise.reject(new TypeError(${JSON.stringify(`Cannot find module '${node.arguments[0].text}'`)}))`}${code.slice(node.end)}`;
+    const late = loads.flatMap((node, index) => isInstalled(node) ? [`import * as $import${index} from ${JSON.stringify(node.arguments[0].text)};`] : []).join(" ");
     const read = value => ts.createSourceFile(file, value, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
     if (file.endsWith(".json")) return { source: read(`const $common = (${code}\n);`), isCommon: true };
     const source = read(code);
-    if (source.externalModuleIndicator || !/\b(exports|require)\b/.test(code)) return { source };
+    if (source.externalModuleIndicator || !/\b(exports|require)\b/.test(code)) return { source: late ? read(`${code}\n${late}`) : source };
     const calls = [];
     const visit = node => {
       const verdict = ts.isIfStatement(node) || ts.isConditionalExpression(node) ? fixed(node.expression ?? node.condition) : undefined;
@@ -93,7 +109,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
     let body = code;
     for (const [index, node] of [...calls.entries()].reverse()) body = `${body.slice(0, node.getStart(source))}$require${index}${body.slice(node.end)}`;
     const imports = calls.map((node, index) => `import * as $require${index} from ${JSON.stringify(node.arguments[0].text)};`).join(" ");
-    return { source: read(`${imports} const $common = (() => { const module = { exports: {} }; let exports = module.exports; ${body.replace(/^#!.*/, "")}\nreturn module.exports; })();`), isCommon: true };
+    return { source: read(`${imports} ${late} const $common = (() => { const module = { exports: {} }; let exports = module.exports; ${body.replace(/^#!.*/, "")}\nreturn module.exports; })();`), isCommon: true };
   }
 
   function resolve(from, spec) {

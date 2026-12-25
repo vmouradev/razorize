@@ -12,7 +12,7 @@ const files = {
   "node_modules/@acme/vue/LICENSE": "MIT License",
   "node_modules/@acme/vue/index.d.ts": `import type { AllowedComponentProps, Plugin, VNodeProps } from "vue";
 type Own<Props, Slots = {}> = new () => { $props: VNodeProps & AllowedComponentProps & Props; $slots: Slots };
-export declare const Counter: Own<{ label: string; modelValue?: number; tone?: "a" | "b"; "onUpdate:modelValue"?: (value: number) => void; onDone?: (text: string) => void }, { default?: () => any; icon?: () => any }>;
+export declare const Counter: Own<{ label: string; modelValue?: number; tone?: "a" | "b"; "onUpdate:modelValue"?: (value: number) => void; onDone?: (text: string) => void; endIcon?: string }, { default?: () => any; icon?: () => any; endicon?: () => any }>;
 export declare const Group: Own<{ name: string }>;
 export declare const Item: Own<{ text?: string }>;
 export declare const Acme: Plugin;
@@ -61,7 +61,7 @@ test("a Vue package keeps state, events, slots and injected values in Blazor", {
   for (const name of ["vue", "@vue", "csstype"]) cpSync(join(import.meta.dirname, "node_modules", name), join(root, "in/node_modules", name), { recursive: true });
   const result = await convertPackage(join(root, "in"), { packageName: "@acme/vue", plugin: "@acme/vue#Acme", output: join(root, "out"), name: "Demo.Vue", compile: () => [] });
   assert.deepEqual(result.exports.map(item => [item.export, item.conversion, item.diagnostics]), [["Counter", "complete", []], ["Group", "complete", []], ["Item", "complete", []]]);
-  assert.deepEqual(result.exports[0].parameters, { label: "Label", modelValue: "ModelValue", tone: "Tone", "onUpdate:modelValue": "ModelValueChanged", onDone: "OnDone", children: "ChildContent", "#icon": "Icon" });
+  assert.deepEqual(result.exports[0].parameters, { label: "Label", modelValue: "ModelValue", tone: "Tone", "onUpdate:modelValue": "ModelValueChanged", onDone: "OnDone", children: "ChildContent", "#icon": "Icon", endIcon: "EndIcon", "#endicon": "EndiconContent" });
 
   const gallery = join(root, "out/samples/Gallery");
   writeFileSync(join(gallery, "Showcase.razor"), page);

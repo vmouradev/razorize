@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describeChanges } from "./changes.js";
 import { build, dotnet, json, lockFile, outputFolder, rulesHash } from "./library.js";
@@ -181,7 +181,9 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   const main = manifest.exports?.["."] ?? manifest.exports;
   const typesOf = item => [item?.import?.types, item?.types].find(path => typeof path === "string");
   const declarations = typesOf(main) ?? [manifest.types, manifest.typings].find(item => typeof item === "string");
-  const paths = publicPaths(home, manifest.exports, typesOf).map(({ file, path }) => ({ file, spec: `${packageName}/${path}` }));
+  // TypeScript also reads the declarations next to the script.
+  const besides = item => { const script = [item?.import?.default, item?.import, item?.default, item].find(path => typeof path === "string" && /\.m?js$/.test(path)); return script?.replace(/\.(m?)js$/, ".d.$1ts"); };
+  const paths = publicPaths(home, manifest.exports, item => typesOf(item) ?? besides(item)).map(({ file, path }) => ({ file, spec: `${packageName}/${path}` }));
   if (!declarations && !paths.length) fail("missing-types", "The package does not publish type declarations.");
   progress("read");
   const hasMain = declarations && existsSync(join(home, declarations));
@@ -203,7 +205,8 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   const [pluginModule, pluginName = "default"] = plugin?.split("#") ?? [];
   const pluginFile = plugin && entryOf(pluginModule);
   const pluginEntry = pluginFile && translator.add(pluginFile, pluginName);
-  if (plugin && (!pluginEntry || translator.reach(pluginEntry).some(item => item.issues.length))) fail("unknown-plugin", `The plugin '${plugin}' cannot be translated.`);
+  const pluginIssues = pluginEntry ? translator.reach(pluginEntry).flatMap(item => item.issues.map(({ message, file, line }) => `${message} ${basename(file)}:${line}`)) : [];
+  if (plugin && (!pluginEntry || pluginIssues.length)) fail("unknown-plugin", `The plugin '${plugin}' cannot be translated${pluginIssues.length ? ": " + pluginIssues.slice(0, 5).join(", ") : ""}.`);
   const defaults = settings.split(",").filter(Boolean).map(item => {
     const [source, exportName] = item.split("=");
     const entry = exportName && entryOf(packageName);
