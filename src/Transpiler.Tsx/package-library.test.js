@@ -119,6 +119,19 @@ test("package contracts can be supplied independently and conflicting matches ar
   assert.throws(() => readPackageTypes(file, [numeric, numeric]).describe("Score"), { code: "ambiguous-component" });
 });
 
+test("names combined by the types stay as free attributes instead of parameters", t => {
+  const root = mkdtempSync(join(tmpdir(), "combined-names-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const file = join(root, "index.d.ts");
+  writeFileSync(file, `
+interface Parts { root: { title: string; hidden: boolean }; icon: { title: string } }
+type Combined = { [Key in { [Part in keyof Parts]: \`pt-\${Part}-\${keyof Parts[Part] & string}\` }[keyof Parts]]?: string };
+type Events = { [Name in "open" | "close" as \`on\${Capitalize<Name>}\`]?: () => void };
+export interface PanelProps extends Combined, Events { pt?: Parts; "aria-level"?: number }
+export declare function Panel(props: PanelProps): string;`);
+  assert.deepEqual(readPackageTypes(file).describe("Panel").parameters.map(item => item.source).sort(), ["aria-level", "onClose", "onOpen", "pt"]);
+});
+
 test("typed text components render without a framework or its type declarations", async t => {
   const root = mkdtempSync(join(tmpdir(), "plain-ui-"));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));

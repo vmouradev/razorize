@@ -83,6 +83,8 @@ export function readPackageTypes(input, contracts = defaultContracts) {
     for (const property of own ? checker.getPropertiesOfType(own) : []) {
       const declarations = property.declarations ?? [];
       if (adapter.reserved?.includes(property.name) || !/^(?:onUpdate:)?[a-zA-Z][\w-]*$/.test(property.name)) continue;
+      // Names that types combine can be thousands; they reach the script as free attributes.
+      if (!declarations.length && property.name.includes("-")) continue;
       if (declarations.length && declarations.every(adapter.isForeign ?? isForeign) && property.name !== "children") continue;
       const value = checker.getTypeOfSymbol(property);
       const isOpenContent = property.name === "children" && adapter.isContent && has(value, ts.TypeFlags.Any | ts.TypeFlags.Unknown);
