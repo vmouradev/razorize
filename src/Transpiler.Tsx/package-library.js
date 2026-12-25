@@ -6,6 +6,7 @@ import { describeChanges } from "./changes.js";
 import { build, dotnet, json, lockFile, outputFolder, rulesHash } from "./library.js";
 import { gallery, notices, project } from "./library-files.js";
 import { readPackageTypes } from "./package-types.js";
+import { progress } from "./progress.js";
 import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
 import { allows } from "./resources.js";
 import { createTranslator } from "./script-translator.js";
@@ -59,6 +60,49 @@ function withObjects(item) {
   }) };
 }
 
+function showcase(namespace, models, provider) {
+  const samples = { text: "Texto", style: "", "text-value": "Texto", flag: "false", number: "1" };
+  const cases = models.map(({ name, parameters }) => {
+    const attributes = parameters.filter(item => item.isRequired && Object.hasOwn(samples, item.kind)).map(item => ` ${item.name}="${item.isNumeric ? "1" : samples[item.kind]}"`).join("");
+    const tag = `${namespace}.${name}`;
+    return `                case "${name}":\n                    <${tag}${attributes}${parameters.some(item => item.name === "ChildContent") ? `>Conteúdo</${tag}>` : " />"}\n                    break;\n`;
+  });
+  const content = `<ErrorBoundary @key="selected">
+        <ChildContent>
+            @switch (selected)
+            {
+${cases.join("")}            }
+        </ChildContent>
+        <ErrorContent Context="error">
+            <p role="alert">Este componente não abriu sozinho. Ele pode precisar de outro componente em volta ou de dados.</p>
+            <pre>@error.Message</pre>
+        </ErrorContent>
+    </ErrorBoundary>`;
+  return `@using Microsoft.AspNetCore.Components.Web
+
+<style>
+    .gallery-menu { display: flex; flex-wrap: wrap; gap: 6px; padding: 16px; border-bottom: 1px solid #ccc; }
+    .gallery-menu [aria-current] { font-weight: 700; }
+    .gallery-item { padding: 24px 16px; }
+</style>
+<nav class="gallery-menu" aria-label="Componentes">
+    @foreach (string name in names)
+    {
+        <button type="button" aria-current="@(name == selected ? "true" : null)" @onclick="() => selected = name">@name</button>
+    }
+</nav>
+<main class="gallery-item">
+    <h1>@selected</h1>
+    ${provider ? `<${namespace}.${provider}>${content}</${namespace}.${provider}>` : content}
+</main>
+
+@code {
+    static readonly string[] names = [${models.map(item => JSON.stringify(item.name)).join(", ")}];
+    string selected = names[0];
+}
+`;
+}
+
 function readme({ name, scope, hasStyle, provider, conversion }) {
   const { totals, exports, library } = conversion;
   return `# ${name}
@@ -84,6 +128,8 @@ Coloque os componentes dentro de \`<${provider}>\`.
 Eventos e estado precisam do modo interativo no servidor. Parâmetros terminados em \`Object\` recebem objetos, por exemplo valores por largura de tela. Outros atributos HTML são repassados ao componente.
 
 Funções passadas como parâmetro devem ser criadas com \`Js.Fn\`. Referências a elementos da página não são preenchidas.
+
+A galeria em \`samples/Gallery\` abre um componente por vez, com valores de exemplo. Alguns só funcionam dentro de outros, e a galeria avisa quando isso acontece.
 
 ## Cobertura
 
@@ -116,6 +162,7 @@ export async function convertPackage(folder, { packageName, provider = null, out
   const main = manifest.exports?.["."] ?? manifest.exports;
   const declarations = [main?.import?.types, main?.types, manifest.types, manifest.typings].find(item => typeof item === "string");
   if (!declarations) fail("missing-types", "The package does not publish type declarations.");
+  progress("read");
   const described = readPackageTypes(join(home, declarations), contracts);
   const translator = createTranslator({ bindings: described.bindings });
   const entry = translator.resolve(join(root, "index.js"), packageName);
@@ -128,7 +175,8 @@ export async function convertPackage(folder, { packageName, provider = null, out
 
   const kept = new Set();
   const converted = [];
-  const results = wanted.map(exportName => {
+  const results = wanted.map((exportName, index) => {
+    progress("translate", index, wanted.length);
     const found = translator.add(entry, exportName);
     const reached = found ? translator.reach(found) : [];
     const place = ({ file, line }) => ({ origin: inside(file), line, column: 1 });
@@ -186,7 +234,7 @@ export async function convertPackage(folder, { packageName, provider = null, out
   if (css) write(`${library}wwwroot/${scope}.css`, css);
   write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
   const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };
-  for (const [path, content] of gallery(context)) write(`samples/Gallery/${path}`, content);
+  for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, converted.map(item => item.model), provider)]]) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
   write("THIRD-PARTY-NOTICES.txt", notices(context));
   write("reports/conversion.json", json(conversion));
@@ -213,7 +261,9 @@ export async function convertPackage(folder, { packageName, provider = null, out
     message: "The current library has this component and the new conversion does not. Fix it, or select the exports to keep." }))] };
   if (isPreview) return { exitCode, isPromoted: false, ...summary, diagnostics };
   if (plan.isUnchanged) return { exitCode, isPromoted: true, ...summary, removed: [], diagnostics };
+  progress("compile");
   const failures = compile(files);
+  progress("save");
   if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
   const again = planPromotion(target, files, lockFile);
   if (again.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: again.conflicts };

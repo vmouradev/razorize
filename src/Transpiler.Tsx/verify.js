@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { compareAccessibility } from "./accessibility.js";
 import { dotnet, environment, licenseCodes, lockFile } from "./library.js";
 import { classify, limits } from "./metrics.js";
+import { progress } from "./progress.js";
 import { digest, generatedFiles } from "./promotion.js";
 import { capture } from "./verify-capture.js";
 import { hostFiles } from "./verify-host.js";
@@ -142,6 +143,7 @@ async function measure(items, plan, library, output, workers) {
       writeFileSync(join(work, path), bytes);
     }
     const gallery = join(work, "samples/Gallery");
+    progress("compile");
     const built = dotnet(["build", "-c", "Release", "-v", "quiet"], { cwd: gallery });
     if (built.status) {
       const [message = "The consumer did not build."] = (built.stdout + built.stderr).match(/error [A-Z]+\d+: [^\r\n[]+/) ?? [];
@@ -152,6 +154,7 @@ async function measure(items, plan, library, output, workers) {
     const url = await host.url;
     const queue = items.flatMap(item => item.cases.flatMap(entry => plan.scenarios.map(scenario => ({ item, entry, scenario }))));
     const results = new Map(items.map(item => [item, { scenarios: [], events: new Set() }]));
+    let finished = 0;
     const jobs = queue.map((job, index) => ({ ...job, index }));
     async function worker() {
       for (let job = jobs.shift(); job; job = jobs.shift()) {
@@ -166,6 +169,7 @@ async function measure(items, plan, library, output, workers) {
           capture(browser, candidateTarget, { ...shared, folder: join(folder, "candidate") }),
           ...[0, 1, 2].map(i => capture(browser, { files: plan.reference.files }, { ...shared, folder: join(folder, `reference-${i}`) }))
         ]);
+        progress("compare", ++finished, queue.length);
         const { scenarios, events } = results.get(item);
         for (const event of references[0].states?.at(-1).events ?? []) events.add(event.name);
         scenarios.push({ index, case: entry.name, scenario: scenario.id, ...judge(references, candidate, folder), artifacts: path });

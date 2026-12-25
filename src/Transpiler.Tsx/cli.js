@@ -8,7 +8,7 @@ import { convertLibrary } from "./library.js";
 import { convertPackage } from "./package-library.js";
 import { convertResources } from "./resources.js";
 import { collectClasses, convertStyles } from "./styles.js";
-import { commands, help, openSession, show, showError, unknown, version } from "./terminal.js";
+import { commands, help, openSession, runCommand, show, showError, unknown, version } from "./terminal.js";
 
 function inspect(source, mode, extraArgs) {
   switch (mode) {
@@ -129,13 +129,13 @@ async function start(args) {
     if (["version", "--version"].includes(command)) return console.log(version());
     if (!command && isTyped) {
       if (isJson) return console.log(help());
-      await openSession(run);
+      await openSession(runCommand);
       process.exitCode = 0;
       return;
     }
     if (!isKnown && isTyped) throw unknown(command);
-    const result = await run(args);
-    console.log(isKnown && !isJson ? show(args, result) : JSON.stringify(result));
+    if (isKnown && !isJson) console.log(show(args, await runCommand(args)));
+    else console.log(JSON.stringify(await run(args)));
   } catch (error) {
     process.exitCode = 1;
     if (error.code === "unknown-command" || !isJson && isKnown) return console.error(showError(error, command));

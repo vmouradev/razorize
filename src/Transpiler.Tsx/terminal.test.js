@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { banner, commands, help, openSession, show, splitLine } from "./terminal.js";
+import { external, reasons } from "./reasons.js";
+import { banner, commands, help, openSession, progressLine, runCommand, show, splitLine } from "./terminal.js";
 
 const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, "cli.js"), ...args], { encoding: "utf8", input: "" });
 
@@ -37,18 +39,24 @@ test("results show what was converted, why the rest was not and where it is", ()
   assert.match(text, /mais 2/);
   assert.match(text, /dotnet add reference .*MinhaUI\.csproj/);
   assert.match(text, /dotnet run/);
-  assert.doesNotMatch(show(["convert", "./ui", "--package", "ui", "--out", "./saida", "--name", "MinhaUI"], { isPromoted: true, totals: { exports: 1, complete: 1 }, exports: [], diagnostics: [] }), /dotnet run/);
   assert.match(show(["convert", "./ui"], { isPromoted: false, diagnostics: [{ code: "missing-package", message: "Install 'x' in the source folder first." }] }), /npm install/);
   assert.ok(show(["fetch", "npm"], { diagnostics: [{ code: "option" }] }).includes(help("fetch")));
   assert.match(show(["inspect", "./ui"], { diagnostics: [{ code: "missing-entry" }] }), /entrada.*missing-entry/);
   assert.match(show(["inspect", "./ui"], { diagnostics: [{ code: "new-code", message: "Original text." }] }), /Original text/);
 });
 
+test("every reason the tool reports has a text in Portuguese", () => {
+  const files = readdirSync(import.meta.dirname).filter(file => file.endsWith(".js") && !file.endsWith(".test.js"));
+  const codes = files.flatMap(file => [...readFileSync(join(import.meta.dirname, file), "utf8").matchAll(/(?:\bcode: |\bcode = |\bfail\(|\bwarn\(|\b(?:fail|refuse|reject)\([^"\n]{0,40}, )"([a-z]+(?:-[a-z]+)*)"/g)].map(match => match[1]));
+  assert.ok(codes.length > 100);
+  assert.deepEqual([...new Set(codes)].filter(code => !reasons[code] && !external.has(code) && code !== "unknown-command").sort(), []);
+});
+
 test("a session runs commands until the person leaves", async () => {
   const input = new PassThrough(), output = new PassThrough(), calls = [];
   let text = "";
   output.on("data", data => { text += data; });
-  input.end("help\nconvertt x\n\ntranspilador inspect ./ui\nconvert\nsair\ninspect ./depois\n");
+  input.end("help\nconvertt x\n\nrazorize inspect ./ui\nconvert\nsair\ninspect ./depois\n");
   await openSession(async args => {
     calls.push(args);
     if (args.length === 1) throw Object.assign(new Error("Usage"), { code: "option" });
@@ -65,4 +73,20 @@ test("other programs still receive JSON", () => {
   const { stdout, status } = cli("inspect", join(import.meta.dirname, "missing-folder"));
   assert.equal(status, 1);
   assert.ok(JSON.parse(stdout).diagnostics.length);
+});
+
+test("a command reports its progress and its errors from another process", async () => {
+  const output = new PassThrough();
+  let text = "";
+  output.on("data", data => { text += data; });
+  const args = ["convert", import.meta.dirname, "--out", join(import.meta.dirname, "../../fora"), "--name", "invalido"];
+  const result = await runCommand(args, { output });
+  assert.equal(process.exitCode, 1);
+  process.exitCode = 0;
+  assert.equal(result.diagnostics[0].code, "invalid-name");
+  assert.match(text, /Trabalhando/);
+  await assert.rejects(runCommand(["convert"], { output }), { code: "option" });
+  process.exitCode = 0;
+  assert.match(progressLine({ stage: "translate", done: 5, total: 10 }, 3), /Traduzindo.*█{10}░{10}.* 5 de 10 .*3s/);
+  await assert.rejects(runCommand(["inspect", import.meta.dirname], { output, signal: AbortSignal.abort() }), /cancelado/);
 });

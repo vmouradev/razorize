@@ -1,10 +1,12 @@
-# Transpiler Blazor
+# Razorize
 
 Transpilador em C# para converter componentes de bibliotecas de interface em componentes Blazor. O objetivo é preservar estrutura, estilos e comportamento e gerar código Razor editável.
 
+O Razorize é um projeto independente, sem vínculo com a Microsoft. Os nomes internos do código continuam como `Transpiler`.
+
 ## Usar no terminal
 
-Instale o comando `transpilador` uma vez. É preciso ter o Node.js e o SDK do .NET 11.
+Instale o comando `razorize` uma vez. É preciso ter o Node.js e o SDK do .NET 11.
 
 ```powershell
 dotnet build tools/Transpiler.Inspect -c Release
@@ -13,11 +15,11 @@ npm ci --ignore-scripts
 npm link --ignore-scripts
 ```
 
-Depois, `transpilador` abre a tela em qualquer pasta. Digite `help` para ver os comandos, `help convert` para os detalhes de um deles e `sair` para fechar. Os comandos também funcionam direto.
+Depois, `razorize` abre a tela em qualquer pasta. Digite `help` para ver os comandos, `help convert` para os detalhes de um deles e `sair` para fechar. Os comandos também funcionam direto.
 
 ```powershell
-transpilador help
-transpilador convert ./minha-biblioteca --out ./saida --name MinhaUI
+razorize help
+razorize convert ./minha-biblioteca --out ./saida --name MinhaUI
 ```
 
 | Comando | Uso |

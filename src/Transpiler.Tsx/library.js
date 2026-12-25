@@ -8,6 +8,7 @@ import { contractOf, describeChanges } from "./changes.js";
 import { isComponentReader, readers as registry } from "./reader-registry.js";
 import { inventory } from "./inventory.js";
 import { gallery, hasSlot, notices, project, readme } from "./library-files.js";
+import { progress } from "./progress.js";
 import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
 import { allows, convertResources } from "./resources.js";
 
@@ -308,6 +309,7 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   const target = outputFolder(root, output);
   if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
   const isRecovered = !isPreview && recover(target);
+  progress("read");
   const { report, converted } = await select(folder, { scope, isLinked: true }, selection);
   const { exported, components, isIncluded } = mergeComponents(report, converted);
   const found = converted.diagnostics.filter(item => !(item.code === "missing-import" && isFramework(item.message)));
@@ -318,6 +320,7 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
 
   blockMissingEffects(components, report);
   blockBrokenResources(components, diagnostics);
+  progress("translate");
   const emitted = emit(components, scope, namespace, isScriptAllowed);
   const byId = new Map(emitted.components.map(item => [item.componentId, item]));
   const readers = new Map(report.modules.map(item => [item.id, item.reader]));
@@ -440,7 +443,9 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   }
   if (isPreview) return { exitCode: isPartial ? 2 : 0, isPromoted: false, ...summary, diagnostics: allDiagnostics };
   if (plan.isUnchanged) return { exitCode: isPartial ? 2 : 0, isPromoted: true, ...summary, removed: [], diagnostics: allDiagnostics };
+  progress("compile");
   const failures = compile(files);
+  progress("save");
   if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
   const again = planPromotion(target, files, lockFile);
   if (again.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: again.conflicts };
