@@ -536,7 +536,7 @@ Depois da renderização, `JsHost` executa em C# os efeitos, os `ref` e os handl
 - Se a renderização precisa consultar o navegador, o componente mantém o resultado anterior até a resposta chegar.
 - As leituras do navegador são agrupadas: uma consulta traz os outros valores que costumam ser lidos em seguida. Esses valores são descartados a cada alteração na página.
 - Cada evento só começa depois que a página termina de responder ao anterior, com limite de 5 segundos.
-- Um listener de `mouseup`, `pointerup`, `touchend`, `keyup` ou movimento criado durante um evento também recebe os que ocorreram enquanto o servidor respondia. Assim, soltar o botão logo depois de apertar encerra o arraste. Dos movimentos, só o último é entregue.
+- Um listener de `mouseup`, `pointerup`, `touchend`, `keyup` ou movimento criado durante um evento também recebe os que ocorreram enquanto o servidor respondia. Assim, soltar o botão logo depois de apertar encerra o arraste. Dos movimentos, só o último é entregue. O mesmo vale para o fim de animações e transições, inclusive quando o listener é criado em um temporizador ou em `requestAnimationFrame`.
 - Movimentos do ponteiro, medidas e animações dependem da latência da conexão com o servidor. Teclas pressionadas antes de o foco mudar no navegador vão para o elemento anterior.
 - Cada conexão de usuário tem sua própria cópia das variáveis de módulo do pacote original, como cada aba do navegador na versão React. A pré-renderização usa uma cópia separada, descartada ao fim da requisição.
 
