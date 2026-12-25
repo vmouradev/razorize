@@ -27,7 +27,8 @@ export function readPackageTypes(input, contracts = defaultContracts) {
   for (const { spec, module } of modules) for (const item of checker.getExportsOfModule(module)) {
     const group = target(item);
     if (!(group.flags & ts.SymbolFlags.ValueModule) || group.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Class | ts.SymbolFlags.Variable)) continue;
-    const prefix = pascal(item.name);
+    // A group called "components" lists the components, it is not a family of parts.
+    const prefix = item.name.toLowerCase() === "components" ? "" : pascal(item.name);
     for (const member of checker.getExportsOfModule(group).filter(own => /^[A-Z]/.test(own.name))) {
       const name = member.name.startsWith(prefix) ? member.name : prefix + member.name;
       if (!exports.has(name)) include(name, member, spec, [item.name, member.name]);

@@ -217,6 +217,7 @@ public static partial class Js
         (string a, string b) => a == b,
         (bool a, bool b) => a == b,
         (BigInteger a, BigInteger b) => a == b,
+        (JsSymbol a, JsSymbol b) => a.Equals(b),
         _ => ReferenceEquals(left, right)
     };
     static bool IsEqual(object? left, object? right)
@@ -277,6 +278,11 @@ public static partial class Js
             object? value = item.Read(Str(key));
             return ReferenceEquals(value, Undefined) && !item.Fields.ContainsKey(Str(key)) ? Method(target, Str(key)) : value;
         }
+        if (target is JsSymbol symbol && key is "description")
+        {
+            return symbol.Name;
+        }
+
         if (target is string text)
         {
             if (Str(key) == "length")

@@ -33,7 +33,7 @@ const paths = new WeakMap();
 const typing = new WeakMap();
 const history = new Map();
 const historyLimit = 20;
-const recent = new Map([...["mousemove", "pointermove", "touchmove"].map(type => [type, 1]), ...["mouseup", "pointerup", "pointercancel", "touchend", "touchcancel", "keyup", "animationend", "animationcancel", "transitionend", "transitioncancel"].map(type => [type, 20])].map(([type, limit]) => [type, { limit, events: [] }]));
+const recent = new Map([...["mousemove", "pointermove", "touchmove"].map(type => [type, 1]), ...["mouseup", "pointerup", "pointercancel", "touchend", "touchcancel", "keyup", "animationend", "animationcancel", "transitionend", "transitioncancel", "load", "error"].map(type => [type, 20])].map(([type, limit]) => [type, { limit, events: [] }]));
 const arrivals = new WeakMap();
 let arrival = 0;
 let left = null;
@@ -209,6 +209,14 @@ function keepDetached(node) {
   while (detached.size > 10000) detached.delete(detached.values().next().value);
 }
 
+function keep(event, events, limit) {
+  if (events.includes(event)) return;
+  if (!arrivals.has(event)) arrivals.set(event, ++arrival);
+  events.push(event);
+  if (events.length > limit) events.shift();
+  pathOf(event);
+}
+
 function idOf(value) {
   if (ids.has(value)) return ids.get(value);
   const own = value instanceof Element && value.getAttributeNames().find(name => name.startsWith("_bl_"));
@@ -217,7 +225,11 @@ function idOf(value) {
   objects.set(id, new WeakRef(value));
   // shortcut: only the last 1000 browser objects without a page reference stay alive, release them from C# if one is needed for longer
   if (!(value instanceof Node)) { if (strong.add(value).size > 1000) strong.delete(strong.values().next().value); }
-  else if (!value.isConnected) keepDetached(value);
+  else if (!value.isConnected) {
+    keepDetached(value);
+    // The window does not hear an image that finishes before it enters the page.
+    if (value instanceof HTMLImageElement) for (const type of ["load", "error"]) value.addEventListener(type, event => keep(event, recent.get(type).events, recent.get(type).limit));
+  }
   return id;
 }
 
@@ -295,7 +307,7 @@ export function connect(host, events) {
     window.addEventListener(type, event => { arrivals.set(event, ++arrival); if (portals.size) event.composedPath = reactPath; }, { capture: true, passive: true });
     document.addEventListener(type, event => { last.set(type, event); pathOf(event); history.set(type, [...(history.get(type) ?? []).slice(1 - historyLimit), event]); }, { capture: true, passive: true });
   }
-  for (const [type, { limit, events }] of recent) window.addEventListener(type, event => { if (!arrivals.has(event)) arrivals.set(event, ++arrival); events.push(event); if (events.length > limit) events.shift(); pathOf(event); }, { capture: true, passive: true });
+  for (const [type, { limit, events }] of recent) window.addEventListener(type, event => { if (type !== "load" && type !== "error" || event.target instanceof HTMLImageElement) keep(event, events, limit); }, { capture: true, passive: true });
   const callbacks = new Map();
   const collected = new FinalizationRegistry(id => { callbacks.delete(id); host.invokeMethodAsync("Release", id).catch(() => {}); });
 

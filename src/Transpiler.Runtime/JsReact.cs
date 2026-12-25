@@ -69,7 +69,7 @@ public sealed class JsEffect(int phase) : JsObject
 public static class JsReact
 {
     [ThreadStatic] static JsNode? current;
-    public static readonly object Fragment = new JsSymbol("react.fragment");
+    public static readonly object Fragment = JsSymbol.For("react.fragment");
     public static readonly object Activity = new JsSymbol("react.activity");
     public static readonly object Portal = new JsSymbol("react.portal");
     public static readonly JsContext Visibility = new(null);

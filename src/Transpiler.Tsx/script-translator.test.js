@@ -35,6 +35,12 @@ const table = { b: 1, 2: "dois", a: [1, , 3], 1: "um" };
 const [first, , third = "padrão"] = ["x", "y"];
 const [outerPart, { innerPart, deep: [, lastPart = "fim"] = [] }] = [1, { innerPart: 2 }];
 let total = 0;
+let choose = () => "a";
+const isLocal = size > 0;
+if (isLocal) { choose = () => "b"; }
+const engine = { name: "motor", use(item) { item.install(this); } };
+const addon = { install(own) { this.owner = own.name; } };
+engine.use(addon);
 function outer(value) { return inner(value) + 1; function inner(item) { return item * 2; } }
 function Panel() {}
 Panel.title = "painel";
@@ -129,6 +135,11 @@ export const cases = {
   texts: () => ["a-b-c".split("-"), "abc".slice(-2), "abc".substring(2, 0), "aXbX".replace("X", "$&!"), "a1b22".replace(/\\d+/g, m => "<" + m + ">"), "camelCaseText".replace(/([A-Z])/g, "-$1").toLowerCase(), "é".normalize("NFD").length, "7".padStart(3, "0"), "ab".repeat(2), "x".charCodeAt(0), "abc"[1], "abc".at(-1), " a ".trim(), "a,b".split(/,/), "k:v".match(/(\\w):(\\w)/).slice(1), "aba".match(/a/g), "abc".match(/z/), \`\${1}\${null}\${[1, 2]}\`],
   formats: () => [(255).toString(16), (0.5).toString(2), (1.005).toFixed(2), (1.45).toFixed(1), (-2.5).toFixed(0), (10).toFixed(2), parseInt("12.7px", 10), parseInt("ff", 16), parseInt("x"), parseFloat("1.5rem"), Math.round(-2.5), Math.round(2.5), Number.isInteger(5), Number("1e3")].map(String),
   collections: () => { const map = new Map([["a", 1]]); map.set("b", 2).set("a", 3); const keys = []; map.forEach((value, key) => keys.push(key + value)); return [map.get("a"), map.size, map.has("z"), keys, [...map].length, new Set("aab").size]; },
+  symbols: () => { const one = Symbol("x"), two = Symbol("x"), shared = Symbol.for("y"), log = []; const own = { [one]: 1, [two]: 2, [shared]: 3, plain: 4 }, copy = { ...own }, watched = new Proxy(own, { get: (target, key) => { log.push(typeof key); return target[key]; } });
+    return [typeof shared, own[one], own[two], own[Symbol.for("y")], Symbol.for("y") === shared, one === two, Object.keys(own), JSON.stringify(own), Object.getOwnPropertySymbols(own).map(item => item === one || item === two || item === shared), Reflect.ownKeys(own).length, copy[one] + copy[two], watched[one], watched.plain, log, one in own, Object.hasOwn(own, two), own.hasOwnProperty(Symbol("x")), String(one), one.toString(), one.description, new Map([[one, "a"], [two, "b"]]).get(two), Object.assign({}, own)[shared]]; },
+  replaced: () => [choose(), addon.owner],
+  pieces: () => [1234.5, -0.25, 7, NaN].map(item => new Intl.NumberFormat("en-US").formatToParts(item)),
+  borrowed: () => { const own = new Set([1]), map = new Map([["a", 2]]), above = Object.getPrototypeOf(own); return [above.has.call(own, 1), above.add.call(own, 3).size, Map.prototype.get.call(map, "a"), Object.keys(above), typeof Set.prototype.get, Array.from(Set.prototype.values.call(own))]; },
   ancestors: () => [{}, [], () => 1, new Map(), /a/, new Square(1)].map(item => { let depth = 0; for (let above = item; above && depth < 9; above = Object.getPrototypeOf(Object(above))) depth++; return depth; }),
   prototypes: () => { const isPlain = item => { const prototype = Object.getPrototypeOf(item); return prototype === null || Object.hasOwn(prototype, "constructor") && typeof prototype.constructor === "function" && Function.prototype.toString.call(prototype.constructor) === Function.prototype.toString.call(Object); }; return [{}, [], new Map(), () => 1, /a/].map(isPlain); },
   borrowed: () => { const own = Object.prototype.hasOwnProperty, tag = Object.prototype.toString; const rest = (source, names) => { const left = {}; for (const key in source) if (Object.prototype.hasOwnProperty.call(source, key) && names.indexOf(key) < 0) left[key] = source[key]; return left; };

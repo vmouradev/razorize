@@ -47,7 +47,7 @@ public static partial class Js
 
         if (name == "toString")
         {
-            return target is double number && args.Length > 0 && ToNumber(args[0]) != 10 ? Radix(number, (int)ToNumber(args[0])) : Str(target);
+            return target is double number && args.Length > 0 && ToNumber(args[0]) != 10 ? Radix(number, (int)ToNumber(args[0])) : target is JsSymbol symbol ? $"Symbol({symbol.Name})" : Str(target);
         }
 
         if (name == asyncIteratorKey)
@@ -67,7 +67,7 @@ public static partial class Js
 
         if (name is "hasOwnProperty" or "propertyIsEnumerable" && target is JsObject owner)
         {
-            return owner.Names().Contains(Str(args[0])) || (name == "hasOwnProperty" && (owner.Fields.ContainsKey(Str(args[0])) || (owner is JsArray && args[0] is "length")));
+            return owner.Names().Contains(Str(args[0])) || owner.Symbols().Contains(Str(args[0])) || (name == "hasOwnProperty" && (owner.Fields.ContainsKey(Str(args[0])) || (owner is JsArray && args[0] is "length")));
         }
 
         return target switch
@@ -321,6 +321,7 @@ public static partial class Js
         : target is not JsObject item || !item.Fields.TryGetValue(key, out object? value) ? Undefined
         : value is JsAccessor own ? Obj().P("get", own.Getter ?? Undefined).P("set", own.Setter ?? Undefined) : Obj().P("value", value).P("writable", true).P("enumerable", item.Hidden?.Contains(key) is not true).P("configurable", true);
 
+    static object?[] OwnSymbols(object? target) => target is not JsObject item ? [] : [.. (item is IJsProxy ? item.Symbols() : item.Fields.Keys.Where(JsSymbol.IsKey)).Select(JsSymbol.From)];
     static object?[] OwnKeys(object? target) => target is JsObject item ? (item is JsArray ? item.Names().Append("length") : item.OwnNames()).Cast<object?>().ToArray() : Keys(target).Cast<object?>().ToArray();
 
     static object? Define(object? target, string key, object? descriptor)
@@ -406,6 +407,11 @@ public static partial class Js
         }
 
         JsObject prototype = name == "Array" ? new JsArray([]) : new JsObject();
+        foreach (string method in name is "Map" or "Set" ? maps.Where(item => item is not ("get" or "set" or "add") || item == "add" == (name == "Set")) : [])
+        {
+            prototype.Define(method, new JsObject().P("value", Detached(method)));
+        }
+
         if (name == "Object")
         {
             _ = prototype.P("toString", ((JsObject)Fn("toString", _ => "[object Object]")!).P("call", Fn("call", args => $"[object {Label(Arg(args, 0))}]")));
@@ -452,15 +458,15 @@ public static partial class Js
         ["Object"] = Typed("Object", args => args.Length > 0 && !Nullish(args[0]) ? args[0] : Obj(), Table(
             ("keys", args => Arr(Keys(args[0]).Cast<object?>().ToArray())), ("values", args => Arr(Keys(args[0]).Select(key => Get(args[0], key)).ToArray())),
             ("entries", args => Arr(Keys(args[0]).Select(key => Arr([key, Get(args[0], key)])).ToArray())),
-            ("assign", args => { foreach (object? source in args.Skip(1)) { foreach (string key in Keys(source)) { Set(args[0], key, Get(source, key)); } } return args[0]; }
+            ("assign", args => { foreach (object? source in args.Skip(1)) { foreach (string key in Keys(source).Concat((source as JsObject)?.Symbols() ?? [])) { Set(args[0], key, Get(source, key)); } } return args[0]; }
         ),
             ("fromEntries", args => { JsObject result = new(); foreach (object? item in Each(args[0])) { result.P(Get(item, "0"), Get(item, "1")); } return result; }
         ),
             ("getOwnPropertyDescriptor", args => Describe(Arg(args, 0), Str(Arg(args, 1)))),
-            ("hasOwn", args => Keys(args[0]).Contains(Str(args[1]))), ("freeze", args => args[0]), ("seal", args => args[0]), ("preventExtensions", args => args[0]), ("isFrozen", args => args[0] is not JsObject), ("isSealed", args => args[0] is not JsObject), ("isExtensible", args => args[0] is JsObject), ("getOwnPropertyDescriptors", args => OwnKeys(args[0]).Aggregate(new JsObject(), (item, key) => item.P(key, Describe(args[0], Str(key))))),
+            ("hasOwn", args => Keys(args[0]).Contains(Str(args[1])) || (args[0] is JsObject own && own.Fields.ContainsKey(Str(args[1])))), ("freeze", args => args[0]), ("seal", args => args[0]), ("preventExtensions", args => args[0]), ("isFrozen", args => args[0] is not JsObject), ("isSealed", args => args[0] is not JsObject), ("isExtensible", args => args[0] is JsObject), ("getOwnPropertyDescriptors", args => OwnKeys(args[0]).Concat(OwnSymbols(args[0])).Aggregate(new JsObject(), (item, key) => item.P(key, Describe(args[0], Str(key))))),
             ("groupBy", args => { JsObject groups = new(); foreach ((object? item, int index) in Each(args[0]).Select((item, index) => (item, index))) { string key = Str(Call(args[1], [item, (double)index])); (groups.Fields.TryGetValue(key, out object? known) ? (JsArray)known! : (JsArray)(groups.Fields[key] = Arr([]))!).Items.Add(item); } return groups; }
         ), ("is", args => args[0] is double a && args[1] is double b ? a.Equals(b) : IsSame(args[0], args[1])),
-            ("getOwnPropertySymbols", _ => Arr([])), ("create", args => DefineAll(new JsObject { Parent = args[0] as JsObject }, Arg(args, 1))),
+            ("getOwnPropertySymbols", args => Arr(OwnSymbols(args[0]))), ("create", args => DefineAll(new JsObject { Parent = args[0] as JsObject }, Arg(args, 1))),
             ("defineProperty", args => Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2))), ("defineProperties", args => DefineAll(Arg(args, 0), Arg(args, 1))),
             ("getOwnPropertyNames", args => Arr(OwnKeys(args[0]))), ("setPrototypeOf", args => { if (args[0] is JsObject item) { item.Parent = args[1] as JsObject; } return args[0]; }
         ),
@@ -476,7 +482,7 @@ public static partial class Js
         ["Function"] = ((JsObject)Fn("Function", args => Compile(args))!).P("prototype", new JsObject().P("toString", ((JsObject)Fn("toString", _ => Undefined)!).P("call", Fn("call", args => $"function {Get(args[0], "name")}() {{ [native code] }}"))).P("call", Detached("call")).P("apply", Detached("apply")).P("bind", Detached("bind"))),
         ["Reflect"] = Table(("construct", args => Build(args[0] as JsFunction, Each(args[1]).ToArray(), Arg(args, 2) as JsFunction ?? (JsFunction)args[0]!)), ("apply", args => args[0] is JsFunction own ? own.Run(args[1], Each(args[2]).ToArray()) : throw Error("Reflect.apply needs a function")),
             ("defineProperty", args => { _ = Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2)); return T; }
-        ), ("ownKeys", args => Arr(OwnKeys(args[0]))), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1])), ("set", args => { _ = Set(args[0], args[1], Arg(args, 2)); return T; }
+        ), ("ownKeys", args => Arr([.. OwnKeys(args[0]), .. OwnSymbols(args[0])])), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1])), ("set", args => { _ = Set(args[0], args[1], Arg(args, 2)); return T; }
         ), ("deleteProperty", args => Delete(args[0], args[1])), ("getPrototypeOf", args => Invoke(Global("Object"), "getPrototypeOf", args))),
         ["Math"] = (Table(("abs", args => Math.Abs(ToNumber(args[0]))), ("floor", args => Math.Floor(ToNumber(args[0]))), ("ceil", args => Math.Ceiling(ToNumber(args[0]))),
             ("round", args => Math.Floor(ToNumber(args[0]) + 0.5)), ("trunc", args => Math.Truncate(ToNumber(args[0]))), ("sign", args => ToNumber(Arg(args, 0)) switch { > 0 => 1d, < 0 => -1d, double other => other }), ("sqrt", args => Math.Sqrt(ToNumber(args[0]))),
@@ -486,9 +492,9 @@ public static partial class Js
             ("hypot", args => Math.Sqrt(args.Sum(item => ToNumber(item) * ToNumber(item)))), ("random", _ => Random.Shared.NextDouble()), ("max", args => args.Select(ToNumber).Aggregate(double.NegativeInfinity, Math.Max)), ("min", args => args.Select(ToNumber).Aggregate(double.PositiveInfinity, Math.Min)))).P("PI", Math.PI).P("E", Math.E).P("LN2", Math.Log(2)).P("LN10", Math.Log(10)).P("LOG2E", 1 / Math.Log(2)).P("LOG10E", 1 / Math.Log(10)).P("SQRT2", Math.Sqrt(2)).P("SQRT1_2", Math.Sqrt(0.5)),
         ["Number"] = Typed("Number", args => args.Length > 0 ? ToNumber(args[0]) : 0d, (Table(("isNaN", args => args[0] is double.NaN), ("isFinite", args => args[0] is double value && double.IsFinite(value)),
             ("isInteger", args => args[0] is double value && double.IsInteger(value)), ("isSafeInteger", args => args[0] is double value && double.IsInteger(value) && Math.Abs(value) <= 9007199254740991d), ("parseFloat", Decimal), ("parseInt", Whole))).P("MAX_SAFE_INTEGER", 9007199254740991d).P("MIN_SAFE_INTEGER", -9007199254740991d).P("EPSILON", double.BitIncrement(1) - 1).P("MAX_VALUE", double.MaxValue).P("MIN_VALUE", double.Epsilon).P("POSITIVE_INFINITY", double.PositiveInfinity).P("NEGATIVE_INFINITY", double.NegativeInfinity).P("NaN", double.NaN)),
-        ["String"] = Typed("String", args => args.Length > 0 ? Str(args[0]) : "", Table(("fromCharCode", args => string.Concat(args.Select(item => (char)ToNumber(item)))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))), ("raw", args => string.Concat(Each(Get(args[0], "raw")).SelectMany((part, index) => (string[])[Str(part), index + 1 < args.Length && index + 1 < Each(Get(args[0], "raw")).Count() ? Str(args[index + 1]) : ""]))))),
+        ["String"] = Typed("String", args => args.Length == 0 ? "" : args[0] is JsSymbol symbol ? $"Symbol({symbol.Name})" : Str(args[0]), Table(("fromCharCode", args => string.Concat(args.Select(item => (char)ToNumber(item)))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))), ("raw", args => string.Concat(Each(Get(args[0], "raw")).SelectMany((part, index) => (string[])[Str(part), index + 1 < args.Length && index + 1 < Each(Get(args[0], "raw")).Count() ? Str(args[index + 1]) : ""]))))),
         ["Boolean"] = Typed("Boolean", args => True(Arg(args, 0)), null),
-        ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => string.Intern("Symbol:" + Str(args[0]))))).P("iterator", new JsSymbol("Symbol.iterator")).P("asyncIterator", new JsSymbol("Symbol.asyncIterator")).P("toStringTag", new JsSymbol("Symbol.toStringTag")).P("toPrimitive", new JsSymbol("Symbol.toPrimitive")).P("hasInstance", new JsSymbol("Symbol.hasInstance")),
+        ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => JsSymbol.For(Str(args[0]))))).P("iterator", new JsSymbol("Symbol.iterator")).P("asyncIterator", new JsSymbol("Symbol.asyncIterator")).P("toStringTag", new JsSymbol("Symbol.toStringTag")).P("toPrimitive", new JsSymbol("Symbol.toPrimitive")).P("hasInstance", new JsSymbol("Symbol.hasInstance")),
         ["JSON"] = Table(("stringify", Stringify), ("parse", args => Read(JsonElement.Parse(Str(args[0]))))),
         ["parseInt"] = Fn("parseInt", Whole),
         ["parseFloat"] = Fn("parseFloat", Decimal),

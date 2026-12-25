@@ -207,6 +207,18 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
       const name = isDirect ? call.arguments.map(visit).find(Boolean) : visit(node);
       const target = !originOf(name) && module.declarations.get(name);
       if (target) target.attached.push(node); else loose.push(node);
+      // A declaration that another statement replaces or receives as an argument runs that statement before its first use.
+      const replace = item => {
+        if (ts.isFunctionLike(item)) return;
+        const isAssignment = ts.isBinaryExpression(item) && item.operatorToken.kind >= K.FirstAssignment && item.operatorToken.kind <= K.LastAssignment;
+        for (const part of isAssignment ? [item.left] : ts.isCallExpression(item) ? item.arguments : []) {
+          const changed = ts.isIdentifier(part) && !own.has(part.text) ? module.declarations.get(part.text) : null;
+          if (!target || !changed || changed === target || !isAssignment && (!changed.node || ts.isFunctionLike(changed.node) || ts.isClassLike(changed.node))) continue;
+          if (!changed.attached.some(known => known.read === target.name)) changed.attached.push({ read: target.name });
+        }
+        ts.forEachChild(item, replace);
+      };
+      replace(node);
     }
     // A module that changes an imported object first reads the values it keeps from it.
     const origins = new Set(loose.map(node => ts.isExpressionStatement(node) && ts.isBinaryExpression(node.expression) ? originOf(ts.forEachChild(node.expression, function first(item) { return ts.isIdentifier(item) ? item.text : ts.forEachChild(item, first); })) : null).filter(Boolean));

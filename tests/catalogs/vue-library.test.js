@@ -17,7 +17,7 @@ export declare const Group: Own<{ name: string }>;
 export declare const Item: Own<{ text?: string }>;
 export declare const Acme: Plugin;
 export declare const helper: (value: string) => string;`,
-  "node_modules/@acme/vue/index.js": `import { computed, defineComponent, h, inject, provide, reactive, ref, watch } from "vue";
+  "node_modules/@acme/vue/index.js": `import { computed, defineComponent, h, inject, onMounted, provide, reactive, ref, watch } from "vue";
 export const helper = value => value;
 export const Acme = { install: app => app.provide("prefix", "acme") };
 export const Counter = defineComponent({ props: { label: String, modelValue: { type: Number, default: 0 }, tone: { type: String, default: "a" } }, emits: ["update:modelValue", "done"], setup(props, { emit, slots, attrs }) {
@@ -25,7 +25,9 @@ export const Counter = defineComponent({ props: { label: String, modelValue: { t
   watch(() => props.modelValue, value => { seen.value.push(value); if (value === 2) emit("done", "fim" + value); });
   return () => h("section", { class: [prefix, props.tone] }, [h("button", { type: "button", onClick: () => emit("update:modelValue", props.modelValue + 1) }, [slots.icon?.(), props.label + ":" + props.modelValue]), h("output", doubled.value + "|" + seen.value.join()), h("div", { class: "corpo" }, slots.default?.())]);
 } });
-export const Group = defineComponent({ props: ["name"], setup(props, { slots }) { const state = reactive({ items: [] }); provide("grupo", { name: computed(() => props.name), state }); return () => h("ul", { "data-total": state.items.length }, slots.default?.()); } });
+export const Group = defineComponent({ props: ["name"], setup(props, { slots }) { const state = reactive({ items: [] }); provide("grupo", { name: computed(() => props.name), state }); const list = ref(null), photo = ref("");
+  onMounted(() => { const image = document.createElement("img"); image.src = "data:image/png,x"; if (list.value.offsetWidth >= 0) setTimeout(() => image.addEventListener("load", () => {}), 0); image.addEventListener("error", () => { photo.value = "falhou"; }); });
+  return () => h("ul", { ref: list, "data-photo": photo.value, "data-total": state.items.length }, slots.default?.()); } });
 export const Item = defineComponent({ props: ["text"], setup(props) { const own = inject("grupo"); own.state.items.push(props.text); return () => h("li", own.name.value + "/" + props.text + "/" + own.state.items.indexOf(props.text)); } });`
 };
 
@@ -81,9 +83,9 @@ test("a Vue package keeps state, events, slots and injected values in Blazor", {
   view.on("console", message => message.type() === "error" && errors.push(message.text()));
   await view.goto(address);
   const read = () => view.evaluate(() => ({ button: document.querySelector("#contador button")?.textContent, classes: document.querySelector("#contador")?.className, output: document.querySelector("#contador output")?.textContent, icon: document.querySelector("#contador button i")?.className,
-    body: document.querySelector("#contador .corpo b")?.textContent, clock: document.querySelector("#contador .corpo #relogio")?.textContent, items: [...document.querySelectorAll("ul > li")].map(item => item.textContent), total: document.querySelector("ul")?.dataset.total, state: document.querySelector("#estado").textContent, other: document.querySelector("#outro .corpo")?.textContent }));
+    body: document.querySelector("#contador .corpo b")?.textContent, clock: document.querySelector("#contador .corpo #relogio")?.textContent, items: [...document.querySelectorAll("ul > li")].map(item => item.textContent), total: document.querySelector("ul")?.dataset.total, photo: document.querySelector("ul")?.dataset.photo, state: document.querySelector("#estado").textContent, other: document.querySelector("#outro .corpo")?.textContent }));
   const settle = async expected => { let found; for (let turn = 0; turn < 100; turn++) { found = await read(); if (JSON.stringify(found) === JSON.stringify(expected)) break; await view.waitForTimeout(100); } assert.deepEqual(found, expected, log.slice(-3000) + errors.join("\n")); };
-  const start = { button: "*conta:0", classes: "acme b", output: "0|", icon: "vazio", body: "Texto 0", clock: "relogio 0", items: ["conta/a/0", "conta/b/1", "mais"], total: "2", state: "0//", other: "fora" };
+  const start = { button: "*conta:0", classes: "acme b", output: "0|", icon: "vazio", body: "Texto 0", clock: "relogio 0", items: ["conta/a/0", "conta/b/1", "mais"], total: "2", photo: "falhou", state: "0//", other: "fora" };
   await settle(start);
   await view.locator("#contador > button").first().click();
   await settle({ ...start, button: "*conta:1", output: "2|1", icon: "cheio", body: "Texto 1", state: "1//" });
@@ -94,6 +96,6 @@ test("a Vue package keeps state, events, slots and injected values in Blazor", {
   await view.locator("#dentro").click();
   await view.locator("#nome").click();
   await view.locator("#some").click();
-  await settle({ button: "*novo:2", classes: "acme b", output: "4|1,2", icon: "cheio", body: "Texto 2", clock: "relogio 1", items: ["novo/a/0", "novo/b/1", "novo/c/2", "mais"], total: "3", state: "2/fim2/abc", other: undefined });
+  await settle({ button: "*novo:2", classes: "acme b", output: "4|1,2", icon: "cheio", body: "Texto 2", clock: "relogio 1", items: ["novo/a/0", "novo/b/1", "novo/c/2", "mais"], total: "3", photo: "falhou", state: "2/fim2/abc", other: undefined });
   assert.deepEqual(errors, []);
 });

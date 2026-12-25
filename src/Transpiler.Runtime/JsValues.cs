@@ -29,6 +29,11 @@ public class JsObject
             Fields[key] = Js.Get(source, key);
         }
 
+        foreach (string key in (source as JsObject)?.Symbols() ?? [])
+        {
+            Fields[key] = Js.Get(source, key);
+        }
+
         return this;
     }
 
@@ -100,9 +105,10 @@ public class JsObject
     }
 
     public virtual IEnumerable<string> Names() => Hidden is { Count: > 0 } hidden ? OwnNames().Where(key => !hidden.Contains(key)).ToList() : OwnNames();
+    public virtual IEnumerable<string> Symbols() => Fields.Keys.Where(key => JsSymbol.IsKey(key) && Hidden?.Contains(key) is not true).ToList();
     internal IEnumerable<string> OwnNames()
     {
-        List<string> shown = Fields.Keys.ToList();
+        List<string> shown = Fields.Keys.Where(key => !JsSymbol.IsKey(key)).ToList();
         return shown.Exists(IsIndex) ? shown.Where(IsIndex).OrderBy(uint.Parse).Concat(shown.Where(key => !IsIndex(key))).ToList() : shown;
     }
 
@@ -202,4 +208,22 @@ public sealed class JsException(object? value) : Exception(value is JsObject err
     public object? Value { get; } = value;
 }
 
-public sealed class JsSymbol(string name) { public override string ToString() => $"Symbol({name})"; }
+public sealed class JsSymbol : IEquatable<JsSymbol>
+{
+    static long last;
+
+    JsSymbol(string name, string key) => (Name, Key) = (name, key);
+    public JsSymbol(string name) : this(name, name.StartsWith("Symbol.", StringComparison.Ordinal) ? $"Symbol({name})" : $"Symbol(#{Interlocked.Increment(ref last)}:{name})") { }
+
+    public string Name { get; }
+    public string Key { get; }
+
+    public static JsSymbol For(string name) => new(name, $"Symbol(@:{name})");
+    public static bool IsKey(string key) => key.StartsWith("Symbol(", StringComparison.Ordinal);
+    public static object From(string key) => !IsKey(key) ? key : new JsSymbol(key[(key.IndexOf(key[7] is '#' or '@' ? ':' : '(') + 1)..^1], key);
+
+    public bool Equals(JsSymbol? other) => other?.Key == Key;
+    public override bool Equals(object? obj) => Equals(obj as JsSymbol);
+    public override int GetHashCode() => Key.GetHashCode(StringComparison.Ordinal);
+    public override string ToString() => Key;
+}
