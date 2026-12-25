@@ -44,12 +44,12 @@ function withRanges(pattern) {
   });
 }
 
-export function createTranslator({ bindings = defaultBindings } = {}) {
+export function createTranslator({ bindings = defaultBindings, places = new Map() } = {}) {
   const K = ts.SyntaxKind;
   const bindingsByModule = indexBindings(bindings);
   const globals = new Set([...browser.names, "Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "globalThis", "NaN", "Infinity", "process", "Date", "Intl", "BigInt",
     "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent"]);
-  const constructible = new Set([...browser.types, "Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "ArrayBuffer", "Uint8Array", "DataView", "Proxy", "WeakRef", "FinalizationRegistry", "Int8Array", "Int16Array", "Int32Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "Float32Array", "Float64Array"]);
+  const constructible = new Set([...browser.types, "Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "ArrayBuffer", "Uint8Array", "DataView", "Proxy", "Function", "WeakRef", "FinalizationRegistry", "Int8Array", "Int16Array", "Int32Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "Float32Array", "Float64Array"]);
   const isGlobal = name => globals.has(name) || constructible.has(name);
   const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
   const modules = new Map();
@@ -110,7 +110,7 @@ export function createTranslator({ bindings = defaultBindings } = {}) {
     }
     const parts = spec.split("/");
     const name = parts.splice(0, spec.startsWith("@") ? 2 : 1).join("/");
-    for (let folder = dirname(from); ; folder = dirname(folder)) {
+    for (let folder = dirname(places.get(from) ?? from); ; folder = dirname(folder)) {
       const home = join(folder, "node_modules", name);
       if (isFile(join(home, "package.json"))) {
         const manifest = JSON.parse(readFileSync(join(home, "package.json"), "utf8"));

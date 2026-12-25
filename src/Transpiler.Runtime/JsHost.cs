@@ -600,6 +600,11 @@ public sealed class JsHost
 
     public object? Call(JsRemote target, string name, object?[] args)
     {
+        if (name == "getRandomValues" && Js.Arg(args, 0) is JsTypedArray numbers)
+        {
+            return numbers.Randomize();
+        }
+
         if (target.IsKind("Event") && name is "preventDefault" or "stopPropagation" or "stopImmediatePropagation" or "persist")
         {
             if (name == "preventDefault" && target.Cache.GetValueOrDefault("cancelable") is true)
@@ -1021,6 +1026,7 @@ public sealed class JsHost
                 int id = IdOf(function);
                 functions[id] = function;
                 return new { f = id, p = function.IsPreventing, s = function.IsStopping };
+            case JsTypedArray numbers: return new { t = numbers.Type, v = numbers.Items.Select(Pack).ToArray() };
             case JsArray list: return new { a = list.Items.Select(Pack).ToArray() };
             case JsObject item: return new { o = item.Names().ToDictionary(name => name, name => Pack(item.Read(name))) };
             default: return value;
@@ -1109,6 +1115,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     public string Group => Id is "window" or "document" ? Id : Id.Contains('/') ? "Element/" + Id.Split('/')[1] : IsKind("Element") ? "Element" : kinds.FirstOrDefault("");
     public bool IsKind(string name) => kinds.Contains(name);
     internal string Name => kinds.FirstOrDefault("Object");
+    bool IsShared(string key) => Id == "window" && (key is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" || Js.IsOwnGlobal(key));
 
     public override object? Read(string key)
     {
@@ -1122,7 +1129,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
             return JsReact.IsInteractive ? throw new JsPending() : Js.Undefined;
         }
 
-        return Id == "window" && key is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? host.Global(key) : host.Read(this, key);
+        return IsShared(key) ? Js.Global(key) : host.Read(this, key);
     }
 
     public override void Write(string key, object? value)
@@ -1145,7 +1152,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     public object? Call(string key, object?[] args) => Fields.TryGetValue(key, out object? own) ? own is JsFunction function ? function.Run(this, args) : throw Js.Error($"{key} is not a function")
         : host.Patched(this, key) is { } patched ? patched.Run(this, args) : Native(key, args);
     public object? Native(string key, object?[] args) => key == "composedPath" && Cache.TryGetValue("path", out object? path) ? path
-        : Id == "window" && key is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? Js.Call(host.Global(key), args)
+        : IsShared(key) ? Js.Call(Js.Global(key), args)
         : JsHost.Current is null ? throw (JsReact.IsInteractive ? new JsPending() : Js.Error($"'{key}' needs the browser.")) : host.Call(this, key, args);
 }
 

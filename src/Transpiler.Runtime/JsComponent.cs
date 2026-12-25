@@ -7,6 +7,8 @@ namespace Transpiler.Runtime;
 
 public abstract class JsComponent : ComponentBase, IDisposable
 {
+    JsHost? host;
+
     [CascadingParameter] public JsScope? ScriptScope { get; set; }
     [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
 
@@ -15,7 +17,7 @@ public abstract class JsComponent : ComponentBase, IDisposable
     protected abstract object? ScriptType { get; }
     protected abstract void WriteProps(JsObject props);
 
-    protected override void OnInitialized() => JsHost.For(ScriptServices)?.Attach(this);
+    protected override void OnInitialized() => (host = JsHost.For(ScriptServices))?.Attach(this);
 
     protected override void BuildRenderTree(RenderTreeBuilder builder)
     {
@@ -68,7 +70,7 @@ public abstract class JsComponent : ComponentBase, IDisposable
 
     public virtual void Dispose()
     {
-        JsHost.For(ScriptServices)?.Detach(this);
+        host?.Detach(this);
         GC.SuppressFinalize(this);
     }
 

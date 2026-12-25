@@ -26,6 +26,19 @@ static class JsTraps
 
 public sealed class JsProxy(JsObject target, JsObject handler) : JsObject, IJsProxy
 {
+    public bool IsList => target is JsArray and not JsTypedArray or JsProxy { IsList: true };
+
+    public JsArray Copy()
+    {
+        JsArray items = new([]);
+        for (int index = 0; index < Js.ToNumber(Read("length")); index++)
+        {
+            items.Items.Add(Read(Js.Str((double)index)));
+        }
+
+        return items;
+    }
+
     public override object? Read(string key) => JsTraps.Get(this, target, handler, key);
     public override void Write(string key, object? value) => JsTraps.Set(this, target, handler, key, value);
     public override IEnumerable<string> Names() => JsTraps.Names(target, handler);

@@ -53,7 +53,7 @@ public static partial class Js
             throw new JsPending();
         }
 
-        object? value = JsHost.Current is null ? Undefined : Get(Global("window"), name);
+        object? value = JsHost.Current is not null ? Get(Global("window"), name) : name == "global" ? ServerGlobal() : Undefined;
         return value is JsUndefined ? throw new JsException(NewError("ReferenceError", $"{name} is not defined")) : value;
     }
 
@@ -82,6 +82,7 @@ public static partial class Js
         double number => NumberText(number),
         JsUndefined => "undefined",
         JsArray list => string.Join(",", list.Items.Select(item => Nullish(item) ? "" : Str(item))),
+        JsProxy { IsList: true } proxy => Str(proxy.Copy()),
         JsFunction => "function",
         JsRegex regex => $"/{regex.Source}/{regex.Flags}",
         JsError error => Str(error.Read("name")) + (Str(error.Read("message")) is { Length: > 0 } message ? ": " + message : ""),
@@ -240,7 +241,7 @@ public static partial class Js
     public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is IJsProxy proxy ? proxy.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) || IsMethod(item, Str(key)) || (Str(key) == "length" && item is JsArray or JsFunction) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
     public static object? InstanceOf(object? value, object? type) => type is JsFunction function && (Inherits(value, function) || value is JsRemote remote && remote.IsKind(Str(function.Read("name"))) || function.Builder is null && Str(Get(type, "name")) switch
     {
-        "Array" => value is JsArray and not JsTypedArray,
+        "Array" => value is JsArray and not JsTypedArray or JsProxy { IsList: true },
         string name when JsTypedArray.Types.Contains(name) => value is JsTypedArray numbers && numbers.Type == name,
         "Error" => value is JsError,
         string name when name.EndsWith("Error", StringComparison.Ordinal) => value is JsError error && error.Type == name,
@@ -249,6 +250,7 @@ public static partial class Js
         "Set" => value is JsMap { IsSet: true },
         "RegExp" => value is JsRegex,
         "Object" => value is JsObject,
+        "Function" => value is JsFunction,
         _ => false
     });
     public static object? TypeOf(object? value) => value switch
@@ -325,12 +327,45 @@ public static partial class Js
         return IsMethod(target, Str(key)) ? Builtin(target, Str(key), args) : throw Error($"{Str(key)} is not a function");
     }
 
+    internal static object? Native(JsFunction method, object? self, object?[] args)
+    {
+        string name = method.Method!;
+        if (self is not JsRemote && IsMethod(self, name))
+        {
+            return Builtin(self, name, args);
+        }
+
+        if (self is not JsObject like || self is JsRemote || !arrays.Contains(name))
+        {
+            return self is JsObject item and not JsRemote && (item.Read(name) as JsFunction)?.Method == name ? throw Error($"Method {name} called on incompatible receiver {Str(self)}") : Invoke(self, name, args);
+        }
+
+        JsArray copy = new(Enumerable.Range(0, (int)ToNumber(like.Read("length"))).Select(index => like.Read(Str((double)index))).ToList());
+        object?[] before = [.. copy.Items];
+        object? result = ArrayMethod(copy, name, args);
+        for (int index = 0; index < copy.Items.Count; index++)
+        {
+            if (index >= before.Length || !IsSame(before[index], copy.Items[index]))
+            {
+                like.Write(Str((double)index), copy.Items[index]);
+            }
+        }
+
+        if (copy.Items.Count != before.Length)
+        {
+            like.Write("length", (double)copy.Items.Count);
+        }
+
+        return ReferenceEquals(result, copy) ? self : result;
+    }
+
     public static IEnumerable<string> Keys(object? target) => target is JsObject item ? item.Names()
         : target is string text ? Enumerable.Range(0, text.Length).Select(index => index.ToString(CultureInfo.InvariantCulture)).ToList() : [];
 
     public static IEnumerable<object?> Each(object? target) => target switch
     {
         JsGenerator => Steps(target),
+        JsProxy { IsList: true } proxy => EachItem(proxy),
         JsObject when IteratorOf(target) is { } own => Steps(own.Run(target, None)),
         JsArray list => EachItem(list),
         string text => text.EnumerateRunes().Select(rune => (object?)rune.ToString()),
@@ -338,6 +373,13 @@ public static partial class Js
         JsMap map => map.Live().Select(item => Arr([item.Key, item.Value])),
         _ => throw Error($"{Str(target)} is not iterable")
     };
+    static IEnumerable<object?> EachItem(JsProxy list)
+    {
+        for (int index = 0; index < ToNumber(list.Read("length")); index++)
+        {
+            yield return list.Read(Str((double)index));
+        }
+    }
     static IEnumerable<object?> EachItem(JsArray list)
     {
         for (int index = 0; index < list.Items.Count; index++)

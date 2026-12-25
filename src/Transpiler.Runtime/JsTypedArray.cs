@@ -2,7 +2,7 @@ namespace Transpiler.Runtime;
 
 public sealed class JsTypedArray(string type, List<object?> items, bool isPart = false) : JsArray(items)
 {
-    internal static readonly HashSet<string> Types = ["Int8Array", "Int16Array", "Int32Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "Float32Array", "Float64Array"];
+    internal static readonly HashSet<string> Types = ["Int8Array", "Uint8Array", "Int16Array", "Int32Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "Float32Array", "Float64Array"];
 
     public string Type { get; } = type;
 
@@ -14,6 +14,27 @@ public sealed class JsTypedArray(string type, List<object?> items, bool isPart =
         return list;
     }
 
+    double Size => Type switch { "Float64Array" => 8, "Int32Array" or "Uint32Array" or "Float32Array" => 4, "Int16Array" or "Uint16Array" => 2, _ => 1 };
+
+    public override object? Read(string key) => key switch
+    {
+        "BYTES_PER_ELEMENT" => Size,
+        "byteLength" => Size * Items.Count,
+        "byteOffset" => 0d,
+        "buffer" => throw Js.Error("The buffer of this list is not available. Create the list from an ArrayBuffer to share it"),
+        _ => base.Read(key)
+    };
+
+    public JsTypedArray Randomize()
+    {
+        for (int index = 0; index < Items.Count; index++)
+        {
+            Items[index] = Keep((double)System.Security.Cryptography.RandomNumberGenerator.GetInt32(int.MinValue, int.MaxValue));
+        }
+
+        return this;
+    }
+
     public override object? Keep(object? value)
     {
         double number = Js.ToNumber(value);
@@ -21,6 +42,7 @@ public sealed class JsTypedArray(string type, List<object?> items, bool isPart =
         return Type switch
         {
             "Int8Array" => (double)unchecked((sbyte)whole),
+            "Uint8Array" => (double)unchecked((byte)whole),
             "Int16Array" => (double)unchecked((short)whole),
             "Int32Array" => (double)whole,
             "Uint8ClampedArray" => double.IsNaN(number) ? 0d : Math.Round(Math.Clamp(number, 0, 255), MidpointRounding.ToEven),

@@ -335,6 +335,7 @@ export function connect(host, events) {
     if ("h" in value) return find(value.h) ?? null;
     if ("d" in value) return new Date(value.d ?? NaN);
     if ("f" in value) return callback(value);
+    if ("t" in value) return new window[value.t](value.v.map(unpack));
     if ("a" in value) return value.a.map(unpack);
     if ("o" in value) return Object.fromEntries(Object.entries(value.o).map(([name, item]) => [name, unpack(item)]));
     return "n" in value ? Number(value.n) : undefined;

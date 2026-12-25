@@ -13,6 +13,25 @@ public static partial class JsContent
     static readonly HashSet<string> empty = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
     static readonly object? passthrough = Js.Fn("Content", args => Js.Get(args[0], "children"));
 
+    public static readonly JsObject Module = new JsObject().P("attributes", Js.Fn("attributes", args => Attributes((JsElement)args[0]!)));
+
+    static object? Attributes(JsElement element)
+    {
+        JsObject plain = new();
+        foreach (string name in element.Props.Names().Where(name => name != "children"))
+        {
+            object? value = element.Props.Read(name);
+            if (name == "ref" || value is JsNative { Updates: not null } or JsNative { Value: EventCallback } || (value is JsNative { Value: Delegate raw } && raw.Method.GetParameters().Length > 0))
+            {
+                return Js.Undefined;
+            }
+
+            _ = value is JsNative { Value: { } own } ? plain.P(JsRender.PropertyName(name), own is MulticastDelegate action ? JsEvents.Handler(new EventCallback(action.Target as IHandleEvent, action)) : own is string or bool ? own : Js.Str(own)) : plain.P(name == "className" ? "class" : name, value);
+        }
+
+        return plain;
+    }
+
     public static object? Read(RenderFragment fragment, IServiceProvider services)
     {
         using RenderTreeBuilder builder = new();

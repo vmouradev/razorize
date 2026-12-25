@@ -192,7 +192,7 @@ public static partial class Js
                     items.InsertRange(start, args.Skip(2));
                     return removed;
                 }
-            case "concat": return Arr([.. items, .. args.SelectMany(item => item is JsArray other ? other.Items : [item])]);
+            case "concat": return Arr([.. items, .. args.SelectMany(item => item is JsArray other ? other.Items : item is JsProxy { IsList: true } proxy ? proxy.Copy().Items : [item])]);
             case "push": items.AddRange(args); return (double)items.Count;
             case "unshift": items.InsertRange(0, args); return (double)items.Count;
             case "pop": { if (items.Count == 0) { return Undefined; } object? last = items[^1]; items.RemoveAt(items.Count - 1); return last; }
@@ -212,7 +212,7 @@ public static partial class Js
     }
 
     static object? Flat(IEnumerable<object?> items, int depth) => Arr(Flatten(items, depth).ToArray());
-    static IEnumerable<object?> Flatten(IEnumerable<object?> items, int depth) => items.SelectMany(item => item is JsArray inner && depth > 0 ? Flatten(inner.Items, depth - 1) : [item]);
+    static IEnumerable<object?> Flatten(IEnumerable<object?> items, int depth) => items.SelectMany(item => (item is JsProxy { IsList: true } proxy ? proxy.Copy() : item) is JsArray inner && depth > 0 ? Flatten(inner.Items, depth - 1) : [item]);
 
     static object? TextMethod(string text, string name, object?[] args)
     {
@@ -303,6 +303,7 @@ public static partial class Js
             case "RegExp": return Regex(args[0] is JsRegex own ? own.Source : Str(args[0]), !Nullish(Arg(args, 1)) ? Str(args[1]) : (args[0] as JsRegex)?.Flags ?? "");
             case "Promise": { JsPromise promise = new(); promise.Start((done, failed) => Call(args[0], [done, failed])); return promise; }
             case "Date": return JsDate.Create(args);
+            case "Function": return Compile(args);
             case "WeakRef": return new JsObject { Parent = (JsObject)Get(Global(type), "prototype")! }.P("deref", Fn("deref", _ => args[0]));
             case "FinalizationRegistry": return new JsObject { Parent = (JsObject)Get(Global(type), "prototype")! }.P("register", Fn("register", _ => Undefined)).P("unregister", Fn("unregister", _ => F));
             case "Proxy": return args[0] is JsFunction target ? new JsProxyFunction(target, (JsObject)args[1]!) : new JsProxy((JsObject)args[0]!, (JsObject)args[1]!);
@@ -377,7 +378,7 @@ public static partial class Js
         double => "Number",
         bool => "Boolean",
         JsSymbol => "Symbol",
-        JsArray => "Array",
+        JsArray or JsProxy { IsList: true } => "Array",
         JsFunction => "Function",
         JsRegex => "RegExp",
         JsMap map => map.IsSet ? "Set" : "Map",
@@ -455,14 +456,14 @@ public static partial class Js
         ),
             ("getPrototypeOf", args => args[0] is JsObject { Parent: { } parent } ? parent : Get(Global(args[0] switch { JsArray => "Array", JsFunction => "Function", JsMap map => map.IsSet ? "Set" : "Map", JsRegex => "RegExp", JsPromise => "Promise", _ => "Object" }), "prototype")))),
         ["Array"] = Typed("Array", args => args.Length == 1 && args[0] is double size ? Arr(Enumerable.Repeat<object?>(Undefined, (int)size).ToArray()) : Arr(args), Table(
-            ("isArray", args => Arg(args, 0) is JsArray and not JsTypedArray), ("of", Arr),
+            ("isArray", args => Arg(args, 0) is JsArray and not JsTypedArray or JsProxy { IsList: true }), ("of", Arr),
             ("from", args =>
             {
                 object?[] items = args[0] is JsObject source and not JsArray and not JsMap and not JsGenerator && IteratorOf(source) is null ? Enumerable.Range(0, Math.Max(0, (int)ToNumber(Get(source, "length")))).Select(index => Get(source, (double)index)).ToArray() : Each(args[0]).ToArray();
                 return Arr(args.Length > 1 ? items.Select((item, index) => Call(args[1], [item, (double)index])).ToArray() : items);
             }
         ))),
-        ["Function"] = new JsObject().P("prototype", new JsObject().P("toString", ((JsObject)Fn("toString", _ => Undefined)!).P("call", Fn("call", args => $"function {Get(args[0], "name")}() {{ [native code] }}"))).P("call", Detached("call")).P("apply", Detached("apply")).P("bind", Detached("bind"))),
+        ["Function"] = ((JsObject)Fn("Function", args => Compile(args))!).P("prototype", new JsObject().P("toString", ((JsObject)Fn("toString", _ => Undefined)!).P("call", Fn("call", args => $"function {Get(args[0], "name")}() {{ [native code] }}"))).P("call", Detached("call")).P("apply", Detached("apply")).P("bind", Detached("bind"))),
         ["Reflect"] = Table(("construct", args => Build(args[0] as JsFunction, Each(args[1]).ToArray(), Arg(args, 2) as JsFunction ?? (JsFunction)args[0]!)), ("apply", args => args[0] is JsFunction own ? own.Run(args[1], Each(args[2]).ToArray()) : throw Error("Reflect.apply needs a function")),
             ("defineProperty", args => { _ = Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2)); return T; }
         ), ("ownKeys", args => Arr(OwnKeys(args[0]))), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1])), ("set", args => { _ = Set(args[0], args[1], Arg(args, 2)); return T; }
@@ -497,6 +498,7 @@ public static partial class Js
         ["WeakRef"] = Typed("WeakRef", _ => throw Error("Constructor WeakRef requires 'new'"), null),
         ["FinalizationRegistry"] = Typed("FinalizationRegistry", _ => throw Error("Constructor FinalizationRegistry requires 'new'"), null),
         ["Int8Array"] = Numbers("Int8Array"),
+        ["Uint8Array"] = Numbers("Uint8Array"),
         ["Int16Array"] = Numbers("Int16Array"),
         ["Int32Array"] = Numbers("Int32Array"),
         ["Uint8ClampedArray"] = Numbers("Uint8ClampedArray"),
@@ -512,7 +514,7 @@ public static partial class Js
             string text when BigInteger.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out BigInteger big) => big,
             _ => throw new JsException(NewError(args[0] is double ? "RangeError" : "SyntaxError", $"Cannot convert {Str(args[0])} to a BigInt"))
         }, null),
-        ["ArrayBuffer"] = Typed("ArrayBuffer", _ => throw Error("Constructor ArrayBuffer requires 'new'"), Table(("isView", args => args[0] is JsRemote view && view.Read("buffer") is JsRemote))),
+        ["ArrayBuffer"] = Typed("ArrayBuffer", _ => throw Error("Constructor ArrayBuffer requires 'new'"), Table(("isView", args => args[0] is JsTypedArray || (args[0] is JsRemote view && view.Read("buffer") is JsRemote)))),
         ["queueMicrotask"] = Fn("queueMicrotask", args => { JsTasks.Add(() => Call(args[0], None)); return Undefined; }),
         ["encodeURIComponent"] = Fn("encodeURIComponent", args => Encode(Str(Arg(args, 0)), "-_.!~*'()")),
         ["decodeURIComponent"] = Fn("decodeURIComponent", args => Uri.UnescapeDataString(Str(Arg(args, 0)))),
@@ -524,6 +526,14 @@ public static partial class Js
         ["RegExp"] = Typed("RegExp", args => New("RegExp", args), null),
         ["Error"] = Typed("Error", args => New("Error", args), null)
     };
+    internal static bool IsOwnGlobal(string name) => name != "process" && globals.ContainsKey(name);
+
+    static JsObject ServerGlobal() => globals.Aggregate(new JsObject(), (item, pair) => item.P(pair.Key, pair.Value));
+
+    static object? Compile(object?[] args) => args.Length == 1 && Str(args[0]).Trim().TrimEnd(';') == "return this"
+        ? Fn("anonymous", _ => JsHost.Current is { } host ? host.Global("globalThis") : ServerGlobal())
+        : throw new JsException(NewError("EvalError", "Code generation from strings is not supported"));
+
     public static object? Global(string name) => !globals.ContainsKey(name) && JsHost.Current is null && JsReact.IsInteractive ? throw new JsPending() : globals.TryGetValue(name, out object? value) ? value : JsHost.Current is { } host ? host.Global(name)
         : name is "setTimeout" or "clearTimeout" or "setInterval" or "clearInterval" or "requestAnimationFrame" or "cancelAnimationFrame" ? Fn(name, _ => 0d) : Undefined;
 
@@ -564,7 +574,7 @@ public static partial class Js
 
             value = replacer is null ? value : replacer.Run(holder, [key, value]);
             string next = level + indent;
-            return value switch
+            return (value is JsProxy { IsList: true } proxy ? proxy.Copy() : value) switch
             {
                 null => "null",
                 string text => Quote(text),

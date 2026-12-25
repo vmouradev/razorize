@@ -45,6 +45,7 @@ public static class JsRender
                 return;
             case JsArray or JsMap: Items(builder, Js.Each(value), scope); return;
             case JsElement { Key: null } element when ReferenceEquals(element.Type, JsReact.Fragment): Value(builder, element.Props.Read("children"), scope); return;
+            case JsElement { Key: null } element: builder.OpenRegion(100); Element(builder, element, scope); builder.CloseRegion(); return;
             case JsElement element: Element(builder, element, scope); return;
             default: throw Js.Error("Objects are not valid as a React child");
         }
@@ -56,7 +57,7 @@ public static class JsRender
         HashSet<(object?, object?)> keys = [];
         foreach ((int index, object? item) in items.Index())
         {
-            if (item is JsElement { Key: not null, Type: string or JsFunction or JsContext } keyed && keys.Add((keyed.Type, keyed.Key)))
+            if (item is JsElement { Key: not null } keyed && (keyed.Type is string or JsFunction or JsContext || ReferenceEquals(keyed.Type, JsReact.Portal)) && keys.Add((keyed.Type, keyed.Key)))
             {
                 Element(builder, keyed, scope);
                 continue;
