@@ -499,6 +499,29 @@ Ainda não há tradução para decorators nem para classes que estendem uma clas
 
 Instruções soltas no topo de um módulo são executadas junto com a variável local que aparece primeiro nelas. As que não citam nenhuma variável do módulo são executadas quando a biblioteca é carregada na página.
 
+Os nomes do navegador aceitos vêm das definições que acompanham o TypeScript. Um nome global criado durante a execução é procurado em `window`.
+
+#### Outros frameworks e JavaScript puro
+
+O React é atendido por componentes do runtime. Para os demais, o próprio framework publicado no npm é traduzido junto com a biblioteca e cria os elementos pela ponte do navegador. Basta uma função que receba o elemento de destino:
+
+```js
+import { createApp } from "vue";
+import App from "./app.mjs";
+export function mount(element) { const app = createApp(App); app.mount(element); return () => app.unmount(); }
+```
+
+```js
+const translator = createTranslator({ bindings: [] });
+const entry = translator.add("mount.mjs", "mount");
+```
+
+```razor
+<JsMount Script="services => Library.For(services).<entry.id>" />
+```
+
+A função devolvida é chamada quando o componente sai da página. O conteúdo aparece depois que a página fica interativa, sem pré-renderização. Bibliotecas que registram elementos próprios (`customElements`) ainda não são traduzidas, e o comando `convert --package` ainda não gera componentes tipados para esses frameworks.
+
 #### Efeitos e navegador
 
 Depois da renderização, `JsHost` executa em C# os efeitos, os `ref` e os handlers. O acesso a `document`, `window` e aos elementos passa pelo módulo `script-bridge.js`: cada leitura espera a resposta do navegador, e as escritas seguidas são enviadas juntas. A execução só começa com a página interativa. Na pré-renderização, nenhum efeito é executado.

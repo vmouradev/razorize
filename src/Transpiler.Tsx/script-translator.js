@@ -1,22 +1,27 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { defaultBindings, indexBindings } from "./script-bindings.js";
 
 const boundNames = element => ts.isOmittedExpression(element) ? [] : ts.isIdentifier(element.name) ? [element.name.text] : element.name.elements.flatMap(boundNames);
+
+// The browser names come from the type declarations that ship with TypeScript, so no library decides which ones are known.
+const browser = (() => {
+  const code = readFileSync(fileURLToPath(new URL("lib.dom.d.ts", import.meta.resolve("typescript"))), "utf8");
+  const read = pattern => new Set([...code.matchAll(pattern)].map(item => item[1]));
+  return { names: read(/^declare (?:var|function|namespace) (\w+)/gm), types: read(/^declare var (\w+): \{\r?\n(?: {4}.*\r?\n)*? {4}new\s*(?:<[^>\n]*>)?\(/gm) };
+})();
 
 const memoize = body => { const known = new Map(); return key => { if (!known.has(key)) known.set(key, body(key)); return known.get(key); }; };
 
 export function createTranslator({ bindings = defaultBindings } = {}) {
   const K = ts.SyntaxKind;
   const bindingsByModule = indexBindings(bindings);
-  const globals = new Set(["Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "console",
-    "window", "document", "navigator", "globalThis", "NaN", "Infinity", "setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "process", "localStorage", "Date", "Intl", "HTMLElement", "Element", "Node",
-    "HTMLInputElement", "HTMLAnchorElement", "ShadowRoot", "MouseEvent", "TouchEvent", "KeyboardEvent", "PointerEvent", "CSS", "performance", "getComputedStyle", "BigInt", "queueMicrotask", "encodeURI", "encodeURIComponent", "decodeURIComponent", "NodeList", "HTMLCollection", "DOMTokenList", "CSSStyleDeclaration", "StyleSheet", "CSSStyleSheet", "SVGElement", "Range", "Selection", "structuredClone", "requestIdleCallback", "cancelIdleCallback", "innerWidth", "innerHeight", "fetch", "crypto", "atob", "btoa", "AbortSignal",
-    "self", "setInterval", "clearInterval", "matchMedia", "getSelection", "sessionStorage", "location", "history", "screen", "Window", "Document", "DocumentFragment", "EventTarget", "Text", "Comment", "Animation", "CSSTransition", "CSSAnimation", "NodeFilter"]);
-  const isGlobal = name => globals.has(name) || constructible.has(name) || /^(HTML|SVG)\w*Element$/.test(name);
-  const constructible = new Set(["Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "URL", "Blob", "File", "AbortController", "Event", "CustomEvent",
-    "KeyboardEvent", "MouseEvent", "PointerEvent", "ResizeObserver", "MutationObserver", "IntersectionObserver", "DOMRect", "DOMException", "FormData", "FileReader", "URLSearchParams", "DataTransfer", "FocusEvent", "InputEvent", "WheelEvent", "DragEvent", "UIEvent", "MessageChannel", "ArrayBuffer", "Uint8Array", "DataView", "Proxy"]);
+  const globals = new Set([...browser.names, "Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "globalThis", "NaN", "Infinity", "process", "Date", "Intl", "BigInt",
+    "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent"]);
+  const constructible = new Set([...browser.types, "Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "ArrayBuffer", "Uint8Array", "DataView", "Proxy"]);
+  const isGlobal = name => globals.has(name) || constructible.has(name);
   const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
   const modules = new Map();
   const entries = new Map();
@@ -67,6 +72,12 @@ export function createTranslator({ bindings = defaultBindings } = {}) {
     if (spec.startsWith(".")) {
       const base = join(dirname(from), spec);
       return { file: candidates(base) };
+    }
+    if (spec.startsWith("#")) {
+      let home = dirname(from);
+      while (!isFile(join(home, "package.json")) && dirname(home) !== home) home = dirname(home);
+      const target = isFile(join(home, "package.json")) && exported(JSON.parse(readFileSync(join(home, "package.json"), "utf8")).imports ?? {}, spec);
+      return !target ? {} : target.startsWith(".") ? { file: candidates(join(home, target)) } : resolve(join(home, "package.json"), target);
     }
     const parts = spec.split("/");
     const name = parts.splice(0, spec.startsWith("@") ? 2 : 1).join("/");
@@ -135,6 +146,11 @@ export function createTranslator({ bindings = defaultBindings } = {}) {
       } else if (!ts.isEmptyStatement(node) && !(ts.isExpressionStatement(node) && ts.isStringLiteral(node.expression))) module.effects.push(node);
     }
     const loose = [];
+    const rootOf = node => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isParenthesizedExpression(node) ? rootOf(node.expression) : ts.isIdentifier(node) ? node.text : null;
+    const originOf = (name, seen = new Set()) => {
+      const value = !seen.has(name) && module.declarations.get(name)?.node;
+      return module.imports.has(name) ? name : value && ts.isIdentifier(value) ? originOf(value.text, seen.add(name)) : null;
+    };
     for (const node of module.effects) {
       const own = new Set();
       const visit = item => {
@@ -145,9 +161,13 @@ export function createTranslator({ bindings = defaultBindings } = {}) {
       };
       const call = ts.isExpressionStatement(node) && ts.isCallExpression(node.expression) ? node.expression : null;
       const isDirect = call && ts.isIdentifier(call.expression) && !isGlobal(call.expression.text);
-      const target = module.declarations.get(isDirect ? call.arguments.map(visit).find(Boolean) : visit(node));
+      const name = isDirect ? call.arguments.map(visit).find(Boolean) : visit(node);
+      const target = !originOf(name) && module.declarations.get(name);
       if (target) target.attached.push(node); else loose.push(node);
     }
+    // A module that changes an imported object first reads the values it keeps from it.
+    const origins = new Set(loose.map(node => ts.isExpressionStatement(node) && ts.isBinaryExpression(node.expression) ? originOf(ts.forEachChild(node.expression, function first(item) { return ts.isIdentifier(item) ? item.text : ts.forEachChild(item, first); })) : null).filter(Boolean));
+    if (origins.size) loose.unshift(...[...module.declarations.values()].filter(({ node }) => node && ts.isPropertyAccessExpression(node) && origins.has(originOf(rootOf(node)))).map(({ name }) => ({ read: name })));
     if (loose.length) declare("$effects", { attached: loose });
     return module;
   }
@@ -255,7 +275,7 @@ export function createTranslator({ bindings = defaultBindings } = {}) {
         return `Js.Obj()${names.map(item => { const found = find(target.namespace, item); return found?.module ? `.P(${text(item)}, ${link(request(found.module, found.name))})` : ""; }).join("")}`;
       }
       if (isGlobal(name)) return `Js.Global(${text(name)})`;
-      if (name === "require" || new RegExp(`\\btypeof ${name.replace(/\$/g, "\\$")}\\b`).test(module.source.text)) return `Js.Missing(${text(name)})`;
+      if (name === "require" || new RegExp(`\\btypeof ${name.replace(/\$/g, "\\$")}\\b|["']${name.replace(/\$/g, "\\$")}["'] in\\b`).test(module.source.text)) return `Js.Missing(${text(name)})`;
       return issue(node, `Name '${name}' is not available.`);
     }
 
@@ -769,6 +789,7 @@ ${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${err
         ? lambda(declaration.node, top, entry.name) : ts.isClassLike(declaration.node) ? classOf(declaration.node, top, declaration.node.name?.text ?? entry.name)
           : declaration.pattern ? listed(expression(declaration.node, top), declaration.pattern) : expression(declaration.node, top);
     const attached = declaration.attached.flatMap(item => {
+      if (item.read) return [`_ = ${link(request(module, item.read))};`];
       const inner = new Scope(top);
       return [...[...hoisted(item)].map(name => `object? ${inner.add(name)} = Js.Undefined;`), ...statement(item, inner)];
     });

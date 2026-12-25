@@ -180,11 +180,17 @@ import { loose } from "old/loose";
 import named from "old/tools/named";
 import * as reexported from "./reexported.mjs";
 import { seen } from "./effects.mjs";
+import { shared as hooked } from "./shared.mjs";
+import { wrapped } from "./hooks.mjs";
+import inner from "old/inner";
 const label = (parts, ...values) => [parts, parts.raw, values];
 const same = () => label\`a\${1}b\`[0];
 export const extra = {
   packages: () => [old.twice(4), old.deep.value, whole.default.twice(6), named.default, loose, Object.keys(reexported).sort(), reexported.first, old.name, old.mode],
   effects: () => seen,
+  hooks: () => [hooked.run(1), wrapped(2), inner],
+  shapes: () => { const own = { a: 1, b: 2 }; Object.defineProperty(own, "a", { value: 3, enumerable: true }); const body = () => 1; class Tagged { get [Symbol.toStringTag]() { return "Marcado"; } }
+    return [Object.keys(own), "call" in body, "push" in [], "length" in [], "nada" in body, body.constructor === Function, [new Error("x"), new Tagged(), [], {}, null].map(item => Object.prototype.toString.call(item)), decodeURI("%C3%A1%20%2f%3F%41")]; },
   tagged: () => { const own = { n: 3, tag(parts, value) { return parts[0] + value * this.n; } }; return [label\`x\${1}\\n\${"y"}\`, own.tag\`v\${2}\`, same() === same(), String.raw\`a\\n\${1}\`]; },
   live: () => { const out = [], map = new Map([[1, "a"], [2, "b"], [3, "c"]]); map.forEach((value, key) => { out.push(key + value); if (key === 1 && value === "a") { map.delete(1); map.delete(2); map.set(4, "d"); map.set(1, "z"); } if (key === 4) map.set(3, "x"); }); const set = new Set([1, 2, 3]); for (const item of set) { out.push(item); if (item < 3) { set.delete(item); set.add(item + 10); } if (item === 12) set.clear(); } const keys = map.keys(); keys.next(); map.set(9, "n"); out.push(...keys, [...map.values()].join(), set.size); return out; },
   labels: () => { const out = []; outer: for (let i = 0; i < 4; i++) { for (const j of [0, 1, 2]) { if (j === 1 && i === 1) continue outer; if (i === 3) break outer; out.push(i * 10 + j); } out.push("fim" + i); } block: { if (out.length) break block; out.push("nunca"); } let n = 0; again: do { n++; while (true) { if (n < 3) continue again; break again; } } while (true); return [out, n]; },
@@ -206,9 +212,12 @@ test("translated scripts give the same values as Node", async t => {
   writeFileSync(join(root, "node_modules/pack/dist/index.js"), 'export { size } from "./size.js";');
   writeFileSync(join(root, "node_modules/pack/dist/size.js"), "export const size = 12;");
   mkdirSync(join(root, "node_modules/old/cjs"), { recursive: true });
-  writeFileSync(join(root, "node_modules/old/package.json"), '{"name":"old","exports":{".":{"default":"./index.js"},"./loose":{"module":"./loose.js","default":"./loose.mjs"},"./tools/*":{"import":"./cjs/*.js"}}}');
+  writeFileSync(join(root, "node_modules/old/package.json"), '{"name":"old","exports":{".":{"default":"./index.js"},"./loose":{"module":"./loose.js","default":"./loose.mjs"},"./tools/*":{"import":"./cjs/*.js"},"./inner":"./inner.mjs"},"imports":{"#parts/*":"./parts/*.mjs"}}');
   writeFileSync(join(root, "node_modules/old/index.js"), "'use strict';\nif (process.env.NODE_ENV === 'production') { module.exports = require('./cjs/production.js'); } else { module.exports = require('./cjs/missing.js'); }");
   writeFileSync(join(root, "node_modules/old/cjs/production.js"), "const { factor } = require('./factor.json'); exports.twice = value => value * factor; exports.deep = { value: require('./named').default }; exports.name = 'antigo'; exports.mode = typeof module + typeof define;");
+  mkdirSync(join(root, "node_modules/old/parts"));
+  writeFileSync(join(root, "node_modules/old/inner.mjs"), 'export { default } from "#parts/one";');
+  writeFileSync(join(root, "node_modules/old/parts/one.mjs"), 'export default "interno";');
   writeFileSync(join(root, "node_modules/old/loose.js"), 'import named from "./cjs/named.js"; export const loose = named;');
   writeFileSync(join(root, "node_modules/old/loose.mjs"), 'import named from "./cjs/named.js"; export const loose = named.default;');
   writeFileSync(join(root, "node_modules/old/cjs/factor.json"), '{"factor":2}');
@@ -217,6 +226,8 @@ test("translated scripts give the same values as Node", async t => {
   writeFileSync(join(root, "reexported-parts.mjs"), "export const second = 2; export default 3;");
   writeFileSync(join(root, "effects-setup.mjs"), "let prefix = ''; export const setup = value => { prefix = value; }; export const read = value => prefix + value;");
   writeFileSync(join(root, "effects.mjs"), 'import { setup, read } from "./effects-setup.mjs"; const log = []; function add(value) { log.push(value); } add("um"); setup("p:"); add(read("dois")); export const seen = { get log() { return log; } };');
+  writeFileSync(join(root, "shared.mjs"), "export const shared = { run: value => 'base' + value };");
+  writeFileSync(join(root, "hooks.mjs"), 'import { shared } from "./shared.mjs"; const own = shared, before = own.run; own.run = value => "novo" + before(value); export const wrapped = value => own.run(value) + before(value);');
   writeFileSync(join(root, "extra.mjs"), extra);
   writeFileSync(join(root, "values.mjs"), values);
   writeFileSync(join(root, "parts.mjs"), parts);
@@ -230,6 +241,7 @@ test("translated scripts give the same values as Node", async t => {
   writeFileSync(join(app, "Program.cs"), `using Generated; using Transpiler.Runtime;
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 Library library = new();
+foreach (var effect in library.Effects) _ = effect();
 foreach (string name in Js.Keys(library.${entry.id})) Console.WriteLine(name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [Js.Invoke(library.${entry.id}, name, [])])));
 foreach (string name in Js.Keys(library.${later.id})) { var seen = Js.Arr([]); JsTasks.Run(() => Js.Invoke(library.${later.id}, name, [seen])); Console.WriteLine("later." + name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [seen]))); }`);
   writeFileSync(join(app, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType>
@@ -259,15 +271,16 @@ export const used = () => gone();
 export const late = () => { const out = []; for (let i = 0; i < 2; i++) { out.push(() => i); i += 0; } return out; };
 export const swap = () => new Date().getDay();
 export const probe = () => typeof ausente !== "undefined" ? ausente : 1;
+export const known = () => [new DOMParser(), new CustomEvent("a"), new TextEncoder(), CSS.escape("a")];
 export const fine = () => self; export const lazy = () => slow;
 export const { a: [deep], ...others } = { a: [1], b: 2 };`);
   const translator = createTranslator();
   const issues = name => translator.reach(translator.add(file, name)).flatMap(item => item.issues.map(({ line, message }) => `${line} ${message}`));
-  assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "probe", "fine", "deep", "others", "lazy"].map(issues), [
+  assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "probe", "known", "fine", "deep", "others", "lazy"].map(issues), [
     [], [],
     ["4 Class 'HTMLElement' of the browser cannot be extended."], ["5 Name 'Widget' is not available."], ["6 Package 'absent' is not available."],
-    ["7 A function inside this loop captures its counter."], [], [], ["4 Class 'HTMLElement' of the browser cannot be extended."],
-    ["11 This module-level destructuring cannot be translated."], ["11 This module-level destructuring cannot be translated."], ["10 React 'lazy' is not available."]
+    ["7 A function inside this loop captures its counter."], [], [], [], ["4 Class 'HTMLElement' of the browser cannot be extended."],
+    ["12 This module-level destructuring cannot be translated."], ["12 This module-level destructuring cannot be translated."], ["11 React 'lazy' is not available."]
   ]);
   assert.equal(translator.add(file, "nothing"), null);
 });
