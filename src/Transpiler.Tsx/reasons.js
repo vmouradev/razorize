@@ -107,6 +107,7 @@ export const reasons = {
   "unexported-path": "O pacote não permite acessar este arquivo",
   uninitialized: "A variável não tem valor inicial",
   "unknown-export": "Componente não encontrado",
+  "unknown-plugin": "Plugin ausente ou sem tradução",
   "unknown-hook": "Usa um recurso do React ainda sem suporte",
   "unknown-html-entity": "Símbolo HTML desconhecido",
   "unknown-reference": "Nome não encontrado",
