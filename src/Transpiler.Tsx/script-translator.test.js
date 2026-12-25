@@ -247,6 +247,10 @@ import * as space from "./binding.mjs";
 import { n as live, inc } from "./binding.mjs";
 import legacy, * as old from "./legacy.cjs";
 import { trace } from "./inner.mjs";
+import frozen, { changing, change } from "./snapshot.mjs";
+import partial, { partly, alter } from "./snapshot-part.mjs";
+import * as snapshot from "./snapshot.mjs";
+import * as mixed from "./mixed.mjs";
 const caught = run => { try { return run(); } catch (error) { return error.name; } };
 const all = list => list.map(run => run());
 const moduleConst = 1;
@@ -287,7 +291,25 @@ export const exact = {
   spaceClosed: () => [caught(() => { space.n = 9; }), caught(() => { space.nova = 9; }), caught(() => { delete space.n; }), caught(() => delete space.nada), caught(() => Object.defineProperty(space, "nova", { value: 1 })), "nova" in space],
   spaceCommon: () => { const before = old.default.count; legacy.add(); return [old.default === legacy, old === old, old.default.count - before]; },
   faults: () => [caught(() => null.a), caught(() => { undefined.a = 1; }), caught(() => (1)()), caught(() => ({}).nada()), caught(() => { for (const x of 5); }), caught(() => [].reduce((a, b) => a)), caught(() => "a" in 1), caught(() => { class A {} A(); }), caught(() => Promise())],
-  traced: () => trace(2)
+  traced: () => trace(2),
+  logicOnce: () => { const log = [], own = { b: 1 }, key = name => (log.push(name), name), at = () => (log.push("dono"), own); at()[key("a")] ??= 5; at()[key("a")] ||= 6; at()[key("b")] &&= 7; at()[key("c")] ||= key("valor"); at().b ??= key("nunca"); return [own, log]; },
+  logicSuper: () => { const log = []; class Base { get kept() { return this.store; } set kept(value) { this.store = value; } } class Own extends Base { fill() { return [super[(log.push("x"), "kept")] ??= 4, super.kept ||= 5]; } } return [new Own().fill(), log]; },
+  logicName: () => { const seen = []; const make = {}; make.run ??= () => 1; let named; named ??= () => 2; return [make.run(), named(), seen]; },
+  early: () => { const b = "fora", a = "fora"; return [caught(() => ((a = b, b = 1) => a)()), ((a = b, b = 1) => a)(5), caught(() => ((a = a) => a)()), caught(() => (({ x = b }, b) => x)({}, 1)), caught(() => (([x = y, y]) => x)([undefined, 1])),
+    ((a = () => b, b = 1) => a())(), ((a, b = a) => b)(3), (function (a = 1, b = () => a) { a = 9; return b(); })(), ((run = n => n ? run(n - 1) : "fim") => run(3))(), caught(() => new (class { constructor(a = b, b = 1) { this.a = a; } })().a), ((a, { b = a } = {}) => b)(4)]; },
+  earlyHead: () => { const x = 1, list = [1, 2], out = []; return [caught(() => { for (let x = x + 1; ;) return x; }), caught(() => { for (let a = x2, x2 = 1; ;) return a; }), caught(() => { for (const list of list) return list; }), caught(() => { for (const key in { a: key }) return key; }),
+    caught(() => { for (const list of [() => list]) return list(); }), caught(() => { for (const [a = b, b] of [[undefined, 1]]) return a; }), (() => { for (let i = 0, read = () => i; i < 2; i++) out.push(read()); return out; })(), (() => { for (let a = 1, b = a + 1; ;) return b; })()]; },
+  ownName: () => [caught(() => (function own() { own = 1; return typeof own; })()), (function own(own) { own = 1; return own; })(2), (function own() { var own = 3; own = 4; return own; })()],
+  snapshots: () => { const before = [frozen, changing, partial, partly]; change(); alter(); return [before, frozen, changing, snapshot.default, partial, partly]; },
+  mixedStars: () => [Object.keys(mixed), "same" in mixed, mixed.same, mixed.local, mixed.shared],
+  spaceNature: () => [Object.getPrototypeOf(space), Object.isExtensible(space), Object.isFrozen(space), Object.isSealed(space), Reflect.set(space, "zeta", 2), Reflect.deleteProperty(space, "zeta"), Reflect.deleteProperty(space, "nada"), Reflect.defineProperty(space, "nova", { value: 1 }), caught(() => typeof Object.freeze(space)), typeof space.constructor, space.zeta],
+  integerTexts: () => [16n == "0x10", "0b101" == 5n, 8n == "0o10", 1n == "0x", 1n == "-0x1", 17n > "0x10", 1n == "abc", String(BigInt("0x10")), String(BigInt("0b101")), String(BigInt(" 12 ")), String(BigInt("-7")), String(BigInt(true)), caught(() => BigInt("1.5")), caught(() => BigInt(1.5)), caught(() => BigInt(undefined)), caught(() => BigInt(null)), Number("0b101"), Number("0o17"), Number("0xffffffffffffffffff"), Number("-0x1"), Number("0x"), +"0xg"],
+  integerParts: () => [(255n).toString(16), (-255n).toString(2), (0n).toString(8), (35n).toString(36), (2n ** 70n).toString(), String(BigInt.asUintN(8, 257n)), String(BigInt.asUintN(8, -1n)), String(BigInt.asIntN(8, 255n)), String(BigInt.asIntN(8, 127n)), String(BigInt.asIntN(0, 5n)), caught(() => JSON.stringify({ a: 1n })), caught(() => isNaN(1n)), caught(() => isFinite(1n)), caught(() => new Int32Array([1n]).length)],
+  integerLimits: () => { const huge = 2n ** 40n; return [1n ** huge, 0n ** huge, (-1n) ** (huge + 1n), (-1n) ** huge, 1n >> huge, -1n >> huge, 0n << huge, 5n << -huge].map(String).concat(caught(() => 2n ** huge), caught(() => 1n << huge)); },
+  integerObjects: () => { const own = { valueOf: () => 5n }, one = { valueOf: () => 3 }; return [own * 2n, own - 1n, own ** 2n, own / 2n, own % 3n, -own, ~own].map(String).concat(typeof -own, caught(() => +own), caught(() => own * 2), one * 2, one - 1, -one, +one, new Date(5) - new Date(2), -new Date(4), [3] * [2], Number(own)); },
+  listNature: () => { const list = new Int32Array([1, 2]); return [list.constructor === Int32Array, Object.getPrototypeOf(list) === Int32Array.prototype, Object.prototype.toString.call(list), list.constructor.name, [].constructor === Array, new list.constructor(2).length]; },
+  instances: () => { const list = new Int32Array(1), Own = class {}, Bound = Own.bind(null), bare = Object.create(null); return [list instanceof Int32Array.bind(null), new Own() instanceof Bound, new Own() instanceof Bound.bind(null), caught(() => list instanceof {}), caught(() => list instanceof 5), caught(() => list instanceof "a"), bare instanceof Object, ({}) instanceof Object, Object.create({}) instanceof Object]; },
+  bareObject: () => { const bare = Object.create(null), cut = Object.setPrototypeOf({ a: 1 }, null), written = { __proto__: null, a: 1 }, above = { __proto__: { b: 2 }, a: 1 }; bare.x = 1; return [Object.getPrototypeOf(bare), Object.getPrototypeOf(cut), "toString" in bare, "constructor" in cut, typeof bare.hasOwnProperty, typeof bare.constructor, Object.keys(bare), Object.keys(written), Object.getPrototypeOf(written), above.b, Object.keys(above), Object.prototype.toString.call(bare), { ...bare }.x, typeof { ...bare }.toString]; }
 };`;
 
 test("translated scripts give the same values as Node", async t => {
@@ -320,6 +342,12 @@ test("translated scripts give the same values as Node", async t => {
   writeFileSync(join(root, "parts.mjs"), parts);
   writeFileSync(join(root, "binding.mjs"), binding);
   writeFileSync(join(root, "inner.mjs"), "import * as self from './inner.mjs'; export const trace = value => self.trace === trace ? value : 'outra';");
+  writeFileSync(join(root, "snapshot.mjs"), "export let changing = 0; export const change = () => { changing++; }; changing = 1; export default changing; changing = 2;");
+  writeFileSync(join(root, "snapshot-part.mjs"), "let { partly } = { partly: 'antes' }; export const alter = () => { partly = 'depois'; }; export default partly; export { partly };");
+  writeFileSync(join(root, "mixed.mjs"), 'export * from "./mixed-one.mjs"; export * from "./mixed-two.mjs"; export const local = "aqui";');
+  writeFileSync(join(root, "mixed-one.mjs"), 'export const same = 1, one = 1, local = "um"; export * from "./mixed-base.mjs";');
+  writeFileSync(join(root, "mixed-two.mjs"), 'export const same = 2, two = 2; export * from "./mixed-base.mjs";');
+  writeFileSync(join(root, "mixed-base.mjs"), "export const shared = 'base';");
   writeFileSync(join(root, "legacy.cjs"), "exports.count = 0; exports.add = () => { exports.count++; };");
   mkdirSync(join(root, "node_modules/virtual-view"));
   writeFileSync(join(root, "node_modules/virtual-view/package.json"), '{"name":"virtual-view","type":"module","exports":"./index.js"}');

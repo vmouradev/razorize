@@ -12,11 +12,22 @@ public class JsObject
 {
     public OrderedDictionary<string, object?> Fields { get; } = [];
     internal JsObject? Parent { get; set; }
+    internal bool IsBare { get; private set; }
     internal JsObject? Private { get; set; }
     internal virtual JsObject Self => this;
     internal HashSet<string>? Hidden { get; private set; }
 
     public JsObject P(object? key, object? value) { Fields[Js.Str(key)] = value; return this; }
+
+    public JsObject Above(object? parent)
+    {
+        if (parent is null or JsObject)
+        {
+            (Parent, IsBare) = (parent as JsObject, parent is null);
+        }
+
+        return this;
+    }
 
     public JsObject Getter(object? key, object? body) => Accessor(Js.Str(key), known => new((JsFunction)body!, known?.Setter));
     public JsObject Setter(object? key, object? body) => Accessor(Js.Str(key), known => new(known?.Getter, (JsFunction)body!));
@@ -171,6 +182,7 @@ public class JsFunction(string name, Func<object?[], object?> body) : JsObject
     public Func<object?, object?[], object?>? Receiver { get; init; }
     public Func<object?[], JsFunction, object?>? Builder { get; set; }
     internal JsHost? Owner { get; set; }
+    internal JsFunction? Target { get; init; }
     public JsObject Prototype
     {
         get

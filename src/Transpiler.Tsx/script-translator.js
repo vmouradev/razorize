@@ -21,6 +21,15 @@ const boundParts = (pattern, before = []) => pattern.elements.flatMap((element, 
 
 const isConstant = list => (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const;
 
+function isChanged(source, name) {
+  const holds = node => ts.isIdentifier(node) ? node.text === name : (ts.isArrayLiteralExpression(node) || ts.isObjectLiteralExpression(node) || ts.isSpreadElement(node) || ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node) || ts.isSpreadAssignment(node) || ts.isParenthesizedExpression(node)
+    || ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) && ts.forEachChild(node, holds) === true;
+  const visit = node => ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind) && holds(node.left)
+    || (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) && holds(node.operand)
+    || (ts.isForOfStatement(node) || ts.isForInStatement(node)) && holds(node.initializer) || ts.forEachChild(node, visit) === true;
+  return visit(source);
+}
+
 const memoize = body => { const known = new Map(); return key => { if (!known.has(key)) known.set(key, body(key)); return known.get(key); }; };
 
 // .NET knows the general categories only, so scripts and binary properties become the characters they hold.
@@ -153,6 +162,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
     const { source, isCommon } = parse(file);
     Object.assign(module, { source, isCommon });
     const declare = (name, value) => module.declarations.set(name, { name, attached: [], ...value });
+    let copied = null;
     for (const node of source.statements) {
       if (ts.isImportDeclaration(node)) {
         const clause = node.importClause;
@@ -167,7 +177,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
         else if (ts.isNamespaceExport(node.exportClause)) module.exports.set(node.exportClause.name.text, [spec, "*"]);
         else for (const item of node.exportClause.elements) module.exports.set(item.name.text, [spec, (item.propertyName ?? item.name).text]);
       } else if (ts.isExportAssignment(node)) {
-        if (ts.isIdentifier(node.expression)) module.exports.set("default", [undefined, node.expression.text]);
+        if (ts.isIdentifier(node.expression)) { module.exports.set("default", [undefined, node.expression.text]); copied = node; }
         else { declare("default", { node: node.expression }); module.exports.set("default", [undefined, "default"]); }
       } else if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
         const isExported = node.modifiers?.some(item => item.kind === K.ExportKeyword);
@@ -225,6 +235,14 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
       };
       replace(node);
     }
+    // The default export of a variable that changes keeps the value it has when the export runs.
+    const kept = copied && module.declarations.get(copied.expression.text);
+    if (kept && !kept.isConst && isChanged(source, kept.name)) {
+      const later = kept.attached.findIndex(item => item.pos > copied.pos);
+      kept.attached.splice(later < 0 ? kept.attached.length : later, 0, { keep: "default" });
+      declare("default", { copy: kept.name });
+      module.exports.set("default", [undefined, "default"]);
+    }
     // A module that changes an imported object first reads the values it keeps from it.
     const origins = new Set(loose.map(node => ts.isExpressionStatement(node) && ts.isBinaryExpression(node.expression) ? originOf(ts.forEachChild(node.expression, function first(item) { return ts.isIdentifier(item) ? item.text : ts.forEachChild(item, first); })) : null).filter(Boolean));
     if (origins.size) loose.unshift(...[...module.declarations.values()].filter(({ node }) => node && ts.isPropertyAccessExpression(node) && origins.has(originOf(rootOf(node)))).map(({ name }) => ({ read: name })));
@@ -259,7 +277,12 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
     };
     if (module.exports.has(name)) return follow(module.exports.get(name));
     const isLast = spec => Boolean(load(resolve(file, spec).file ?? file).isCommon);
-    for (const spec of module.stars.toSorted((first, second) => isLast(first) - isLast(second))) {
+    // The same name from two different modules belongs to neither of them.
+    const founds = module.stars.filter(spec => !isLast(spec)).map(spec => follow([spec, name])).filter(Boolean);
+    const known = founds.filter(item => item.module || item.namespace || item.binding && bound(item));
+    if (new Set(known.map(item => item.namespace ?? (item.module?.file ?? item.binding.name) + "#" + item.name)).size > 1) return null;
+    if (founds.length) return known[0] ?? founds[0];
+    for (const spec of module.stars.filter(isLast)) {
       const found = follow([spec, name]);
       if (found) return found;
     }
@@ -307,7 +330,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
     const read = (target, name) => !target || target.missing ? `Js.Fail(${text(target ? `Package '${target.missing}' is not available.` : `Name '${name}' is not available.`)})`
       : target.module ? link(request(target.module, target.name)) : target.namespace ? link(space(target.namespace)) : bound(target) ?? `Js.Fail(${text(unbound(target))})`;
     const value = module.isCommon ? `Js.Namespace(${link(request(module, "$common"))})`
-      : `new JsModule(new() { ${namesOf(file).toSorted().map(name => `[${text(name)}] = () => ${read(find(file, name), name)}`).join(", ")} })`;
+      : `new JsModule(new() { ${namesOf(file).toSorted().filter(name => module.exports.has(name) || find(file, name)).map(name => `[${text(name)}] = () => ${read(find(file, name), name)}`).join(", ")} })`;
     return `    object? v${entry.id};\n    public object? ${entry.id} => v${entry.id} ??= ${value};`;
   }
 
@@ -324,6 +347,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
     let maker = null;
     let again = null;
     const labels = [];
+    const isStrictCode = !module.isCommon || /^\s*["']use strict["']/m.test(module.source.text);
     const issue = (node, message) => {
       const { line } = module.source.getLineAndCharacterOfPosition(node.getStart(module.source));
       entry.issues.push({ file: module.file, line: line + 1, message });
@@ -400,23 +424,26 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
     const compound = new Map([[K.AsteriskAsteriskEqualsToken, "Pow"], [K.PlusEqualsToken, "Add"], [K.MinusEqualsToken, "Sub"], [K.AsteriskEqualsToken, "Mul"], [K.SlashEqualsToken, "Div"], [K.PercentEqualsToken, "Mod"], [K.BarEqualsToken, "BitOr"], [K.AmpersandEqualsToken, "BitAnd"],
       [K.CaretEqualsToken, "BitXor"], [K.LessThanLessThanEqualsToken, "Shl"], [K.GreaterThanGreaterThanEqualsToken, "Shr"], [K.GreaterThanGreaterThanGreaterThanEqualsToken, "UShr"]]);
 
-    function assign(target, change, scope) {
+    function assign(target, change, scope, when = (read, write) => write) {
       const node = ts.skipParentheses(target);
       if (ts.isIdentifier(node)) {
         const own = scope.get(node.text), id = reference(node, scope), mark = own && scope.mark(node.text);
         const isFixed = own ? mark?.isConst : module.imports.has(node.text) || module.declarations.get(node.text)?.isConst;
-        if (isFixed) return id === own || !own ? `Js.Constant(${change(id)})` : `Js.Seq(${change(id)}, ${id}, Js.Constant(null))`;
-        if (!own || id === own) return `(${id} = ${change(id)})`;
+        if (mark?.isIgnored) return when(id, change(id));
+        if (isFixed) return when(id, id === own || !own ? `Js.Constant(${change(id)})` : `Js.Seq(${change(id)}, ${id}, Js.Constant(null))`);
+        if (!own || id === own) return when(id, `(${id} = ${change(id)})`);
         const saved = temp();
-        return `Js.Seq(${saved} = ${change(id)}, ${id}, ${own} = ${saved})`;
+        return when(id, `Js.Seq(${saved} = ${change(id)}, ${id}, ${own} = ${saved})`);
       }
       if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
         const [owner, name] = [temp(), temp()];
         if (node.expression.kind === K.SuperKeyword && scope.get("super")) {
           const from = `${scope.get("super")}, ${name}, ${scope.get("this")}`;
-          return `Js.Seq(${name} = ${member(node, scope)}, Js.SuperSet(${from}, ${change(`Js.SuperGet(${from})`)}))`;
+          const before = `Js.SuperGet(${from})`;
+          return `Js.Seq(${name} = ${member(node, scope)}, ${when(before, `Js.SuperSet(${from}, ${change(before)})`)})`;
         }
-        return `Js.Seq(${owner} = ${owned(node, expression(node.expression, scope))}, ${name} = ${member(node, scope)}, Js.Set(${owner}, ${name}, ${change(`Js.Get(${owner}, ${name})`)}))`;
+        const before = `Js.Get(${owner}, ${name})`;
+        return `Js.Seq(${owner} = ${owned(node, expression(node.expression, scope))}, ${name} = ${member(node, scope)}, ${when(before, `Js.Set(${owner}, ${name}, ${change(before)})`)})`;
       }
       const saved = temp();
       return `Js.Seq(${saved} = ${change()}, ${[...unpack(node, saved, scope), saved].join(", ")})`;
@@ -531,6 +558,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
         return "Js.Obj()" + node.properties.map(item => {
           if (ts.isSpreadAssignment(item)) return `.S(${visit(item.expression)})`;
           if (ts.isShorthandPropertyAssignment(item)) return `.P(${literal(item.name.text)}, ${reference(item.name, scope)})`;
+          if (ts.isPropertyAssignment(item) && !ts.isComputedPropertyName(item.name) && item.name.text === "__proto__") return `.Above(${visit(item.initializer)})`;
           if (ts.isPropertyAssignment(item)) return `.P(${key(item.name, scope)}, ${ts.isArrowFunction(item.initializer) || ts.isFunctionExpression(item.initializer) ? lambda(item.initializer, scope, item.name.text ?? "") : visit(item.initializer)})`;
           const inner = new Scope(scope);
           inner.names.set("super", "");
@@ -580,11 +608,9 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
         if (logic === "and" && fixed(node.left) === false || logic === "or" && fixed(node.left)) return visit(node.left);
         if (logic) {
           const saved = temp();
-          const isAssignment = ts.isAssignmentOperator(operator);
-          const right = isAssignment ? assign(node.left, () => visit(node.right), scope) : visit(node.right);
-          const left = `${saved} = ${visit(node.left)}`;
-          return logic === "and" ? `(Js.True(${left}) ? ${right} : ${saved})` : logic === "or" ? `(Js.True(${left}) ? ${saved} : ${right})`
-            : `(Js.Nullish(${left}) ? ${right} : ${saved})`;
+          const choose = (left, right) => logic === "and" ? `(Js.True(${saved} = ${left}) ? ${right} : ${saved})` : logic === "or" ? `(Js.True(${saved} = ${left}) ? ${saved} : ${right})`
+            : `(Js.Nullish(${saved} = ${left}) ? ${right} : ${saved})`;
+          return ts.isAssignmentOperator(operator) ? assign(node.left, () => visit(node.right), scope, choose) : choose(visit(node.left), visit(node.right));
         }
         if (binary.has(operator)) return `Js.${binary.get(operator)}(${visit(node.left)}, ${visit(node.right)})`;
       }
@@ -599,7 +625,10 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
       const own = node.name && ts.isFunctionExpression(node) && mentions(node.body, node.name.text) ? `own${++counter}` : null;
       const code = region(() => {
         task = run;
-        return [...own ? [`object? ${inner.add(node.name.text)} = ${own}[0];`] : [], ...content(node, inner)];
+        if (!own) return content(node, inner);
+        const named = inner.add(node.name.text);
+        inner.marks.set(node.name.text, { isConst: true, isIgnored: !isStrictCode });
+        return [`object? ${named} = ${own}[0];`, ...content(node, new Scope(inner))];
       });
       const end = node.parameters.findIndex(item => item.initializer || item.dotDotDotToken), size = end < 0 ? node.parameters.length : end;
       const isPreventing = always(node, "preventDefault"), isStopping = always(node, "stopPropagation");
@@ -613,6 +642,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
     function content(node, inner) {
       const lines = [];
       if (!ts.isArrowFunction(node)) inner.names.set("arguments", "Js.Arr(a)");
+      lines.push(...hold(node.parameters, node, inner));
       node.parameters.forEach((item, index) => {
         const value = item.dotDotDotToken ? `Js.Rest(a, ${index})` : `Js.Arg(a, ${index})`;
         lines.push(...bind(item.name, value, item.initializer, inner, true));
@@ -723,11 +753,31 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
       return new Set(names);
     }
 
+    // Parameters and the variables of a loop head that a default value or an initializer can read too early start unset.
+    function hold(items, holder, scope, isConst = false) {
+      const ends = new Map(), early = new Set();
+      const collect = item => ts.isOmittedExpression(item) ? undefined : ts.isIdentifier(item.name) ? ends.set(item.name.text, item.end) : item.name.elements.forEach(collect);
+      const visit = node => { if (ts.isIdentifier(node) && node.pos < ends.get(node.text)) early.add(node.text); ts.forEachChild(node, visit); };
+      const scan = item => {
+        if (ts.isOmittedExpression(item)) return;
+        if (item.initializer) visit(item.initializer);
+        if (item.propertyName && ts.isComputedPropertyName(item.propertyName)) visit(item.propertyName);
+        if (!ts.isIdentifier(item.name)) item.name.elements.forEach(scan);
+      };
+      items.forEach(collect);
+      items.forEach(scan);
+      return [...early].map(name => {
+        const id = scope.add(name);
+        scope.marks.set(name, { block: holder, end: ends.get(name), isConst, isHeld: true });
+        return `object? ${id} = Js.Unset;`;
+      });
+    }
+
     function bind(name, value, initializer, scope, isDeclared, isConst = false) {
       const saved = temp();
       const full = initializer ? `(Js.Undefined == (${saved} = ${value}) ? ${expression(initializer, scope)} : ${saved})` : value;
       if (ts.isIdentifier(name)) {
-        const known = !isDeclared && scope.get(name.text);
+        const known = isDeclared ? scope.marks.get(name.text)?.isHeld && scope.names.get(name.text) : scope.get(name.text);
         if (known) return [`${known} = ${full};`];
         const lines = [`object? ${scope.add(name.text)} = ${full};`];
         if (isConst) scope.marks.set(name.text, { isConst });
@@ -810,7 +860,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
         const inner = new Scope(scope);
         const isList = node.initializer && ts.isVariableDeclarationList(node.initializer);
         const isBlockScoped = isList && Boolean(node.initializer.flags & ts.NodeFlags.BlockScoped);
-        const start = !node.initializer ? [] : isList ? declarations(node.initializer, inner, isBlockScoped) : [`_ = ${expression(node.initializer, inner)};`];
+        const start = !node.initializer ? [] : isList ? [...isBlockScoped ? hold(node.initializer.declarations, node, inner, isConstant(node.initializer)) : [], ...declarations(node.initializer, inner, isBlockScoped)] : [`_ = ${expression(node.initializer, inner)};`];
         const names = isList ? node.initializer.declarations.flatMap(boundNames) : [];
         if (isBlockScoped && hasCapture(node, names)) {
           // Each turn has its own variables, copied from the turn before, so a function keeps the ones of its turn.
@@ -827,13 +877,20 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
         const inner = new Scope(scope);
         const item = `i${++counter}`;
         const target = node.initializer;
-        const lines = ts.isVariableDeclarationList(target) ? bind(target.declarations[0].name, item, null, inner, Boolean(target.flags & ts.NodeFlags.BlockScoped), isConstant(target)) : [`_ = ${assign(target, () => item, inner)};`];
+        const isOwn = ts.isVariableDeclarationList(target) && Boolean(target.flags & ts.NodeFlags.BlockScoped);
+        const head = new Scope(scope), unset = [];
+        for (const name of isOwn ? boundNames(target.declarations[0]).filter(name => mentions(node.expression, name)) : []) {
+          unset.push(`object? ${head.add(name)} = Js.Unset;`);
+          head.marks.set(name, { block: node, isAlways: true });
+        }
+        const whole = lines => unset.length ? `{ ${unset.join(" ")} ${lines} }` : lines;
+        const lines = ts.isVariableDeclarationList(target) ? [...isOwn ? hold(target.declarations, node, inner, isConstant(target)) : [], ...bind(target.declarations[0].name, item, null, inner, isOwn, isConstant(target))] : [`_ = ${assign(target, () => item, inner)};`];
         if (node.awaitModifier) {
           if (!task) return [`_ = ${issue(node, "Top-level await cannot be translated.")};`];
           const [source, open, step] = [`i${++counter}`, `i${++counter}`, `i${++counter}`];
-          return [`{ object? ${source} = Js.AsyncIterator(${expression(node.expression, scope)}); bool ${open} = false; try { while (true) { ${open} = false; object? ${step} = await Js.Await(Js.Invoke(${source}, "next", Js.None)); if (Js.True(Js.Get(${step}, "done"))) break; object? ${item} = Js.Get(${step}, "value"); ${open} = true; ${lines.join("\n")} ${cycle(node, inner)} } } finally { if (${open}) _ = await Js.Close(${source}); } }`];
+          return [whole(`{ object? ${source} = Js.AsyncIterator(${expression(node.expression, head)}); bool ${open} = false; try { while (true) { ${open} = false; object? ${step} = await Js.Await(Js.Invoke(${source}, "next", Js.None)); if (Js.True(Js.Get(${step}, "done"))) break; object? ${item} = Js.Get(${step}, "value"); ${open} = true; ${lines.join("\n")} ${cycle(node, inner)} } } finally { if (${open}) _ = await Js.Close(${source}); } }`)];
         }
-        return [`foreach (var ${item} in Js.${ts.isForOfStatement(node) ? "Each" : "Keys"}(${expression(node.expression, scope)})) { ${lines.join("\n")} ${cycle(node, inner)} }`];
+        return [whole(`foreach (var ${item} in Js.${ts.isForOfStatement(node) ? "Each" : "Keys"}(${expression(node.expression, head)})) { ${lines.join("\n")} ${cycle(node, inner)} }`)];
       }
       if (ts.isSwitchStatement(node)) {
         const [value, inner] = [temp(), new Scope(scope)];
@@ -903,13 +960,14 @@ ${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${err
     }
 
     const top = new Scope(null);
-    const value = declaration.part ? partValue(declaration.part)
+    const value = declaration.copy ? `Js.Seq(${link(request(module, declaration.copy))}, v${entry.id})` : declaration.part ? partValue(declaration.part)
       : declaration.member ? (declaration.member === "default" ? `Js.Default(${link(request(module, "$common"))})` : `Js.Get(${link(request(module, "$common"))}, ${literal(declaration.member)})`)
       : !declaration.node ? "Js.Undefined" : ts.isFunctionDeclaration(declaration.node) || ts.isArrowFunction(declaration.node) || ts.isFunctionExpression(declaration.node)
         ? lambda(declaration.node, top, entry.name) : ts.isClassLike(declaration.node) ? classOf(declaration.node, top, declaration.node.name?.text ?? entry.name)
           : declaration.pattern ? listed(expression(declaration.node, top), declaration.pattern) : expression(declaration.node, top);
     const attached = declaration.attached.flatMap(item => {
       if (item.read) return [`_ = ${link(request(module, item.read))};`];
+      if (item.keep) return [`v${link(request(module, item.keep))} = v${entry.id};`];
       const inner = new Scope(top);
       return [...[...hoisted(item)].map(name => `object? ${inner.add(name)} = Js.Undefined;`), ...statement(item, inner)];
     });

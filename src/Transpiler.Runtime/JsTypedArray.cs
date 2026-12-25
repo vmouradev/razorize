@@ -37,7 +37,7 @@ public sealed class JsTypedArray(string type, List<object?> items, bool isPart =
 
     public override object? Keep(object? value)
     {
-        double number = Js.ToNumber(value);
+        double number = (double)Js.Num(value)!;
         int whole = Js.Int(number);
         return Type switch
         {

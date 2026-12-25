@@ -145,9 +145,9 @@ public static partial class Js
                     return 0;
                 }
 
-                if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                if (text.Length > 1 && text[0] == '0' && char.IsAsciiLetter(text[1]) && text[1] is not ('e' or 'E'))
                 {
-                    return long.TryParse(text.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long hex) ? hex : double.NaN;
+                    return Integer(text, out BigInteger whole) ? (double)whole : double.NaN;
                 }
 
                 if (text is "Infinity" or "+Infinity")
@@ -185,29 +185,35 @@ public static partial class Js
         (left, right) = (Primitive(left), Primitive(right));
         return left is string || right is string ? Str(left) + Str(right) : Compute(left, right, (a, b) => a + b, (a, b) => a + b);
     }
-    static object? Compute(object? left, object? right, Func<double, double, double> numbers, Func<BigInteger, BigInteger, BigInteger> bigs) => left is BigInteger first && right is BigInteger second ? bigs(first, second)
+    static object? Compute(object? left, object? right, Func<double, double, double> numbers, Func<BigInteger, BigInteger, BigInteger> bigs) => IsBig(ref left) | IsBig(ref right) && left is BigInteger first && right is BigInteger second ? bigs(first, second)
         : left is BigInteger || right is BigInteger ? throw new JsException(NewError("TypeError", "Cannot mix BigInt and other types, use explicit conversions")) : numbers(ToNumber(left), ToNumber(right));
     public static object? Sub(object? left, object? right) => Compute(left, right, (a, b) => a - b, (a, b) => a - b);
     public static object? Mul(object? left, object? right) => Compute(left, right, (a, b) => a * b, (a, b) => a * b);
     public static object? Div(object? left, object? right) => Compute(left, right, (a, b) => a / b, (a, b) => BigInteger.Divide(a, Divisor(b)));
     public static object? Mod(object? left, object? right) => Compute(left, right, (a, b) => a % b, (a, b) => BigInteger.Remainder(a, Divisor(b)));
     static BigInteger Divisor(BigInteger value) => value.IsZero ? throw new JsException(NewError("RangeError", "Division by zero")) : value;
-    public static object? Pow(object? left, object? right) => Compute(left, right, Math.Pow, (a, b) => b.Sign < 0 ? throw new JsException(NewError("RangeError", "Exponent must be non-negative")) : BigInteger.Pow(a, (int)b));
+    public static object? Pow(object? left, object? right) => Compute(left, right, Math.Pow, Power);
+    static BigInteger Power(BigInteger value, BigInteger exponent) => exponent.Sign < 0 ? throw new JsException(NewError("RangeError", "Exponent must be non-negative"))
+        : exponent.IsZero || value.IsOne ? BigInteger.One : value.IsZero ? value : value == BigInteger.MinusOne ? exponent.IsEven ? BigInteger.One : value
+        : BigInteger.Pow(value, Limited((value.GetBitLength() - 1) * exponent, exponent));
+    static BigInteger Shift(BigInteger value, BigInteger count) => value.IsZero ? value : count.Sign >= 0 ? value << Limited(value.GetBitLength() + count, count)
+        : -count > value.GetBitLength() ? value.Sign < 0 ? BigInteger.MinusOne : BigInteger.Zero : value >> (int)-count;
+    static int Limited(BigInteger size, BigInteger count) => size > 1 << 30 ? throw new JsException(NewError("RangeError", "Maximum BigInt size exceeded")) : (int)count;
     static object? Bits(object? left, object? right, Func<int, int, double> numbers, Func<BigInteger, BigInteger, BigInteger> bigs) => IsBig(ref left) | IsBig(ref right)
         ? Compute(left, right, (_, _) => 0, bigs) : numbers(Int(left), Int(right));
     static bool IsBig(ref object? value) => (value = value is JsObject and not JsDate ? Primitive(value) : value) is BigInteger;
     public static object? BitAnd(object? left, object? right) => Bits(left, right, (a, b) => a & b, (a, b) => a & b);
     public static object? BitOr(object? left, object? right) => Bits(left, right, (a, b) => a | b, (a, b) => a | b);
     public static object? BitXor(object? left, object? right) => Bits(left, right, (a, b) => a ^ b, (a, b) => a ^ b);
-    public static object? Shl(object? left, object? right) => Bits(left, right, (a, b) => a << (b & 31), (a, b) => a << (int)b);
-    public static object? Shr(object? left, object? right) => Bits(left, right, (a, b) => a >> (b & 31), (a, b) => a >> (int)b);
+    public static object? Shl(object? left, object? right) => Bits(left, right, (a, b) => a << (b & 31), Shift);
+    public static object? Shr(object? left, object? right) => Bits(left, right, (a, b) => a >> (b & 31), (a, b) => Shift(a, -b));
     public static object? UShr(object? left, object? right) => Bits(left, right, (a, b) => (uint)a >> (b & 31), (_, _) => throw Wrong("BigInts have no unsigned right shift, use >> instead"));
     public static object? BitNot(object? value) => IsBig(ref value) ? -(BigInteger)value! - 1 : (double)~Int(value);
     public static object? Not(object? value) => !True(value);
-    public static object? Neg(object? value) => value is BigInteger big ? -big : -ToNumber(value);
+    public static object? Neg(object? value) => IsBig(ref value) ? -(BigInteger)value! : -ToNumber(value);
     public static object? Num(object? value) => ToNumber(WithoutBig(value));
     public static object? Numeric(object? value) => IsBig(ref value) ? value : ToNumber(value);
-    static object? WithoutBig(object? value) => value is BigInteger ? throw Wrong("Cannot convert a BigInt value to a number") : value;
+    static object? WithoutBig(object? value) => IsBig(ref value) ? throw Wrong("Cannot convert a BigInt value to a number") : value;
     public static object? Inc(object? value) => IsBig(ref value) ? (BigInteger)value! + 1 : ToNumber(value) + 1;
     public static object? Dec(object? value) => IsBig(ref value) ? (BigInteger)value! - 1 : ToNumber(value) - 1;
 
@@ -243,7 +249,25 @@ public static partial class Js
     static bool Integer(string text, out BigInteger value)
     {
         value = BigInteger.Zero;
-        return text.Trim().Length == 0 || BigInteger.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
+        text = text.Trim();
+        int radix = text.Length > 1 && text[0] == '0' ? char.ToLowerInvariant(text[1]) switch { 'x' => 16, 'o' => 8, 'b' => 2, _ => 0 } : 0;
+        if (radix == 0)
+        {
+            return text.Length == 0 || BigInteger.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
+        }
+
+        foreach (char letter in text.AsSpan(2))
+        {
+            int digit = char.IsAsciiHexDigit(letter) ? Convert.ToInt32(letter.ToString(), 16) : radix;
+            if (digit >= radix)
+            {
+                return false;
+            }
+
+            value = value * radix + digit;
+        }
+
+        return text.Length > 2;
     }
 
 
@@ -283,6 +307,8 @@ public static partial class Js
     public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is IJsProxy proxy ? proxy.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) || IsMethod(item, Str(key)) || (Str(key) == "length" && item is JsArray or JsFunction) : throw Wrong($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
     static bool IsKnown(JsFunction type, string name) => globals.TryGetValue(name, out object? own) ? ReferenceEquals(own, type) : (JsHost.Current ?? type.Owner)?.IsGlobal(name, type) is true;
     public static object? InstanceOf(object? value, object? type) => type is JsObject and not JsRemote && ((JsObject)type).Read("Symbol(Symbol.hasInstance)") is JsFunction check ? True(check.Run(type, [value]))
+        : type is JsFunction { Target: { } bound } ? InstanceOf(value, bound)
+        : type is not null and not JsUndefined and (not JsObject or not (JsFunction or JsRemote or IJsProxy)) ? throw Wrong("Right-hand side of 'instanceof' is not callable")
         : type is JsFunction function && (Inherits(value, function) || IsKnown(function, Str(function.Read("name"))) && IsKind(value, function));
     static bool IsKind(object? value, JsFunction type) => value is JsRemote remote && remote.IsKind(Str(type.Read("name"))) || type.Builder is null && Str(type.Read("name")) switch
     {
@@ -294,7 +320,7 @@ public static partial class Js
         "Map" => value is JsMap { IsSet: false },
         "Set" => value is JsMap { IsSet: true },
         "RegExp" => value is JsRegex,
-        "Object" => value is JsObject and not JsModule,
+        "Object" => value is JsObject and not JsModule and not { IsBare: true },
         "Function" => value is JsFunction,
         _ => false
     };
@@ -342,8 +368,8 @@ public static partial class Js
         return Method(target, Str(key));
     }
 
-    static object? Method(object? target, string name) => name == "toString" && target is JsObject && Tag(target) == "Object" ? Get(Get(globals["Object"], "prototype"), name) : IsMethod(target, name) ? new JsFunction(name, args => Builtin(target, name, args)) { Method = name }
-        : name == "constructor" && target is not (JsRemote or JsSymbol or JsDate) && target is not JsObject { Parent: not null } && globals.TryGetValue(Tag(target), out object? type) ? type : Undefined;
+    static object? Method(object? target, string name) => target is JsObject { IsBare: true } or JsModule ? Undefined : name == "toString" && target is JsObject && Tag(target) == "Object" ? Get(Get(globals["Object"], "prototype"), name) : IsMethod(target, name) ? new JsFunction(name, args => Builtin(target, name, args)) { Method = name }
+        : name == "constructor" && target is not (JsRemote or JsSymbol or JsDate) && target is not JsObject { Parent: not null } && globals.TryGetValue(target is JsTypedArray list ? list.Type : Tag(target), out object? type) ? type : Undefined;
     public static object? Set(object? target, object? key, object? value)
     {
         if (target is not JsObject item)
@@ -380,7 +406,7 @@ public static partial class Js
     internal static object? Native(JsFunction method, object? self, object?[] args)
     {
         string name = method.Method!;
-        if (self is not JsRemote && IsMethod(self, name))
+        if (self is not JsRemote && IsBuiltin(self, name))
         {
             return Builtin(self, name, args);
         }
