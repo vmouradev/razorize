@@ -12,7 +12,7 @@ public static partial class Js
     static readonly HashSet<string> texts = ["split", "replace", "replaceAll", "includes", "startsWith", "endsWith", "indexOf", "lastIndexOf", "slice", "substring", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "codePointAt", "match", "matchAll", "padStart", "padEnd", "repeat", "normalize", "concat", "localeCompare", "at", "search", "substr", "toLocaleLowerCase", "toLocaleUpperCase", "trimLeft", "trimRight", "isWellFormed", "toWellFormed"];
     static readonly HashSet<string> maps = ["get", "set", "has", "delete", "add", "clear", "forEach", "keys", "values", "entries"];
 
-    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (name == asyncIteratorKey && target is JsAsyncGenerator) || (target is JsObject && name is "hasOwnProperty" or "propertyIsEnumerable" or "isPrototypeOf") || target switch
+    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (name == asyncIteratorKey && target is JsAsyncGenerator) || name is "hasOwnProperty" or "propertyIsEnumerable" or "isPrototypeOf" || target switch
     {
         JsTypedArray => name is "set" or "subarray" || (arrays.Contains(name) && name is not ("push" or "pop" or "shift" or "unshift" or "splice" or "concat" or "flat" or "flatMap")),
         JsArray => arrays.Contains(name),
@@ -63,6 +63,11 @@ public static partial class Js
         if (name == "isPrototypeOf")
         {
             return IsAbove(target, Arg(args, 0));
+        }
+
+        if (name is "hasOwnProperty" or "propertyIsEnumerable" && target is not JsObject)
+        {
+            return Keys(target).Contains(Str(args[0])) || (name == "hasOwnProperty" && target is string && args[0] is "length");
         }
 
         if (name is "hasOwnProperty" or "propertyIsEnumerable" && target is JsObject owner)
