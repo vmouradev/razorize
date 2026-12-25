@@ -848,13 +848,14 @@ public sealed class JsHost
             "clearTimeout" or "clearInterval" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
             "Node" => Constants(name, ("ELEMENT_NODE", 1), ("TEXT_NODE", 3), ("COMMENT_NODE", 8), ("DOCUMENT_NODE", 9), ("DOCUMENT_FRAGMENT_NODE", 11), ("DOCUMENT_POSITION_DISCONNECTED", 1), ("DOCUMENT_POSITION_PRECEDING", 2), ("DOCUMENT_POSITION_FOLLOWING", 4), ("DOCUMENT_POSITION_CONTAINS", 8), ("DOCUMENT_POSITION_CONTAINED_BY", 16)),
             "NodeFilter" => Constants(name, ("FILTER_ACCEPT", 1), ("FILTER_REJECT", 2), ("FILTER_SKIP", 3), ("SHOW_ELEMENT", 1), ("SHOW_TEXT", 4), ("SHOW_COMMENT", 128), ("SHOW_ALL", 4294967295)),
-            _ when char.IsUpper(name[0]) && name is not ("CSS" or "URL") => new JsFunction(name, _ => throw Js.Error($"Class constructor {name} cannot be invoked without 'new'")) { Builder = (args, _) => New(name, args) },
+            _ when char.IsUpper(name[0]) && name is not ("CSS" or "URL") => new JsFunction(name, _ => throw Js.Wrong($"Class constructor {name} cannot be invoked without 'new'")) { Builder = (args, _) => New(name, args) },
             "URL" => Remote("window/URL", []),
             "CSS" => new JsObject().P("escape", Js.Fn("escape", args => Escape(Js.Str(Js.Arg(args, 0))))).P("supports", Js.Fn("supports", args => Remote("window/CSS", []).Call("supports", args))),
             _ => Fetch(Remote("window", []), "get\0" + name)
         };
         if (made is JsFunction type && char.IsUpper(name[0]))
         {
+            type.Owner = this;
             JsPrototype own = new(this, name);
             prototypes.Add(own);
             _ = type.P("prototype", own.P("constructor", type));
@@ -862,6 +863,8 @@ public sealed class JsHost
 
         return made;
     }
+
+    internal bool IsGlobal(string name, JsFunction type) => globals.TryGetValue(name, out object? own) && ReferenceEquals(own, type);
 
     static string Escape(string text) => string.Concat(text.Select((letter, index) => letter switch
     {
@@ -874,7 +877,7 @@ public sealed class JsHost
     }));
 
     public JsFunction? Patched(JsRemote target, string name) => prototypes.Find(item => item.Fields.ContainsKey(name) && target.IsKind(item.Name))?.Fields[name] as JsFunction;
-    static JsObject Constants(string name, params (string Name, double Value)[] values) => values.Aggregate((JsObject)Js.Fn(name, _ => throw Js.Error("Illegal constructor"))!, (item, value) => item.P(value.Name, value.Value));
+    static JsObject Constants(string name, params (string Name, double Value)[] values) => values.Aggregate((JsObject)Js.Fn(name, _ => throw Js.Wrong("Illegal constructor"))!, (item, value) => item.P(value.Name, value.Value));
 
     double Repeat(object? body, double time, object?[] args)
     {
@@ -1287,7 +1290,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     public override IEnumerable<string> Names() => Fields.Keys;
     public object? Has(string key) => Fields.ContainsKey(key) || Cache.ContainsKey(key) || (JsSymbol.IsKey(key) ? false : JsHost.Current is null ? JsReact.IsInteractive ? throw new JsPending() : false : host.Has(this, key) is true);
 
-    public object? Call(string key, object?[] args) => Fields.TryGetValue(key, out object? own) ? own is JsFunction function ? function.Run(this, args) : throw Js.Error($"{key} is not a function")
+    public object? Call(string key, object?[] args) => Fields.TryGetValue(key, out object? own) ? own is JsFunction function ? function.Run(this, args) : throw Js.Wrong($"{key} is not a function")
         : host.Patched(this, key) is { } patched ? patched.Run(this, args) : Native(key, args);
     public object? Native(string key, object?[] args) => key == "composedPath" && Cache.TryGetValue("path", out object? path) ? path
         : IsShared(key) ? Js.Call(Js.Global(key), args)

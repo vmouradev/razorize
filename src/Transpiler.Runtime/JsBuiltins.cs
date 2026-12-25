@@ -12,7 +12,8 @@ public static partial class Js
     static readonly HashSet<string> texts = ["split", "replace", "replaceAll", "includes", "startsWith", "endsWith", "indexOf", "lastIndexOf", "slice", "substring", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "codePointAt", "match", "matchAll", "padStart", "padEnd", "repeat", "normalize", "concat", "localeCompare", "at", "search", "substr", "toLocaleLowerCase", "toLocaleUpperCase", "trimLeft", "trimRight", "isWellFormed", "toWellFormed"];
     static readonly HashSet<string> maps = ["get", "set", "has", "delete", "add", "clear", "forEach", "keys", "values", "entries"];
 
-    static bool IsMethod(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (name == asyncIteratorKey && target is JsAsyncGenerator) || name is "hasOwnProperty" or "propertyIsEnumerable" or "isPrototypeOf" || target switch
+    static bool IsMethod(object? target, string name) => target is not JsModule && IsBuiltin(target, name);
+    static bool IsBuiltin(object? target, string name) => name is "toString" or "valueOf" || (name == iteratorKey && target is string or JsArray or JsMap or JsGenerator) || (name == asyncIteratorKey && target is JsAsyncGenerator) || name is "hasOwnProperty" or "propertyIsEnumerable" or "isPrototypeOf" || target switch
     {
         JsTypedArray => name is "set" or "subarray" || (arrays.Contains(name) && name is not ("push" or "pop" or "shift" or "unshift" or "splice" or "concat" or "flat" or "flatMap")),
         JsArray => arrays.Contains(name),
@@ -96,7 +97,7 @@ public static partial class Js
         };
     }
 
-    static JsFunction Detached(string name) => new(name, _ => throw Error($"Function.prototype.{name} was called on undefined")) { Method = name };
+    static JsFunction Detached(string name) => new(name, _ => throw Wrong($"Function.prototype.{name} was called on undefined")) { Method = name };
 
     internal static string Radix(double number, int radix)
     {
@@ -167,7 +168,7 @@ public static partial class Js
             case "reduce":
                 if (items.Count == 0 && args.Length < 2)
                 {
-                    throw Error("Reduce of empty array with no initial value");
+                    throw Wrong("Reduce of empty array with no initial value");
                 }
 
                 object? total = args.Length > 1 ? args[1] : items[0];
@@ -315,7 +316,7 @@ public static partial class Js
             case string when JsTypedArray.Types.Contains(type) && Arg(args, 0) is not JsRemote: return JsTypedArray.Create(type, Arg(args, 0));
             case string when type.StartsWith("Intl.", StringComparison.Ordinal): return JsIntl.Create(type[5..], args);
             case string when type.EndsWith("Error", StringComparison.Ordinal): return NewError(type, args.Length > 0 ? Str(args[0]) : "");
-            default: return JsHost.Current is { } host ? host.New(type, args) : throw Error($"{type} is not defined");
+            default: return JsHost.Current is { } host ? host.New(type, args) : throw new JsException(NewError("ReferenceError", $"{type} is not defined"));
         }
     }
 
@@ -324,6 +325,7 @@ public static partial class Js
         : target is JsPrototype native && !native.Fields.ContainsKey(key) ? native.Describe(key) ?? Undefined
         : target is JsArray list && (key == "length" || (int.TryParse(key, out int index) && index >= 0 && index < list.Items.Count)) ? Obj().P("value", list.Read(key)).P("writable", true).P("enumerable", key != "length").P("configurable", key != "length")
         : target is not JsObject item || !item.Fields.TryGetValue(key, out object? value) ? Undefined
+        : item is JsModule ? Obj().P("value", item.Read(key)).P("writable", !JsSymbol.IsKey(key)).P("enumerable", !JsSymbol.IsKey(key)).P("configurable", false)
         : value is JsAccessor own ? Obj().P("get", own.Getter ?? Undefined).P("set", own.Setter ?? Undefined) : Obj().P("value", value).P("writable", true).P("enumerable", item.Hidden?.Contains(key) is not true).P("configurable", true);
 
     static object?[] OwnSymbols(object? target) => target is not JsObject item ? [] : [.. (item is IJsProxy ? item.Symbols() : item.Fields.Keys.Where(JsSymbol.IsKey)).Select(JsSymbol.From)];
@@ -334,6 +336,11 @@ public static partial class Js
         if (target is not JsObject item || descriptor is not JsObject source)
         {
             throw new JsException(NewError("TypeError", "Object.defineProperty called on non-object"));
+        }
+
+        if (item is JsModule)
+        {
+            throw new JsException(NewError("TypeError", $"Cannot define property {key}, object is not extensible"));
         }
 
         if (item is JsRemote)
@@ -358,6 +365,8 @@ public static partial class Js
         return target;
     }
 
+    static double Exact(object? value) => ToNumber(WithoutBig(value));
+    static int Whole32(object? value) => Int(WithoutBig(value));
     static JsObject Table(params (string Name, Func<object?[], object?> Body)[] functions)
     {
         JsObject table = new();
@@ -400,7 +409,7 @@ public static partial class Js
         return type;
     }
 
-    static JsObject Numbers(string type) => Typed(type, _ => throw Error($"Constructor {type} requires 'new'"), Table(
+    static JsObject Numbers(string type) => Typed(type, _ => throw Wrong($"Constructor {type} requires 'new'"), Table(
         ("from", args => JsTypedArray.Create(type, Invoke(Global("Array"), "from", args))), ("of", args => JsTypedArray.Create(type, Arr(args)))));
 
     static JsObject Typed(string name, Func<object?[], object?> body, object? members)
@@ -485,16 +494,16 @@ public static partial class Js
             }
         ))),
         ["Function"] = ((JsObject)Fn("Function", args => Compile(args))!).P("prototype", new JsObject().P("toString", ((JsObject)Fn("toString", _ => Undefined)!).P("call", Fn("call", args => $"function {Get(args[0], "name")}() {{ [native code] }}"))).P("call", Detached("call")).P("apply", Detached("apply")).P("bind", Detached("bind"))),
-        ["Reflect"] = Table(("construct", args => Build(args[0] as JsFunction, Each(args[1]).ToArray(), Arg(args, 2) as JsFunction ?? (JsFunction)args[0]!)), ("apply", args => args[0] is JsFunction own ? own.Run(args[1], Each(args[2]).ToArray()) : throw Error("Reflect.apply needs a function")),
+        ["Reflect"] = Table(("construct", args => Build(args[0] as JsFunction, Each(args[1]).ToArray(), Arg(args, 2) as JsFunction ?? (JsFunction)args[0]!)), ("apply", args => args[0] is JsFunction own ? own.Run(args[1], Each(args[2]).ToArray()) : throw Wrong("Reflect.apply needs a function")),
             ("defineProperty", args => { _ = Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2)); return T; }
         ), ("ownKeys", args => Arr([.. OwnKeys(args[0]), .. OwnSymbols(args[0])])), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1])), ("set", args => { _ = Set(args[0], args[1], Arg(args, 2)); return T; }
         ), ("deleteProperty", args => Delete(args[0], args[1])), ("getPrototypeOf", args => Invoke(Global("Object"), "getPrototypeOf", args))),
-        ["Math"] = (Table(("abs", args => Math.Abs(ToNumber(args[0]))), ("floor", args => Math.Floor(ToNumber(args[0]))), ("ceil", args => Math.Ceiling(ToNumber(args[0]))),
-            ("round", args => Math.Floor(ToNumber(args[0]) + 0.5)), ("trunc", args => Math.Truncate(ToNumber(args[0]))), ("sign", args => ToNumber(Arg(args, 0)) switch { > 0 => 1d, < 0 => -1d, double other => other }), ("sqrt", args => Math.Sqrt(ToNumber(args[0]))),
-            ("pow", args => Math.Pow(ToNumber(args[0]), ToNumber(args[1]))), ("sin", args => Math.Sin(ToNumber(args[0]))), ("cos", args => Math.Cos(ToNumber(args[0]))), ("tan", args => Math.Tan(ToNumber(args[0]))), ("asin", args => Math.Asin(ToNumber(args[0]))), ("acos", args => Math.Acos(ToNumber(args[0]))), ("atan", args => Math.Atan(ToNumber(args[0]))),
-            ("sinh", args => Math.Sinh(ToNumber(args[0]))), ("cosh", args => Math.Cosh(ToNumber(args[0]))), ("tanh", args => Math.Tanh(ToNumber(args[0]))), ("exp", args => Math.Exp(ToNumber(args[0]))), ("log", args => Math.Log(ToNumber(args[0]))), ("log2", args => Math.Log2(ToNumber(args[0]))), ("log10", args => Math.Log10(ToNumber(args[0]))), ("log1p", args => double.LogP1(ToNumber(args[0]))), ("expm1", args => double.ExpM1(ToNumber(args[0]))),
-            ("cbrt", args => Math.Cbrt(ToNumber(args[0]))), ("fround", args => (double)(float)ToNumber(args[0])), ("imul", args => (double)unchecked(Int(args[0]) * Int(args[1]))), ("clz32", args => (double)System.Numerics.BitOperations.LeadingZeroCount((uint)Int(args[0]))), ("atan2", args => Math.Atan2(ToNumber(args[0]), ToNumber(args[1]))),
-            ("hypot", args => Math.Sqrt(args.Sum(item => ToNumber(item) * ToNumber(item)))), ("random", _ => Random.Shared.NextDouble()), ("max", args => args.Select(ToNumber).Aggregate(double.NegativeInfinity, Math.Max)), ("min", args => args.Select(ToNumber).Aggregate(double.PositiveInfinity, Math.Min)))).P("PI", Math.PI).P("E", Math.E).P("LN2", Math.Log(2)).P("LN10", Math.Log(10)).P("LOG2E", 1 / Math.Log(2)).P("LOG10E", 1 / Math.Log(10)).P("SQRT2", Math.Sqrt(2)).P("SQRT1_2", Math.Sqrt(0.5)),
+        ["Math"] = (Table(("abs", args => Math.Abs(Exact(args[0]))), ("floor", args => Math.Floor(Exact(args[0]))), ("ceil", args => Math.Ceiling(Exact(args[0]))),
+            ("round", args => Math.Floor(Exact(args[0]) + 0.5)), ("trunc", args => Math.Truncate(Exact(args[0]))), ("sign", args => Exact(Arg(args, 0)) switch { > 0 => 1d, < 0 => -1d, double other => other }), ("sqrt", args => Math.Sqrt(Exact(args[0]))),
+            ("pow", args => Math.Pow(Exact(args[0]), Exact(args[1]))), ("sin", args => Math.Sin(Exact(args[0]))), ("cos", args => Math.Cos(Exact(args[0]))), ("tan", args => Math.Tan(Exact(args[0]))), ("asin", args => Math.Asin(Exact(args[0]))), ("acos", args => Math.Acos(Exact(args[0]))), ("atan", args => Math.Atan(Exact(args[0]))),
+            ("sinh", args => Math.Sinh(Exact(args[0]))), ("cosh", args => Math.Cosh(Exact(args[0]))), ("tanh", args => Math.Tanh(Exact(args[0]))), ("exp", args => Math.Exp(Exact(args[0]))), ("log", args => Math.Log(Exact(args[0]))), ("log2", args => Math.Log2(Exact(args[0]))), ("log10", args => Math.Log10(Exact(args[0]))), ("log1p", args => double.LogP1(Exact(args[0]))), ("expm1", args => double.ExpM1(Exact(args[0]))),
+            ("cbrt", args => Math.Cbrt(Exact(args[0]))), ("fround", args => (double)(float)Exact(args[0])), ("imul", args => (double)unchecked(Whole32(args[0]) * Whole32(args[1]))), ("clz32", args => (double)System.Numerics.BitOperations.LeadingZeroCount((uint)Whole32(args[0]))), ("atan2", args => Math.Atan2(Exact(args[0]), Exact(args[1]))),
+            ("hypot", args => Math.Sqrt(args.Sum(item => Exact(item) * Exact(item)))), ("random", _ => Random.Shared.NextDouble()), ("max", args => args.Select(Exact).Aggregate(double.NegativeInfinity, Math.Max)), ("min", args => args.Select(Exact).Aggregate(double.PositiveInfinity, Math.Min)))).P("PI", Math.PI).P("E", Math.E).P("LN2", Math.Log(2)).P("LN10", Math.Log(10)).P("LOG2E", 1 / Math.Log(2)).P("LOG10E", 1 / Math.Log(10)).P("SQRT2", Math.Sqrt(2)).P("SQRT1_2", Math.Sqrt(0.5)),
         ["Number"] = Typed("Number", args => args.Length > 0 ? ToNumber(args[0]) : 0d, (Table(("isNaN", args => args[0] is double.NaN), ("isFinite", args => args[0] is double value && double.IsFinite(value)),
             ("isInteger", args => args[0] is double value && double.IsInteger(value)), ("isSafeInteger", args => args[0] is double value && double.IsInteger(value) && Math.Abs(value) <= 9007199254740991d), ("parseFloat", Decimal), ("parseInt", Whole))).P("MAX_SAFE_INTEGER", 9007199254740991d).P("MIN_SAFE_INTEGER", -9007199254740991d).P("EPSILON", double.BitIncrement(1) - 1).P("MAX_VALUE", double.MaxValue).P("MIN_VALUE", double.Epsilon).P("POSITIVE_INFINITY", double.PositiveInfinity).P("NEGATIVE_INFINITY", double.NegativeInfinity).P("NaN", double.NaN)),
         ["String"] = Typed("String", args => args.Length == 0 ? "" : args[0] is JsSymbol symbol ? $"Symbol({symbol.Name})" : Str(args[0]), Table(("fromCharCode", args => string.Concat(args.Select(item => (char)ToNumber(item)))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))), ("raw", args => string.Concat(Each(Get(args[0], "raw")).SelectMany((part, index) => (string[])[Str(part), index + 1 < args.Length && index + 1 < Each(Get(args[0], "raw")).Count() ? Str(args[index + 1]) : ""]))))),
@@ -511,13 +520,13 @@ public static partial class Js
         ["process"] = Obj().P("env", Obj().P("NODE_ENV", "production")),
         ["Map"] = Typed("Map", _ => Fail("Map"), null),
         ["Set"] = Typed("Set", _ => Fail("Set"), null),
-        ["Promise"] = Typed("Promise", _ => throw Error("Promise constructor cannot be invoked without 'new'"), Table(("resolve", args => JsPromise.Of(Arg(args, 0))), ("reject", args => { JsPromise promise = new(); promise.Reject(Arg(args, 0)); return promise; }
+        ["Promise"] = Typed("Promise", _ => throw Wrong("Promise constructor cannot be invoked without 'new'"), Table(("resolve", args => JsPromise.Of(Arg(args, 0))), ("reject", args => { JsPromise promise = new(); promise.Reject(Arg(args, 0)); return promise; }
         ),
             ("all", args => JsPromise.All(Each(args[0]).ToArray(), false)), ("allSettled", args => JsPromise.All(Each(args[0]).ToArray(), true)), ("race", args => JsPromise.Race(Each(args[0]).ToArray())))),
         ["Date"] = DateType(),
         ["Intl"] = Table(((string[])["NumberFormat", "DateTimeFormat", "RelativeTimeFormat", "ListFormat", "PluralRules", "Collator", "DisplayNames", "Segmenter"]).Select(name => (name, (Func<object?[], object?>)(args => JsIntl.Create(name, args)))).ToArray()),
-        ["WeakRef"] = Typed("WeakRef", _ => throw Error("Constructor WeakRef requires 'new'"), null),
-        ["FinalizationRegistry"] = Typed("FinalizationRegistry", _ => throw Error("Constructor FinalizationRegistry requires 'new'"), null),
+        ["WeakRef"] = Typed("WeakRef", _ => throw Wrong("Constructor WeakRef requires 'new'"), null),
+        ["FinalizationRegistry"] = Typed("FinalizationRegistry", _ => throw Wrong("Constructor FinalizationRegistry requires 'new'"), null),
         ["Int8Array"] = Numbers("Int8Array"),
         ["Uint8Array"] = Numbers("Uint8Array"),
         ["Int16Array"] = Numbers("Int16Array"),
@@ -535,7 +544,7 @@ public static partial class Js
             string text when BigInteger.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out BigInteger big) => big,
             _ => throw new JsException(NewError(args[0] is double ? "RangeError" : "SyntaxError", $"Cannot convert {Str(args[0])} to a BigInt"))
         }, null),
-        ["ArrayBuffer"] = Typed("ArrayBuffer", _ => throw Error("Constructor ArrayBuffer requires 'new'"), Table(("isView", args => args[0] is JsTypedArray || (args[0] is JsRemote view && view.Read("buffer") is JsRemote)))),
+        ["ArrayBuffer"] = Typed("ArrayBuffer", _ => throw Wrong("Constructor ArrayBuffer requires 'new'"), Table(("isView", args => args[0] is JsTypedArray || (args[0] is JsRemote view && view.Read("buffer") is JsRemote)))),
         ["queueMicrotask"] = Fn("queueMicrotask", args => { JsTasks.Add(() => Call(args[0], None)); return Undefined; }),
         ["encodeURIComponent"] = Fn("encodeURIComponent", args => Encode(Str(Arg(args, 0)), "-_.!~*'()")),
         ["decodeURIComponent"] = Fn("decodeURIComponent", args => Uri.UnescapeDataString(Str(Arg(args, 0)))),

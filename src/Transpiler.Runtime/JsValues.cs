@@ -115,6 +115,29 @@ public class JsObject
     static bool IsIndex(string key) => key.Length is > 0 and < 10 && key.All(char.IsAsciiDigit) && (key.Length == 1 || key[0] != '0');
 }
 
+public sealed class JsModule : JsObject
+{
+    public JsModule(OrderedDictionary<string, Func<object?>> members)
+    {
+        foreach ((string name, Func<object?> read) in members)
+        {
+            Fields[name] = new JsAccessor(new JsFunction(name, _ => read()), null);
+        }
+
+        Fields["Symbol(Symbol.toStringTag)"] = "Module";
+    }
+
+    public override IEnumerable<string> Symbols() => [];
+    public override void Write(string key, object? value) => throw Js.Wrong(Fields.ContainsKey(key) ? $"Cannot assign to read only property '{key}' of object '[object Module]'" : $"Cannot add property {key}, object is not extensible");
+    internal void Refuse(string key)
+    {
+        if (Fields.ContainsKey(key))
+        {
+            throw Js.Wrong($"Cannot delete property '{key}' of [object Module]");
+        }
+    }
+}
+
 public sealed class JsList(List<object?> items) : JsArray(items)
 {
     public override object? Read(string key) => key == "item"
@@ -147,6 +170,7 @@ public class JsFunction(string name, Func<object?[], object?> body) : JsObject
     public Func<object?[], object?> Body { get; } = body;
     public Func<object?, object?[], object?>? Receiver { get; init; }
     public Func<object?[], JsFunction, object?>? Builder { get; set; }
+    internal JsHost? Owner { get; set; }
     public JsObject Prototype
     {
         get

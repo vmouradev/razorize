@@ -14,12 +14,14 @@ test("runtime module bindings are explicit, isolated and validated", t => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, "index.mjs");
   writeFileSync(join(root, "api.mjs"), 'export { format as display, unavailable } from "virtual-view";');
-  writeFileSync(file, 'import { display, unavailable } from "./api.mjs"; export const show = x => display(x); export const bad = () => unavailable();');
+  writeFileSync(file, 'import { display, unavailable } from "./api.mjs"; export const show = x => display(x); export const bad = () => unavailable(); import * as api from "./api.mjs"; export const whole = () => api.display(1);');
   const binding = { name: "View", modules: ["virtual-view"], runtime: "View.Module", members: ["format"] };
   const translator = createTranslator({ bindings: [binding] });
   const issues = (engine, name) => engine.reach(engine.add(file, name)).flatMap(item => item.issues.map(issue => issue.message));
   assert.deepEqual(issues(translator, "show"), []);
   assert.match(translator.emit("Demo", "Library"), /Js\.Get\(View\.Module, "format"\)/);
+  assert.deepEqual(issues(translator, "whole"), []);
+  assert.match(translator.emit("Demo", "Library"), /\["display"\] = \(\) => Js\.Get\(View\.Module, "format"\), \["unavailable"\] = \(\) => Js\.Fail\(/);
   assert.deepEqual(issues(translator, "bad"), ["View 'unavailable' is not available."]);
   assert.deepEqual(issues(createTranslator({ bindings: [] }), "show"), ["Package 'virtual-view' is not available."]);
   assert.throws(() => createTranslator({ bindings: [binding, binding] }), /invalid-script-module/);
@@ -236,6 +238,58 @@ export const extra = {
   objects: () => { class Kind { get [Symbol.toStringTag]() { return "tipo"; } } return [({}).constructor === Object, [].constructor === Array, "a".constructor === String, ({}).toString === Object.prototype.toString, Object.groupBy([1, 2, 3], x => x % 2 ? "impar" : "par"), Reflect.set({}, "a", 1), decodeURIComponent("%C3%A1%20b"), Object.isFrozen(1), Object.getOwnPropertyDescriptors({ a: 1 }), new Kind()[Symbol.toStringTag]]; }
 };`;
 
+const binding = `
+import { useState } from "virtual-view";
+export let n = 0; export function inc() { n++; } export let made = {}; export const zeta = 1; export { useState };
+export default "padrão"; export * as inner from "./inner.mjs"; export function own() { return this === undefined ? "nada" : typeof this; }`;
+const exact = `
+import * as space from "./binding.mjs";
+import { n as live, inc } from "./binding.mjs";
+import legacy, * as old from "./legacy.cjs";
+import { trace } from "./inner.mjs";
+const caught = run => { try { return run(); } catch (error) { return error.name; } };
+const all = list => list.map(run => run());
+const moduleConst = 1;
+const { moduleField } = { moduleField: 1 };
+export const exact = {
+  loopControl: () => { const out = []; for (let i = 0; i < 3; i++) out.push(i); return out; },
+  loopRewritten: () => { const runs = []; for (let i = 0; i < 3; i++) { runs.push(() => i); for (i of [i + 1]); } return all(runs); },
+  loopChanged: () => { const runs = []; for (let i = 0; i < 6; i++) { runs.push(() => i); i += 1; runs.push(() => i); } return all(runs); },
+  loopShared: () => { const runs = []; for (let i = 0; i < 3; i++) { runs.push(() => i, () => i++, () => i); } return [all(runs), all(runs)]; },
+  loopHead: () => { const runs = []; for (let i = 0, start = () => i; runs.push(start, () => i), i < 3; runs.push(() => i), i++) { runs.push(() => i); } return all(runs); },
+  loopJumps: () => { const runs = []; for (let i = 0; i < 9; i++) { runs.push(() => i); if (i === 1) continue; if (i === 6) break; i++; switch (i) { case 3: continue; default: i++; } } return all(runs); },
+  loopFinally: () => { const runs = [], log = []; for (let i = 0; i < 5; i++) { try { runs.push(() => i); i++; } finally { log.push(i); if (i === 3) continue; } log.push("f" + i); } return [all(runs), log]; },
+  loopLabels: () => { const runs = []; outer: for (let i = 0; i < 5; i++) { for (let j = 0; j < 3; j++) { runs.push(() => i * 10 + j); if (j === 1) { i++; continue outer; } if (i === 4) break outer; } } return all(runs); },
+  loopParts: () => { const runs = []; for (let [a, { b }] = [0, { b: 5 }]; a < b; a++, b--) { runs.push(() => [a, b]); [a] = [a + 0]; } return all(runs); },
+  loopClass: () => { const kinds = []; for (let i = 0; i < 2; i++) { kinds.push(class { value = i; }); i += 0; } return kinds.map(Kind => new Kind().value); },
+  loopReturn: () => { for (let i = 0; ; i++) { const read = () => i; if (i === 2) return read(); } },
+  loopNested: () => { const runs = []; for (let i = 0; i < 2; i++) { runs.push(() => i); for (const x of [1, 2, 3]) { if (x === 2) continue; i += 0; runs.push(() => x + i); } let k = 0; while (k < 2) { k++; if (k === 1) continue; } } return all(runs); },
+  constant: () => [caught(() => { const value = 1; value = 2; return value; }), caught(() => { const value = 1; value += 1; return value; }), caught(() => { const value = 1; value++; return value; }), caught(() => { const value = 1; [value] = [2]; return value; }),
+    caught(() => { const value = 1; for (value of [2]); return value; }), caught(() => { for (const i = 0; i < 2; i++); return "sem erro"; }), caught(() => { const { value } = { value: 1 }; ({ value } = { value: 2 }); return value; })],
+  constantLogic: () => { const log = [], one = 1, none = null; const add = value => (log.push(value), value); return [caught(() => one ??= add(2)), caught(() => none ??= add(3)), caught(() => one ||= add(4)), caught(() => one &&= add(5)), caught(() => { one = add(6); }), one, none, log]; },
+  constantModule: () => [caught(() => { moduleConst = 2; }), caught(() => { moduleField++; }), caught(() => { live = 2; }), caught(() => { space = 2; }), moduleConst, moduleField],
+  constantClass: () => [caught(() => { class Own { static change() { Own = 1; } } Own.change(); return "sem erro"; }), (() => { class Own {} Own = 3; return Own; })()],
+  temporal: () => [caught(() => { const read = () => pending; return String(read()); let pending = 5; }), caught(() => { const value = other; const other = 1; return String(value); }), caught(() => { let own = own + 1; return String(own); }), caught(() => { typeof late; let late; return "sem erro"; }),
+    caught(() => { late = 1; let late; return late; }), caught(() => { return read(); const value = 1; function read() { return String(value); } }), caught(() => { const made = new Late(); class Late {} return typeof made; }), caught(() => { const { a = b, b } = {}; return String(a); })],
+  temporalOuter: () => { const x = "fora"; return [caught(() => { { const seen = x; let x = 1; return seen; } }), x]; },
+  temporalSwitch: () => { const pick = key => caught(() => { switch (key) { case 0: let value = "um"; return value; case 1: return String(value); default: value = 1; return value; } }); return [pick(0), pick(1), pick(2)]; },
+  switchFunction: () => { switch (1) { case 0: function twice(x) { return x * 2; } default: return twice(4); } },
+  temporalFine: () => { const out = []; for (let turn = 0; turn < 2; turn++) { const read = () => value; let value; out.push(read()); value = turn; out.push(read()); } const even = n => n === 0 || odd(n - 1), odd = n => n !== 0 && even(n - 1); return [out, even(4), run(), typeof later]; var later = 1; function run() { return "içada"; } },
+  integers: () => [String(2n ** 64n), String(2n ** 64n + 1n), caught(() => String(2n ** -1n)), caught(() => String(2n ** 1)), caught(() => String(1n / 0n)), caught(() => String(1n % 0n)), caught(() => String(+1n)), caught(() => String(Math.pow(2n, 2n))), caught(() => String(Math.max(1n, 2)))],
+  integerSteps: () => { let big = 2n ** 64n; const before = big++; const after = ++big; big--; big **= 2n; return [String(before), String(after), String(big), typeof before]; },
+  integerBits: () => [String(12n & 10n), String(12n | 3n), String(12n ^ 10n), String(1n << 70n), String(-5n >> 1n), String(8n << -2n), String(~5n), caught(() => String(8n >>> 1n)), caught(() => String(1n & 1)), 12 & 10, -5 >>> 28],
+  integerOrder: () => [2n ** 64n < 2n ** 64n + 1n, 2n ** 64n >= 2n ** 64n + 1n, 1n < 1.5, 2n > 1.5, 1n == 1, 2n ** 64n + 1n == 2 ** 64, 1n === 1, 3n > "2", "4" > 3n, 1n < NaN, 1n < Infinity, -1n > -Infinity, 1n == "1", 0n == "", 1n == true],
+  nominal: () => { const list = new Int32Array(1), map = new Map(), error = new TypeError("x"), done = Promise.resolve(); { function Int32Array() {} function Map() {} function TypeError() {} class Promise {} function Array() {} function Object() {} return [list instanceof Int32Array, map instanceof Map, error instanceof TypeError, done instanceof Promise, [] instanceof Array, {} instanceof Object]; } },
+  nominalKnown: () => [new Int32Array(1) instanceof Int32Array, new Map() instanceof Map, new Set() instanceof Map, new TypeError("x") instanceof Error, new Error("x") instanceof TypeError, [] instanceof Array, [] instanceof Object, (() => 1) instanceof Function, /a/ instanceof RegExp, Promise.resolve() instanceof Promise],
+  nominalOwn: () => { class Even { static [Symbol.hasInstance](value) { return value % 2 === 0; } } class Many extends Map {} return [2 instanceof Even, 3 instanceof Even, new Many() instanceof Many, new Many() instanceof Map]; },
+  live: () => { const alias = space, before = space.n; space.inc(); inc(); return [space.n - before, alias.n === space.n, live === space.n, alias === space, space.made === space.made]; },
+  spaceKeys: () => [Object.keys(space), space.default, space.inner.trace(1), space.inner === space.inner, "n" in space, "nada" in space, space.nada, "toString" in space, space.hasOwnProperty, typeof space.useState, Object.keys({ ...space }).length, space.own(), Object.prototype.toString.call(space)],
+  spaceClosed: () => [caught(() => { space.n = 9; }), caught(() => { space.nova = 9; }), caught(() => { delete space.n; }), caught(() => delete space.nada), caught(() => Object.defineProperty(space, "nova", { value: 1 })), "nova" in space],
+  spaceCommon: () => { const before = old.default.count; legacy.add(); return [old.default === legacy, old === old, old.default.count - before]; },
+  faults: () => [caught(() => null.a), caught(() => { undefined.a = 1; }), caught(() => (1)()), caught(() => ({}).nada()), caught(() => { for (const x of 5); }), caught(() => [].reduce((a, b) => a)), caught(() => "a" in 1), caught(() => { class A {} A(); }), caught(() => Promise())],
+  traced: () => trace(2)
+};`;
+
 test("translated scripts give the same values as Node", async t => {
   const root = mkdtempSync(join(tmpdir(), "script-translator-"));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -264,10 +318,18 @@ test("translated scripts give the same values as Node", async t => {
   writeFileSync(join(root, "extra.mjs"), extra);
   writeFileSync(join(root, "values.mjs"), values);
   writeFileSync(join(root, "parts.mjs"), parts);
+  writeFileSync(join(root, "binding.mjs"), binding);
+  writeFileSync(join(root, "inner.mjs"), "import * as self from './inner.mjs'; export const trace = value => self.trace === trace ? value : 'outra';");
+  writeFileSync(join(root, "legacy.cjs"), "exports.count = 0; exports.add = () => { exports.count++; };");
+  mkdirSync(join(root, "node_modules/virtual-view"));
+  writeFileSync(join(root, "node_modules/virtual-view/package.json"), '{"name":"virtual-view","type":"module","exports":"./index.js"}');
+  writeFileSync(join(root, "node_modules/virtual-view/index.js"), "export const useState = () => 1;");
+  writeFileSync(join(root, "exact.mjs"), exact);
   const translator = createTranslator();
+  const precise = translator.add(join(root, "exact.mjs"), "exact");
   const entry = translator.add(join(root, "values.mjs"), "cases");
   const later = translator.add(join(root, "values.mjs"), "later");
-  assert.deepEqual([entry, later].flatMap(item => translator.reach(item)).flatMap(item => item.issues.map(issue => issue.message)), []);
+  assert.deepEqual([entry, later, precise].flatMap(item => translator.reach(item)).flatMap(item => item.issues.map(issue => issue.message)), []);
   const app = join(root, "app");
   mkdirSync(app);
   writeFileSync(join(app, "Library.g.cs"), translator.emit("Generated", "Library"));
@@ -276,6 +338,7 @@ Console.OutputEncoding = System.Text.Encoding.UTF8;
 Library library = new();
 foreach (var effect in library.Effects) _ = effect();
 foreach (string name in Js.Keys(library.${entry.id})) Console.WriteLine(name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [Js.Invoke(library.${entry.id}, name, [])])));
+foreach (string name in Js.Keys(library.${precise.id})) { string text; try { text = Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [Js.Invoke(library.${precise.id}, name, [])])); } catch (Exception error) { text = "falhou: " + error.Message; } Console.WriteLine("exact." + name + "=" + text); }
 foreach (string name in Js.Keys(library.${later.id})) { var seen = Js.Arr([]); JsTasks.Run(() => Js.Invoke(library.${later.id}, name, [seen])); Console.WriteLine("later." + name + "=" + Js.Str(Js.Invoke(Js.Global("JSON"), "stringify", [seen]))); }`);
   writeFileSync(join(app, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType>
 <ImplicitUsings>enable</ImplicitUsings><NoWarn>CS0162;CS0168;CS0219;CS1998</NoWarn></PropertyGroup><ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
@@ -287,6 +350,8 @@ foreach (string name in Js.Keys(library.${later.id})) { var seen = Js.Arr([]); J
   process.env.NODE_ENV = "production";
   const { cases, later: tasks } = await import(pathToFileURL(join(root, "values.mjs")));
   const expected = Object.fromEntries(Object.entries(cases).map(([name, body]) => [name, JSON.stringify(body())]));
+  const { exact: silent } = await import(pathToFileURL(join(root, "exact.mjs")));
+  for (const [name, body] of Object.entries(silent)) expected["exact." + name] = JSON.stringify(body());
   for (const [name, body] of Object.entries(tasks)) { const seen = []; await body(seen); expected["later." + name] = JSON.stringify(seen); }
   assert.deepEqual(actual, expected);
 });
@@ -312,7 +377,7 @@ export const { a: [...deep], ...others } = { a: [1], b: 2 };`);
   assert.deepEqual(["load", "steps", "self", "made", "used", "late", "swap", "probe", "known", "fine", "deep", "others", "lazy"].map(issues), [
     [], [],
     ["4 Class 'HTMLElement' of the browser cannot be extended."], ["5 Name 'Widget' is not available."], ["6 Package 'absent' is not available."],
-    ["7 A function inside this loop captures its counter."], [], [], [], ["4 Class 'HTMLElement' of the browser cannot be extended."],
+    [], [], [], [], ["4 Class 'HTMLElement' of the browser cannot be extended."],
     ["12 This module-level destructuring cannot be translated."], ["12 This module-level destructuring cannot be translated."], ["11 React 'lazy' is not available."]
   ]);
   assert.equal(translator.add(file, "nothing"), null);

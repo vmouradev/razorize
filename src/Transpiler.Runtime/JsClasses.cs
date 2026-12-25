@@ -83,5 +83,5 @@ public static partial class Js
     }
 
     public static object? SuperCall(JsObject home, object? key, object? self, object?[] args) => home.Parent?.Read(Str(key), self) is JsFunction own ? own.Run(self, args)
-        : IsMethod(self, Str(key)) ? Builtin(self, Str(key), args) : throw Error($"(intermediate value).{Str(key)} is not a function");
+        : IsMethod(self, Str(key)) ? Builtin(self, Str(key), args) : throw Wrong($"(intermediate value).{Str(key)} is not a function");
 }

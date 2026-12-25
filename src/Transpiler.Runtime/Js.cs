@@ -45,6 +45,11 @@ public static partial class Js
         return copy;
     }
 
+    public static readonly object Unset = new();
+    public static object? Ready(object? value, string name) => ReferenceEquals(value, Unset) ? Early(name) : value;
+    public static JsException Wrong(string message) => new(NewError("TypeError", message));
+    static object? Early(string name) => throw new JsException(NewError("ReferenceError", $"Cannot access '{name}' before initialization"));
+    public static object? Constant(object? _) => throw Wrong("Assignment to constant variable.");
     public static object? Fail(string message) => throw new NotSupportedException(message);
     public static object? Missing(string name)
     {
@@ -171,7 +176,8 @@ public static partial class Js
     static object? Plain(JsObject item) => item is not (JsRemote or JsDate) && item.TryFind("valueOf", out object? body) && body is JsFunction own && own.Run(item, None) is { } value and not JsObject ? value : Undefined;
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, JsObject> templates = new();
     public static object? Strings(string id, object?[] cooked, object?[] raw) => templates.GetOrAdd(id, _ => ((JsObject)Arr(cooked)!).P("raw", Arr(raw)));
-    public static object? Namespace(object? module, bool isStrict) => !isStrict && module is JsObject own && True(own.Read("__esModule")) ? module : new JsObject { Parent = module as JsObject }.P("default", module);
+    public static object? Interop(object? module, object? space) => module is JsObject own && True(own.Read("__esModule")) ? module : space;
+    public static object? Namespace(object? module) => new JsObject { Parent = module as JsObject }.P("default", module);
     public static object? Default(object? module) => module is JsObject item && True(item.Read("__esModule")) && item.TryFind("default", out _) ? Get(item, "default") : module;
     public static object? Text(object?[] parts) => string.Concat(parts.Select(Str));
     public static object? Add(object? left, object? right)
@@ -183,26 +189,61 @@ public static partial class Js
         : left is BigInteger || right is BigInteger ? throw new JsException(NewError("TypeError", "Cannot mix BigInt and other types, use explicit conversions")) : numbers(ToNumber(left), ToNumber(right));
     public static object? Sub(object? left, object? right) => Compute(left, right, (a, b) => a - b, (a, b) => a - b);
     public static object? Mul(object? left, object? right) => Compute(left, right, (a, b) => a * b, (a, b) => a * b);
-    public static object? Div(object? left, object? right) => Compute(left, right, (a, b) => a / b, BigInteger.Divide);
-    public static object? Mod(object? left, object? right) => Compute(left, right, (a, b) => a % b, BigInteger.Remainder);
-    public static object? Pow(object? left, object? right) => Math.Pow(ToNumber(left), ToNumber(right));
-    public static object? BitAnd(object? left, object? right) => (double)(Int(left) & Int(right));
-    public static object? BitOr(object? left, object? right) => (double)(Int(left) | Int(right));
-    public static object? BitXor(object? left, object? right) => (double)(Int(left) ^ Int(right));
-    public static object? Shl(object? left, object? right) => (double)(Int(left) << (Int(right) & 31));
-    public static object? Shr(object? left, object? right) => (double)(Int(left) >> (Int(right) & 31));
-    public static object? UShr(object? left, object? right) => (double)((uint)Int(left) >> (Int(right) & 31));
-    public static object? BitNot(object? value) => (double)~Int(value);
+    public static object? Div(object? left, object? right) => Compute(left, right, (a, b) => a / b, (a, b) => BigInteger.Divide(a, Divisor(b)));
+    public static object? Mod(object? left, object? right) => Compute(left, right, (a, b) => a % b, (a, b) => BigInteger.Remainder(a, Divisor(b)));
+    static BigInteger Divisor(BigInteger value) => value.IsZero ? throw new JsException(NewError("RangeError", "Division by zero")) : value;
+    public static object? Pow(object? left, object? right) => Compute(left, right, Math.Pow, (a, b) => b.Sign < 0 ? throw new JsException(NewError("RangeError", "Exponent must be non-negative")) : BigInteger.Pow(a, (int)b));
+    static object? Bits(object? left, object? right, Func<int, int, double> numbers, Func<BigInteger, BigInteger, BigInteger> bigs) => IsBig(ref left) | IsBig(ref right)
+        ? Compute(left, right, (_, _) => 0, bigs) : numbers(Int(left), Int(right));
+    static bool IsBig(ref object? value) => (value = value is JsObject and not JsDate ? Primitive(value) : value) is BigInteger;
+    public static object? BitAnd(object? left, object? right) => Bits(left, right, (a, b) => a & b, (a, b) => a & b);
+    public static object? BitOr(object? left, object? right) => Bits(left, right, (a, b) => a | b, (a, b) => a | b);
+    public static object? BitXor(object? left, object? right) => Bits(left, right, (a, b) => a ^ b, (a, b) => a ^ b);
+    public static object? Shl(object? left, object? right) => Bits(left, right, (a, b) => a << (b & 31), (a, b) => a << (int)b);
+    public static object? Shr(object? left, object? right) => Bits(left, right, (a, b) => a >> (b & 31), (a, b) => a >> (int)b);
+    public static object? UShr(object? left, object? right) => Bits(left, right, (a, b) => (uint)a >> (b & 31), (_, _) => throw Wrong("BigInts have no unsigned right shift, use >> instead"));
+    public static object? BitNot(object? value) => IsBig(ref value) ? -(BigInteger)value! - 1 : (double)~Int(value);
     public static object? Not(object? value) => !True(value);
     public static object? Neg(object? value) => value is BigInteger big ? -big : -ToNumber(value);
-    public static object? Num(object? value) => ToNumber(value);
-    public static object? Inc(object? value) => ToNumber(value) + 1;
-    public static object? Dec(object? value) => ToNumber(value) - 1;
+    public static object? Num(object? value) => ToNumber(WithoutBig(value));
+    public static object? Numeric(object? value) => IsBig(ref value) ? value : ToNumber(value);
+    static object? WithoutBig(object? value) => value is BigInteger ? throw Wrong("Cannot convert a BigInt value to a number") : value;
+    public static object? Inc(object? value) => IsBig(ref value) ? (BigInteger)value! + 1 : ToNumber(value) + 1;
+    public static object? Dec(object? value) => IsBig(ref value) ? (BigInteger)value! - 1 : ToNumber(value) - 1;
 
     static bool Order(object? left, object? right, Func<double, double, bool> numbers, Func<int, bool> texts)
     {
         (left, right) = (left is JsDate start ? start.Value : Primitive(left), right is JsDate end ? end.Value : Primitive(right));
-        return left is string first && right is string second ? texts(string.CompareOrdinal(first, second)) : numbers(ToNumber(left), ToNumber(right));
+        return left is string first && right is string second ? texts(string.CompareOrdinal(first, second))
+            : left is BigInteger || right is BigInteger ? numbers(Distance(left, right), 0) : numbers(ToNumber(left), ToNumber(right));
+    }
+
+    static double Distance(object? left, object? right)
+    {
+        if (left is not BigInteger big)
+        {
+            return -Distance(right, left);
+        }
+
+        if (right is BigInteger other || (right is string text && Integer(text, out other)))
+        {
+            return big.CompareTo(other);
+        }
+
+        double number = right is string ? double.NaN : ToNumber(right);
+        if (!double.IsFinite(number))
+        {
+            return -number;
+        }
+
+        int order = big.CompareTo(new BigInteger(number));
+        return order != 0 ? order : Math.Truncate(number) - number;
+    }
+
+    static bool Integer(string text, out BigInteger value)
+    {
+        value = BigInteger.Zero;
+        return text.Trim().Length == 0 || BigInteger.TryParse(text.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
     }
 
 
@@ -233,14 +274,17 @@ public static partial class Js
         }
 
         (left, right) = (Primitive(left), Primitive(right));
-        return left is string && right is string ? IsSame(left, right) : ToNumber(left) == ToNumber(right);
+        return left is string && right is string ? IsSame(left, right) : left is BigInteger || right is BigInteger ? Distance(left, right) == 0 : ToNumber(left) == ToNumber(right);
     }
     public static object? Same(object? left, object? right) => IsSame(left, right);
     public static object? NotSame(object? left, object? right) => !IsSame(left, right);
     public static object? Equal(object? left, object? right) => IsEqual(left, right);
     public static object? NotEqual(object? left, object? right) => !IsEqual(left, right);
-    public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is IJsProxy proxy ? proxy.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) || IsMethod(item, Str(key)) || (Str(key) == "length" && item is JsArray or JsFunction) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
-    public static object? InstanceOf(object? value, object? type) => type is JsFunction function && (Inherits(value, function) || value is JsRemote remote && remote.IsKind(Str(function.Read("name"))) || function.Builder is null && Str(Get(type, "name")) switch
+    public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is IJsProxy proxy ? proxy.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) || IsMethod(item, Str(key)) || (Str(key) == "length" && item is JsArray or JsFunction) : throw Wrong($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
+    static bool IsKnown(JsFunction type, string name) => globals.TryGetValue(name, out object? own) ? ReferenceEquals(own, type) : (JsHost.Current ?? type.Owner)?.IsGlobal(name, type) is true;
+    public static object? InstanceOf(object? value, object? type) => type is JsObject and not JsRemote && ((JsObject)type).Read("Symbol(Symbol.hasInstance)") is JsFunction check ? True(check.Run(type, [value]))
+        : type is JsFunction function && (Inherits(value, function) || IsKnown(function, Str(function.Read("name"))) && IsKind(value, function));
+    static bool IsKind(object? value, JsFunction type) => value is JsRemote remote && remote.IsKind(Str(type.Read("name"))) || type.Builder is null && Str(type.Read("name")) switch
     {
         "Array" => value is JsArray and not JsTypedArray or JsProxy { IsList: true },
         string name when JsTypedArray.Types.Contains(name) => value is JsTypedArray numbers && numbers.Type == name,
@@ -250,10 +294,10 @@ public static partial class Js
         "Map" => value is JsMap { IsSet: false },
         "Set" => value is JsMap { IsSet: true },
         "RegExp" => value is JsRegex,
-        "Object" => value is JsObject,
+        "Object" => value is JsObject and not JsModule,
         "Function" => value is JsFunction,
         _ => false
-    });
+    };
     public static object? TypeOf(object? value) => value switch
     {
         JsUndefined => "undefined",
@@ -270,7 +314,7 @@ public static partial class Js
     {
         if (Nullish(target))
         {
-            throw Error($"Cannot read properties of {Str(target)} (reading '{Str(key)}')");
+            throw Wrong($"Cannot read properties of {Str(target)} (reading '{Str(key)}')");
         }
 
         if (target is JsObject item)
@@ -304,15 +348,15 @@ public static partial class Js
     {
         if (target is not JsObject item)
         {
-            throw Error($"Cannot set properties of {Str(target)} (setting '{Str(key)}')");
+            throw Wrong($"Cannot set properties of {Str(target)} (setting '{Str(key)}')");
         }
 
         item.Write(Str(key), value);
         return value;
     }
-    public static object? Delete(object? target, object? key) { if (target is JsObject item) { item.Fields.Remove(Str(key)); } return T; }
+    public static object? Delete(object? target, object? key) { if (target is JsModule module) { module.Refuse(Str(key)); } else if (target is JsObject item) { item.Fields.Remove(Str(key)); } return T; }
 
-    public static object? Call(object? function, object?[] args) => function is JsFunction own ? own.Body(args) : throw Error($"{Str(function)} is not a function");
+    public static object? Call(object? function, object?[] args) => function is JsFunction own ? own.Body(args) : throw Wrong($"{Str(function)} is not a function");
     public static object? Invoke(object? target, object? key, object?[] args)
     {
         if (target is JsRemote remote)
@@ -327,10 +371,10 @@ public static partial class Js
 
         if (Nullish(target))
         {
-            throw Error($"Cannot read properties of {Str(target)} (reading '{Str(key)}')");
+            throw Wrong($"Cannot read properties of {Str(target)} (reading '{Str(key)}')");
         }
 
-        return IsMethod(target, Str(key)) ? Builtin(target, Str(key), args) : throw Error($"{Str(key)} is not a function");
+        return IsMethod(target, Str(key)) ? Builtin(target, Str(key), args) : throw Wrong($"{Str(key)} is not a function");
     }
 
     internal static object? Native(JsFunction method, object? self, object?[] args)
@@ -343,7 +387,7 @@ public static partial class Js
 
         if (self is not JsObject like || self is JsRemote || !arrays.Contains(name))
         {
-            return self is JsObject item and not JsRemote && (item.Read(name) as JsFunction)?.Method == name ? throw Error($"Method {name} called on incompatible receiver {Str(self)}") : Invoke(self, name, args);
+            return self is JsObject item and not JsRemote && (item.Read(name) as JsFunction)?.Method == name ? throw Wrong($"Method {name} called on incompatible receiver {Str(self)}") : Invoke(self, name, args);
         }
 
         JsArray copy = new(Enumerable.Range(0, (int)ToNumber(like.Read("length"))).Select(index => like.Read(Str((double)index))).ToList());
@@ -377,7 +421,7 @@ public static partial class Js
         string text => text.EnumerateRunes().Select(rune => (object?)rune.ToString()),
         JsMap { IsSet: true } set => set.Live().Select(item => item.Key),
         JsMap map => map.Live().Select(item => Arr([item.Key, item.Value])),
-        _ => throw Error($"{Str(target)} is not iterable")
+        _ => throw Wrong($"{Str(target)} is not iterable")
     };
     static IEnumerable<object?> EachItem(JsProxy list)
     {
