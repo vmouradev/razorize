@@ -186,16 +186,38 @@ public sealed partial class JsDate : JsObject
     private static partial Regex IsoPattern();
 }
 
-public sealed class JsIntl(string type, object?[] settings) : JsObject
+public sealed partial class JsIntl(string type, object?[] settings) : JsObject
 {
-    static readonly HashSet<string> known = ["format", "formatToParts", "formatRange", "formatRangeToParts", "resolvedOptions", "compare", "select", "of"];
+    static readonly HashSet<string> known = ["format", "formatToParts", "formatRange", "formatRangeToParts", "resolvedOptions", "compare", "select", "of", "segment"];
 
     public static JsObject Create(string type, object?[] args) => type == "NumberFormat" && JsNumberFormat.IsKnown(args) ? new JsNumberFormat(args) : new JsIntl(type, args);
 
     public override object? Read(string key) => Fields.ContainsKey(key) || !known.Contains(key) ? base.Read(key) : Js.Fn(key, args => Run(key, args));
 
+    object? Segments(string text)
+    {
+        string kind = Js.Arg(settings, 1) is JsObject options && options.Read("granularity") is string own ? own : "grapheme";
+        IEnumerable<(string Value, int Index)> parts = kind == "grapheme" ? StringInfo.ParseCombiningCharacters(text).Select(index => (StringInfo.GetNextTextElement(text, index), index))
+            : (kind == "word" ? WordPattern() : SentencePattern()).Matches(text).Select(item => (item.Value, item.Index));
+        return Js.Arr([.. parts.Select(part =>
+        {
+            JsObject segment = new JsObject().P("segment", part.Value).P("index", (double)part.Index).P("input", text);
+            return kind == "word" ? segment.P("isWordLike", part.Value.Any(char.IsLetterOrDigit)) : segment;
+        })]);
+    }
+
+    [GeneratedRegex(@"[\p{L}\p{M}\p{N}_]+(?:['.’][\p{L}\p{N}]+)*|\s+|.", RegexOptions.Singleline)]
+    private static partial Regex WordPattern();
+    [GeneratedRegex(@"[^.!?]+[.!?]*\s*|[.!?]+\s*")]
+    private static partial Regex SentencePattern();
+
     object? Run(string name, object?[] args)
     {
+        if (type == "Segmenter" && name == "segment")
+        {
+            return Segments(Js.Str(Js.Arg(args, 0)));
+        }
+
         bool isMoment = type == "DateTimeFormat" && name is "format" or "formatToParts";
         double? moment = !isMoment ? null : Js.Arg(args, 0) is JsUndefined ? JsDate.Now : Js.ToNumber(args[0]);
         return moment is { } value && !double.IsFinite(value) ? throw Js.Thrown(Js.NewError("RangeError", "Invalid time value"))

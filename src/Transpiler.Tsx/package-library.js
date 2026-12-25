@@ -98,7 +98,7 @@ ${cases.join("")}            }
   return `@using Microsoft.AspNetCore.Components.Web
 
 <style>
-    .gallery-menu { display: flex; flex-wrap: wrap; gap: 6px; padding: 16px; border-bottom: 1px solid #ccc; }
+    .gallery-menu { display: flex; flex-wrap: wrap; gap: 6px; padding: 16px; max-height: 40vh; overflow: auto; border-bottom: 1px solid #ccc; }
     .gallery-menu [aria-current] { font-weight: 700; }
     .gallery-item { padding: 24px 16px; }
 </style>
@@ -181,8 +181,8 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   const main = manifest.exports?.["."] ?? manifest.exports;
   const typesOf = item => [item?.import?.types, item?.types].find(path => typeof path === "string");
   const declarations = typesOf(main) ?? [manifest.types, manifest.typings].find(item => typeof item === "string");
-  // TypeScript also reads the declarations next to the script.
-  const besides = item => { const script = [item?.import?.default, item?.import, item?.default, item].find(path => typeof path === "string" && /\.m?js$/.test(path)); return script?.replace(/\.(m?)js$/, ".d.$1ts"); };
+  // TypeScript also reads the declarations next to the script. "./*" opens the whole folder, internal files included.
+  const besides = item => { const script = [item?.import?.default, item?.import, item?.default, item].find(path => typeof path === "string" && /\.m?js$/.test(path) && !path.startsWith("./*")); return script?.replace(/\.(m?)js$/, ".d.$1ts"); };
   const paths = publicPaths(home, manifest.exports, item => typesOf(item) ?? besides(item)).map(({ file, path }) => ({ file, spec: `${packageName}/${path}` }));
   if (!declarations && !paths.length) fail("missing-types", "The package does not publish type declarations.");
   progress("read");

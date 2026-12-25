@@ -350,7 +350,7 @@ public static partial class Js
 
     static object? DefineAll(object? target, object? descriptors)
     {
-        foreach (string key in Nullish(descriptors) ? [] : Keys(descriptors))
+        foreach (string key in Nullish(descriptors) ? [] : Keys(descriptors).Concat((descriptors as JsObject)?.Symbols() ?? []))
         {
             _ = Define(target, key, Get(descriptors, key));
         }
@@ -515,7 +515,7 @@ public static partial class Js
         ),
             ("all", args => JsPromise.All(Each(args[0]).ToArray(), false)), ("allSettled", args => JsPromise.All(Each(args[0]).ToArray(), true)), ("race", args => JsPromise.Race(Each(args[0]).ToArray())))),
         ["Date"] = DateType(),
-        ["Intl"] = Table(((string[])["NumberFormat", "DateTimeFormat", "RelativeTimeFormat", "ListFormat", "PluralRules", "Collator", "DisplayNames"]).Select(name => (name, (Func<object?[], object?>)(args => JsIntl.Create(name, args)))).ToArray()),
+        ["Intl"] = Table(((string[])["NumberFormat", "DateTimeFormat", "RelativeTimeFormat", "ListFormat", "PluralRules", "Collator", "DisplayNames", "Segmenter"]).Select(name => (name, (Func<object?[], object?>)(args => JsIntl.Create(name, args)))).ToArray()),
         ["WeakRef"] = Typed("WeakRef", _ => throw Error("Constructor WeakRef requires 'new'"), null),
         ["FinalizationRegistry"] = Typed("FinalizationRegistry", _ => throw Error("Constructor FinalizationRegistry requires 'new'"), null),
         ["Int8Array"] = Numbers("Int8Array"),
