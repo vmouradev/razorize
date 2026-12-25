@@ -115,6 +115,13 @@ public class JsObject
     static bool IsIndex(string key) => key.Length is > 0 and < 10 && key.All(char.IsAsciiDigit) && (key.Length == 1 || key[0] != '0');
 }
 
+public sealed class JsList(List<object?> items) : JsArray(items)
+{
+    public override object? Read(string key) => key == "item"
+        ? Js.Fn("item", args => Js.ToNumber(Js.Arg(args, 0)) is >= 0 and double index && index < Items.Count ? Items[(int)index] : Js.Null)
+        : base.Read(key);
+}
+
 public class JsArray(List<object?> items) : JsObject
 {
     public List<object?> Items { get; } = items;

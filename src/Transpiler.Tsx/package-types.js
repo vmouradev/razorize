@@ -85,7 +85,8 @@ export function readPackageTypes(input, contracts = defaultContracts) {
       if (adapter.reserved?.includes(property.name) || !/^(?:onUpdate:)?[a-zA-Z][\w-]*$/.test(property.name)) continue;
       if (declarations.length && declarations.every(adapter.isForeign ?? isForeign) && property.name !== "children") continue;
       const value = checker.getTypeOfSymbol(property);
-      const kind = adapter.hasStyle && property.name === "style" ? "style" : (/^on[A-Z]/.test(property.name) && eventKind(value, adapter)) || kindOf(value, adapter);
+      const isOpenContent = property.name === "children" && adapter.isContent && has(value, ts.TypeFlags.Any | ts.TypeFlags.Unknown);
+      const kind = isOpenContent ? "content" : adapter.hasStyle && property.name === "style" ? "style" : (/^on[A-Z]/.test(property.name) && eventKind(value, adapter)) || kindOf(value, adapter);
       const isNumeric = kind === "text-number" || kind === "text-value" && parts(value).some(item => has(item, ts.TypeFlags.NumberLike));
       add(property.name, kind === "text-number" ? "text" : kind, { isNumeric, label: adapter.rename?.(property.name), isRequired: !(property.flags & ts.SymbolFlags.Optional) && !defaults?.getProperty(property.name) });
     }

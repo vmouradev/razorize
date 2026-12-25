@@ -141,6 +141,7 @@ export const cases = {
   segments: () => [["grapheme", "e\u0301👍🏽a"], ["word", "Olá, mundo 2x"], ["sentence", "Um. Dois?"]].map(([granularity, text]) => Array.from(new Intl.Segmenter("pt", { granularity }).segment(text), item => [item.segment, item.index, item.isWordLike])),
   described: () => { const key = Symbol("k"), own = Object.defineProperties({}, { [key]: { value: () => 5 }, plain: { value: 1 } }); return [own[key](), own.plain, Object.keys(own)]; },
   replaced: () => [choose(), addon.owner],
+  resolved: () => [{}, { useGrouping: false, minimumFractionDigits: 4 }, { useGrouping: true }].map(options => new Intl.NumberFormat("en-US", options).resolvedOptions()),
   pieces: () => [1234.5, -0.25, 7, NaN].map(item => new Intl.NumberFormat("en-US").formatToParts(item)),
   borrowed: () => { const own = new Set([1]), map = new Map([["a", 2]]), above = Object.getPrototypeOf(own); return [above.has.call(own, 1), above.add.call(own, 3).size, Map.prototype.get.call(map, "a"), Object.keys(above), typeof Set.prototype.get, Array.from(Set.prototype.values.call(own))]; },
   ancestors: () => [{}, [], () => 1, new Map(), /a/, new Square(1)].map(item => { let depth = 0; for (let above = item; above && depth < 9; above = Object.getPrototypeOf(Object(above))) depth++; return depth; }),

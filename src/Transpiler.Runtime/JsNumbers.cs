@@ -20,7 +20,11 @@ public sealed partial class JsNumberFormat : JsObject
         maximum = Option("maximumFractionDigits") is double most ? (int)most : Math.Max(minimum, 3);
         pattern = (Option("useGrouping") is false ? "0" : "#,0") + "." + new string('0', minimum) + new string('#', maximum - minimum);
         _ = P("format", Js.Fn("format", input => Format(Js.ToNumber(Js.Arg(input, 0)))))
-            .P("formatToParts", Js.Fn("formatToParts", input => Js.Arr(Parts(Format(Js.ToNumber(Js.Arg(input, 0)))).ToArray())));
+            .P("formatToParts", Js.Fn("formatToParts", input => Js.Arr(Parts(Format(Js.ToNumber(Js.Arg(input, 0)))).ToArray())))
+            .P("resolvedOptions", Js.Fn("resolvedOptions", _ => new JsObject().P("locale", "en-US").P("numberingSystem", "latn").P("style", "decimal")
+                .P("minimumIntegerDigits", 1d).P("minimumFractionDigits", (double)minimum).P("maximumFractionDigits", (double)maximum)
+                .P("useGrouping", Option("useGrouping") switch { false => false, true => "always", _ => "auto" }).P("notation", "standard").P("signDisplay", "auto")
+                .P("roundingIncrement", 1d).P("roundingMode", "halfExpand").P("roundingPriority", "auto").P("trailingZeroDisplay", "auto")));
     }
 
     static IEnumerable<object?> Parts(string text)
