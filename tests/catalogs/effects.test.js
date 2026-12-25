@@ -378,7 +378,7 @@ const Parent = () => { const box = useRef(null), ref = useRef(null); ref.current
 const Quick = () => { const [on, setOn] = useState(true), box = useRef(null); useSteps("rapido", box); useLayoutEffect(() => { setOn(false); }, []); return on ? jsx(Child, { name: "breve" }) : jsx("u", { children: "fim" }); };
 export const App = () => { const [open, setOpen] = useState(""); return jsxs("main", { children: [jsx("button", { id: "pai", onClick: () => setOpen(open ? "" : "pai") }), jsx("button", { id: "rapido", onClick: () => setOpen("rapido") }), open === "pai" && jsx(Parent, {}), open === "rapido" && jsx(Quick, {})] }); };
 `);
-  const run = async url => {
+  const run = async (url, target) => {
     const page = await browser.newPage();
     await page.goto(url);
     await page.waitForSelector("#rapido");
@@ -386,6 +386,8 @@ export const App = () => { const [open, setOpen] = useState(""); return jsxs("ma
     const seen = [];
     for (const id of ["pai", "pai", "rapido"]) {
       await page.click("#" + id);
+      const size = target?.[seen.length].length ?? 0;
+      await page.waitForFunction(size => (document.body.getAttribute("data-log") ?? "").length >= size, size, { timeout: 10000 }).catch(() => {});
       await page.waitForTimeout(700);
       seen.push(await page.evaluate(() => { const text = document.body.getAttribute("data-log"); document.body.removeAttribute("data-log"); return text; }));
     }
@@ -394,7 +396,7 @@ export const App = () => { const [open, setOpen] = useState(""); return jsxs("ma
   };
   const expected = await run(react);
   assert.match(expected[2], /breve:solta/);
-  assert.deepEqual(await run(address), expected, output());
+  assert.deepEqual(await run(address, expected), expected, output());
 });
 
 test("a component removed by the page leaves in the same order", { timeout: 240000 }, async t => {
@@ -452,7 +454,7 @@ export const App = () => { const [kind, setKind] = useState(""); return jsxs("ma
   ...["entra", "sai", "efeito", "nada"].map(name => jsx("button", { id: name, onClick: () => setKind(name) }, name)),
   jsx(Guard, { children: kind === "entra" ? jsx("b", { ref: enters }) : kind === "sai" ? jsx("b", { ref: leaves }) : kind === "efeito" && jsx(Broken, {}) }, kind === "entra" ? 1 : 2), jsx(Steps, { name: kind || "inicio" }, kind)] }); };
 `);
-  const run = async url => {
+  const run = async (url, target) => {
     const page = await browser.newPage();
     await page.goto(url);
     await page.waitForSelector("#nada");
@@ -460,6 +462,8 @@ export const App = () => { const [kind, setKind] = useState(""); return jsxs("ma
     const seen = [];
     for (const id of ["entra", "sai", "nada", "entra", "efeito", "nada"]) {
       await page.click("#" + id);
+      const size = target?.[seen.length][0].length ?? 0;
+      await page.waitForFunction(size => (document.body.getAttribute("data-log") ?? "").length >= size, size, { timeout: 10000 }).catch(() => {});
       await page.waitForTimeout(600);
       seen.push(await page.evaluate(() => { const text = document.body.getAttribute("data-log"); document.body.removeAttribute("data-log"); return [text, [...document.querySelectorAll("main > :not(button)")].map(item => item.tagName + item.textContent).join(" ")]; }));
     }
@@ -468,5 +472,5 @@ export const App = () => { const [kind, setKind] = useState(""); return jsxs("ma
   };
   const expected = await run(react);
   assert.match(expected[0][1], /ao entrar/);
-  assert.deepEqual(await run(address), expected, output());
+  assert.deepEqual(await run(address, expected), expected, output());
 });
