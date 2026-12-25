@@ -536,7 +536,7 @@ public sealed class JsHost
         return isMember || (written.Contains(name) && Fetch(target, "has\0" + name) is true);
     }
 
-    static string? PlainTag(JsRemote target) => target.Cache.GetValueOrDefault("tagName") is string tag && !tag.Contains('-') ? target.Name + tag : null;
+    internal static string? PlainTag(JsRemote target) => target.Cache.GetValueOrDefault("tagName") is string tag && !tag.Contains('-') ? target.Name + tag : null;
 
     JsRemote? Make(string name, object?[] args)
     {
@@ -1180,6 +1180,8 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     public string Group => Id is "window" or "document" ? Id : Id.Contains('/') ? "Element/" + Id.Split('/')[1] : IsKind("Element") ? "Element" : kinds.FirstOrDefault("");
     public bool IsKind(string name) => kinds.Contains(name);
     internal string Name => kinds.FirstOrDefault("Object");
+    internal bool IsPrivate(string key) => key.StartsWith('_') && (Id == "window" || JsHost.PlainTag(this) is not null);
+
     internal JsRemote Copy(string id)
     {
         JsRemote copy = new(host, id, kinds);
@@ -1223,7 +1225,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
 
         _ = Cache.Remove(key);
         _ = Stable.Remove("get\0" + key);
-        if (Id == "window" && key.StartsWith('_'))
+        if (IsPrivate(key))
         {
             Stable["get\0" + key] = value;
         }

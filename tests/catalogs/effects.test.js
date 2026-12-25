@@ -159,6 +159,19 @@ const Outside = () => {
     open && jsxs("div", { ref: box, style: { color: node ? "red" : "blue", height: 30 }, onKeyDown: event => { if (event.key === "ArrowDown") box.current.querySelectorAll("button")[event.target.id === "um" ? 1 : 0].focus(); }, children: [jsx("button", { id: "um", ref: setNode, "data-dono": "", children: "um" }), jsx("button", { id: "dois", onKeyDown: event => { if (event.key === "a") event.stopPropagation(); if (event.key === "b") event.preventDefault(); }, children: "dois" })] }),
     createPortal(open && jsx("p", { id: "tarde", children: "tarde" }), document.body), jsx("output", { id: "sobra", children: createElement(Plain, { mark: undefined, other: "dado" }) }), jsx("output", { id: "visto", children: seen }), jsx("output", { id: "guardado", onClick: event => { event.currentTarget.textContent.length && setSize(String(taken())); }, children: "ver" }), jsx("output", { id: "medida", children: size }), jsx("output", { id: "aberto", children: String(open) })] });
 };
+const Visit = () => {
+  const [seen, setSeen] = useState(""), box = useRef(null), inside = useRef(null);
+  const [stand] = useState(() => { let made = null; const real = () => { if (!made) { made = document.createElement("div"); made.className = "real"; document.body.append(made); } return made; };
+    return new Proxy({}, { get: (_, name) => { if (name === "nodeType") return 1; const value = real()[name]; return typeof value === "function" ? value.bind(real()) : value; } }); });
+  useEffect(() => {
+    const filter = node => node.id === "pula" ? 3 : node.id === "corta" ? 2 : 1, names = [];
+    const visit = (shown, moves) => { const walker = document.createTreeWalker(box.current, shown, { acceptNode: filter }); for (const move of moves.split(" ")) { const node = walker[move](); names.push(node ? node.id || node.nodeValue : "-"); } };
+    visit(1, "firstChild firstChild nextSibling nextSibling previousSibling parentNode parentNode lastChild previousNode");
+    visit(4, "nextNode nextNode nextNode nextNode previousNode previousNode previousNode");
+    setSeen(names.join() + inside.current.parentNode.className);
+  }, []);
+  return jsxs("div", { style: { position: "fixed", top: 0, right: 240 }, children: [jsx("div", { ref: box, hidden: true, children: jsxs("ul", { id: "lista-a", children: [jsx("li", { id: "pula", children: jsx("b", { id: "neto", children: "n" }) }), jsx("li", { id: "corta", children: jsx("b", { id: "nunca", children: "x" }) }), jsx("li", { id: "fica", children: "f" })] }) }), createPortal(jsx("i", { ref: inside }), stand), jsx("output", { id: "visita", children: seen })] });
+};
 export function App() {
   const [step, setStep] = useState(0);
   const [size, setSize] = useState(0);
@@ -170,7 +183,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx(Watch, { name: "e", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Paint, {}), jsx(Many, {}), jsx(Supplier, { children: jsx(Between, {}) }), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Visit, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Paint, {}), jsx(Many, {}), jsx(Supplier, { children: jsx(Between, {}) }), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 test("translated effects, refs and events act on the browser like the original", { timeout: 180000 }, async t => {
   const { react, address, browser, output } = await openApp(t, "effects", source);

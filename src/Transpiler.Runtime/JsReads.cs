@@ -57,7 +57,7 @@ public sealed class JsReads
     public void Store(JsRemote target, string key, object? value)
     {
         string[] parts = key.Split('\0');
-        if (value is JsFunction || parts[0] == "has" || (parts[0] == "get" && stable.Contains(parts[1]) && !Js.Nullish(value)) || (parts[0] == "get" && (parts[1] == "shadowRoot" || (target.Id == "window" && value is JsUndefined && parts[1] != "event"))))
+        if (value is JsFunction || parts[0] == "has" || (parts[0] == "get" && stable.Contains(parts[1]) && !Js.Nullish(value)) || (parts[0] == "get" && (parts[1] == "shadowRoot" || target.IsPrivate(parts[1]) || (target.Id == "window" && value is JsUndefined && parts[1] != "event"))))
         {
             target.Stable[key] = value;
             return;

@@ -34,7 +34,7 @@ public static partial class Js
     {
         HashSet<string> excluded = names.Select(Str).ToHashSet();
         JsObject copy = new();
-        foreach (string key in Keys(source))
+        foreach (string key in Keys(source).Concat((source as JsObject)?.Symbols() ?? []))
         {
             if (!excluded.Contains(key))
             {
