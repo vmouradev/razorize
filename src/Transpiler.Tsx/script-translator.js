@@ -56,6 +56,8 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
   const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
   const modules = new Map();
   const entries = new Map();
+  // Each entry waits its turn, so the depth of a package never reaches the limit of the stack.
+  const waiting = [];
   const isFile = path => existsSync(path) && statSync(path).isFile();
   const text = value => JSON.stringify(value).replace(/[\u2028\u2029\u007f-\uffff]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 
@@ -282,7 +284,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
     if (!entries.has(key)) {
       const entry = { key, name, module, id: `V${entries.size}_${name.replace(/\W/g, "_")}`, uses: new Set(), issues: [] };
       entries.set(key, entry);
-      entry.code = compile(entry);
+      waiting.push(() => { entry.code = compile(entry); });
     }
     return entries.get(key);
   }
@@ -294,15 +296,19 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
       const module = load(file);
       const entry = { key, name: "*", module, id: `V${entries.size}_space`, uses: new Set(), issues: [] };
       entries.set(key, entry);
-      const link = target => { entry.uses.add(target.key); return target.id; };
-      const read = (target, name) => !target || target.missing ? `Js.Fail(${text(target ? `Package '${target.missing}' is not available.` : `Name '${name}' is not available.`)})`
-        : target.module ? link(request(target.module, target.name)) : target.namespace ? link(space(target.namespace)) : bound(target) ?? `Js.Fail(${text(unbound(target))})`;
-      const value = module.isCommon ? `Js.Namespace(${link(request(module, "$common"))})`
-        : `new JsModule(new() { ${namesOf(file).toSorted().map(name => `[${text(name)}] = () => ${read(find(file, name), name)}`).join(", ")} })`;
-      entry.code = `    object? v${entry.id};
-    public object? ${entry.id} => v${entry.id} ??= ${value};`;
+      waiting.push(() => { entry.code = members(entry); });
     }
     return entries.get(key);
+  }
+
+  function members(entry) {
+    const { module } = entry, { file } = module;
+    const link = target => { entry.uses.add(target.key); return target.id; };
+    const read = (target, name) => !target || target.missing ? `Js.Fail(${text(target ? `Package '${target.missing}' is not available.` : `Name '${name}' is not available.`)})`
+      : target.module ? link(request(target.module, target.name)) : target.namespace ? link(space(target.namespace)) : bound(target) ?? `Js.Fail(${text(unbound(target))})`;
+    const value = module.isCommon ? `Js.Namespace(${link(request(module, "$common"))})`
+      : `new JsModule(new() { ${namesOf(file).toSorted().map(name => `[${text(name)}] = () => ${read(find(file, name), name)}`).join(", ")} })`;
+    return `    object? v${entry.id};\n    public object? ${entry.id} => v${entry.id} ??= ${value};`;
   }
 
   const bound = ({ binding, name }) => name === "*" || name === "default" ? binding.runtime : binding.members.has(name) ? `Js.Get(${binding.runtime}, ${text(name)})` : null;
@@ -930,7 +936,9 @@ ${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${err
     add(file, name, member) {
       let target = find(file, name);
       if (member !== undefined) target = target?.namespace ? find(target.namespace, member) : null;
-      return target?.module ? request(target.module, target.name) : null;
+      const entry = target?.module ? request(target.module, target.name) : null;
+      while (waiting.length) waiting.pop()();
+      return entry;
     },
     reach(entry) {
       const byKey = new Set([entry.key]);

@@ -382,3 +382,12 @@ export const { a: [...deep], ...others } = { a: [1], b: 2 };`);
   ]);
   assert.equal(translator.add(file, "nothing"), null);
 });
+
+test("a long chain of declarations does not reach the limit of the stack", t => {
+  const root = mkdtempSync(join(tmpdir(), "script-translator-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "index.mjs");
+  writeFileSync(file, Array.from({ length: 20000 }, (_, index) => `export const f${index} = () => f${index + 1}();`).join("\n") + "\nexport const f20000 = () => 1;");
+  const translator = createTranslator();
+  assert.equal(translator.reach(translator.add(file, "f0")).length, 20001);
+});
