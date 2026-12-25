@@ -1124,6 +1124,11 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
             return own;
         }
 
+        if (Id == "window" && key == "trustedTypes")
+        {
+            return Js.Undefined;
+        }
+
         if (JsHost.Current is null)
         {
             return JsReact.IsInteractive ? throw new JsPending() : Js.Undefined;
