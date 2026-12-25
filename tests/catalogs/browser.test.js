@@ -207,6 +207,46 @@ export function App() {
   }
 });
 
+test("a listener added after seeing an animation run still hears its end", { timeout: 180000 }, async t => {
+  const source = `import { useEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [phase, enter] = useState("idle"), box = useRef(null);
+  useEffect(() => document.body.setAttribute("data-ready", "yes"), []);
+  useEffect(() => {
+    if (phase !== "leaving") return;
+    requestAnimationFrame(() => {
+      if (!box.current.getAnimations().some(item => item.playState === "running")) return enter("missed");
+      box.current.addEventListener("animationend", () => {
+        document.body.setAttribute("data-ends", (document.body.getAttribute("data-ends") ?? "") + "end ");
+        enter("gone");
+      }, { once: true });
+    });
+  }, [phase]);
+  return jsxs("main", { children: [
+    jsx("style", { children: "@keyframes leave { to { opacity: 0 } }" }),
+    jsx("button", { onClick: () => enter("leaving"), children: "Leave" }),
+    phase !== "gone" && jsx("div", { ref: box, style: phase === "leaving" ? { animation: "leave 300ms" } : {}, children: "Box" }),
+    jsx("output", { children: phase })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "late-listener", source);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.routeWebSocket(/_blazor/, socket => {
+      const server = socket.connectToServer();
+      server.onMessage(message => setTimeout(() => socket.send(message), 120));
+    });
+    await page.goto(url);
+    await page.locator("body[data-ready]").waitFor();
+    await page.click("button");
+    await page.waitForFunction(() => !["idle", "leaving"].includes(document.querySelector("output").textContent), null, { timeout: 5000 });
+    await page.waitForTimeout(300);
+    assert.deepEqual([await page.locator("output").textContent(), await page.getAttribute("body", "data-ends")], ["gone", "end "]);
+    await page.close();
+  }
+});
+
 test("a controlled field resets to the latest committed value", { timeout: 180000 }, async t => {
   const source = `import { useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";

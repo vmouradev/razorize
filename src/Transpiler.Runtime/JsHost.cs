@@ -34,6 +34,7 @@ public sealed class JsHost
     readonly Dictionary<(int Id, string Type, string Target), int> removed = [];
     readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
     object? since;
+    int turns;
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
     int requested;
@@ -164,6 +165,11 @@ public sealed class JsHost
                 return;
             }
 
+            if (!isHandling)
+            {
+                turns++;
+            }
+
             await ConnectAsync();
             using JsWorker own = JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(() => { RunLoads(); body(); }); } finally { current = null; } });
             worker = own;
@@ -210,6 +216,7 @@ public sealed class JsHost
         }
 
         isHandling = true;
+        turns++;
         since = moment;
         isFocusMoved = false;
         try
@@ -329,7 +336,7 @@ public sealed class JsHost
         operations = [];
         try
         {
-            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch));
+            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns));
         }
         catch (JSDisconnectedException error)
         {

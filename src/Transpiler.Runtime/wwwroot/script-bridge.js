@@ -33,7 +33,7 @@ const paths = new WeakMap();
 const typing = new WeakMap();
 const history = new Map();
 const historyLimit = 20;
-const recent = new Map([...["mousemove", "pointermove", "touchmove"].map(type => [type, 1]), ...["mouseup", "pointerup", "pointercancel", "touchend", "touchcancel", "keyup"].map(type => [type, 20])].map(([type, limit]) => [type, { limit, events: [] }]));
+const recent = new Map([...["mousemove", "pointermove", "touchmove"].map(type => [type, 1]), ...["mouseup", "pointerup", "pointercancel", "touchend", "touchcancel", "keyup", "animationend", "animationcancel", "transitionend", "transitioncancel"].map(type => [type, 20])].map(([type, limit]) => [type, { limit, events: [] }]));
 const arrivals = new WeakMap();
 let arrival = 0;
 let left = null;
@@ -299,6 +299,8 @@ export function connect(host, events) {
   const callbacks = new Map();
   const collected = new FinalizationRegistry(id => { callbacks.delete(id); host.invokeMethodAsync("Release", id).catch(() => {}); });
 
+  let current = 0;
+  let opened = 0;
   let parcel = 0;
   function carry(value) {
     const text = JSON.stringify(value).replace(/[^ -~]/g, letter => "\\u" + letter.charCodeAt(0).toString(16).padStart(4, "0"));
@@ -411,14 +413,15 @@ export function connect(host, events) {
   function listen(target, [since, ...args]) {
     const [type, listener, options] = args.map(unpack);
     target.addEventListener(type, listener, options);
-    const start = arrivals.get(typeof since === "string" ? last.get(since) : unpack(since));
-    if (!start) return;
+    // Without a source event, the listener hears what happened since its C# turn first reached the browser.
+    const start = arrivals.get(typeof since === "string" ? last.get(since) : unpack(since)) ?? opened;
     const pending = options?.replayMotion ? history.get(type) : recent.get(type)?.events;
     for (const event of pending ?? []) {
       if (arrivals.get(event) <= start || target !== window && !pathOf(event).includes(target)) continue;
       Object.defineProperty(event, "currentTarget", { configurable: true, value: target });
       listener(event);
       delete event.currentTarget;
+      if (options?.once) return target.removeEventListener(type, listener, options);
     }
   }
 
@@ -456,7 +459,10 @@ export function connect(host, events) {
       const late = setTimeout(done, 1000);
       requestAnimationFrame(() => { clearTimeout(late); done(); });
     }),
-    run: operations => carry(run(operations))
+    run: (operations, turn) => {
+      if (turn !== current) [current, opened] = [turn, arrival];
+      return carry(run(operations));
+    }
   };
 
   function run(operations) {
