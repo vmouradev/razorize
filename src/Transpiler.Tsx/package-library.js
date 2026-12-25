@@ -14,18 +14,21 @@ import { createTranslator } from "./script-translator.js";
 const runtime = fileURLToPath(new URL("../Transpiler.Runtime/", import.meta.url));
 const types = { text: "string?", style: "string?", "text-value": "string?", flag: "bool?", number: "double?", content: "RenderFragment?", value: "object?", event: "EventCallback<EventArgs>",
   "flag-event": "EventCallback<bool>", "number-event": "EventCallback<double>", "text-event": "EventCallback<string?>", "value-event": "EventCallback<object?>" };
+// A bound event has the type of its parameter, as @bind requires.
+const eventType = ({ kind, binds }) => binds ? `EventCallback<${types[binds]}>` : types[kind];
+const boundReader = kind => kind === "flag" ? "value => Js.Nullish(value) ? null : ReadFlag(value)" : kind === "number" ? "value => Js.Nullish(value) ? null : ReadNumber(value)" : kind.startsWith("text") ? "ReadText" : "ReadValue";
 const readers = { "flag-event": "ReadFlag", "number-event": "ReadNumber", "text-event": "ReadText", "value-event": "ReadValue" };
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
 }
 
-function component(namespace, { name, parameters }, id) {
-  const declared = parameters.flatMap(item => [`    [Parameter] public ${types[item.kind]} ${item.name} { get; set; }`,
+function component(namespace, { name, parameters }, script) {
+  const declared = parameters.flatMap(item => [`    [Parameter] public ${eventType(item)} ${item.name} { get; set; }`,
     ...(item.objectName ? [`    [Parameter] public object? ${item.objectName} { get; set; }`] : [])]);
-  const writes = parameters.flatMap(({ name: parameter, objectName, source, kind, isNumeric }) => {
+  const writes = parameters.flatMap(({ name: parameter, objectName, source, kind, isNumeric, binds }) => {
     const key = JSON.stringify(source);
-    return [readers[kind] ? `SetEvent(props, ${key}, ${parameter}, ${readers[kind]});` : kind === "event" ? `SetEvent(props, ${key}, ${parameter});`
+    return [binds ? `SetEvent(props, ${key}, ${parameter}, ${boundReader(binds)});` : readers[kind] ? `SetEvent(props, ${key}, ${parameter}, ${readers[kind]});` : kind === "event" ? `SetEvent(props, ${key}, ${parameter});`
       : kind === "style" ? `SetStyle(props, ${parameter});` : kind.startsWith("text") ? `SetText(props, ${key}, ${parameter}, ${Boolean(isNumeric)});` : `Set(props, ${key}, ${parameter});`,
     ...(objectName ? [`Set(props, ${key}, ${objectName});`] : [])];
   });
@@ -39,7 +42,7 @@ public sealed class ${name} : JsComponent
 {
 ${declared.join("\n")}
 
-    protected override object? ScriptType => ${namespace}.Scripts.Library.For(ScriptServices).${id};
+    protected override object? ScriptType => ${script};
 
     protected override void WriteProps(JsObject props)
     {
@@ -155,7 +158,7 @@ ${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ?
 `;
 }
 
-export async function convertPackage(folder, { packageName, provider = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build, contracts }) {
+export async function convertPackage(folder, { packageName, provider = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build, contracts }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) fail("invalid-package", "The package name is not valid.");
   const root = realpathSync.native(folder);
@@ -184,7 +187,7 @@ export async function convertPackage(folder, { packageName, provider = null, out
   let described = hasMain || !paths.length ? describeAll([{ file: join(home, declarations), spec: packageName }]) : null;
   if (!described?.components.size && paths.length) described = describeAll(paths);
   const { components } = described;
-  const translator = createTranslator({ bindings: described.bindings });
+  const translator = createTranslator({ bindings: described.bindings, places: new Map([...components.values()].filter(item => item.mount).map(item => [item.mount, join(home, "package.json")])) });
   const entryOf = spec => translator.resolve(join(root, "index.js"), spec);
   if (![...components.keys()].some(item => entryOf(described.origin(item).spec)) && !entryOf(packageName)) fail("missing-module", "The package does not publish an ES module.");
 
@@ -194,27 +197,37 @@ export async function convertPackage(folder, { packageName, provider = null, out
   if (unknown.length) fail("unknown-export", `The package does not export the components ${unknown.map(item => `'${item}'`).join(", ")}.`);
 
   const kept = new Set();
+  const mounts = new Map();
+  const [pluginModule, pluginName = "default"] = plugin?.split("#") ?? [];
+  const pluginFile = plugin && entryOf(pluginModule);
+  const pluginEntry = pluginFile && translator.add(pluginFile, pluginName);
+  if (plugin && (!pluginEntry || translator.reach(pluginEntry).some(item => item.issues.length))) fail("unknown-plugin", `The plugin '${plugin}' cannot be translated.`);
+  const mountOf = file => {
+    if (!mounts.has(file)) mounts.set(file, translator.add(file, "adapt"));
+    return mounts.get(file);
+  };
   const converted = [];
   const results = wanted.map((exportName, index) => {
     progress("translate", index, wanted.length);
     const { spec, path } = described.origin(exportName);
     const entry = entryOf(spec);
     const found = entry ? translator.add(entry, ...path) : null;
-    const reached = found ? translator.reach(found) : [];
-    const place = ({ file, line }) => ({ origin: inside(file), line, column: 1 });
+    const { mount } = components.get(exportName);
+    const reached = found ? [found, ...(mount ? [mountOf(mount), ...(pluginEntry ? [pluginEntry] : [])] : [])].flatMap(item => translator.reach(item)) : [];
+    const place = ({ file, line }) => ({ origin: mounts.has(file) ? "razorize" : inside(file), line, column: 1 });
     const issues = reached.flatMap(item => item.issues.map(issue => ({ code: "unsupported-script", ...place(issue), reason: issue.message })));
     if (!found) issues.push({ code: "not-a-component", origin: inside(entry ?? join(home, "package.json")), line: 1, column: 1, reason: "The export is not declared in the package." });
     const status = issues.length ? "blocked" : "complete";
     const model = withObjects(components.get(exportName));
     if (status !== "blocked") {
       reached.forEach(item => kept.add(item));
-      converted.push({ model, id: found.id });
+      converted.push({ model, id: found.id, mount: mount && mountOf(mount).id });
     }
     return { export: exportName, component: status === "blocked" ? null : exportName, file: status === "blocked" ? null : `src/${name}/Components/${exportName}.cs`, conversion: status, verification: "not-run",
       parameters: Object.fromEntries(model.parameters.map(item => [item.source, item.name])), diagnostics: [...new Map(issues.map(item => [JSON.stringify(item), item])).values()] };
   });
 
-  const modules = [...new Set([...kept].map(item => item.module.file))].map(file => ({ file, id: inside(file) })).sort((a, b) => a.id < b.id ? -1 : 1);
+  const modules = [...new Set([...kept].map(item => item.module.file))].filter(file => !mounts.has(file)).map(file => ({ file, id: inside(file) })).sort((a, b) => a.id < b.id ? -1 : 1);
   const packages = new Map();
   for (const { file, id } of modules) {
     let owner = dirname(file);
@@ -249,12 +262,13 @@ export async function convertPackage(folder, { packageName, provider = null, out
   const files = new Map();
   const write = (path, content) => files.set(path, Buffer.from(content.replaceAll("\r\n", "\n")));
   const library = `src/${name}/`;
-  for (const { model, id } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, id));
+  const scriptOf = id => `${name}.Scripts.Library.For(ScriptServices).${id}`;
+  for (const { model, id, mount } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, mount ? `Js.Call(${scriptOf(mount)}, [${[id, ...(pluginEntry ? [pluginEntry.id] : [])].map(scriptOf).join(", ")}])` : scriptOf(id)));
   write(`${library}Scripts/Library.cs`, translator.emit(name + ".Scripts", "Library", [...kept]).replace("using Transpiler.Runtime;", `using ${name}.Runtime;`).replace("public sealed class Library", "internal sealed class Library"));
   for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("_content/Transpiler.Runtime/", `_content/${scope}/`).replaceAll("Transpiler.Runtime", name + ".Runtime"));
   write(`${library}wwwroot/script-bridge.js`, readFileSync(join(runtime, "wwwroot/script-bridge.js"), "utf8"));
   if (css) write(`${library}wwwroot/${scope}.css`, css);
-  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <RunAnalyzers>false</RunAnalyzers>\n    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;CS1717;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
+  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <RunAnalyzers>false</RunAnalyzers>\n    <NoWarn>$(NoWarn);CS0108;CS0162;CS0164;CS0168;CS0219;CS1717;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
   const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };
   for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, converted.map(item => item.model), provider)]]) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));

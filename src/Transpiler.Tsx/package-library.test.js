@@ -32,7 +32,7 @@ export interface TabProps { name: string; isActive?: boolean; onPick?: () => voi
 export declare const Tab: (props: TabProps) => ReactElement;
 export declare const Portal: { (props: { children?: ReactNode }): any; $$typeof: symbol };
 export declare function Loader(props: { url: string }): ReactElement;
-export interface MeterProps { label: string; unit: string; onRead?: (value: string) => void }
+export interface MeterProps { from?: string; set?: string; label: string; unit: string; onRead?: (value: string) => void }
 export declare class Meter extends Component<MeterProps, { count: number }> { static defaultProps: { unit: string }; read(): void }
 export declare class Store { constructor(name: string); name: string }
 export declare const Tone: Context<string>;
@@ -59,8 +59,10 @@ export class Meter extends Component { static defaultProps = { unit: "cm" }; sta
 };
 
 const program = `using Demo.Ui.Components; using Demo.Ui.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.RenderTree; using Microsoft.AspNetCore.Components.Web; using Microsoft.Extensions.DependencyInjection; using Microsoft.Extensions.Logging.Abstractions;
-await using Probe probe = new(new ServiceCollection().BuildServiceProvider());
+ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+await using Probe probe = new(services);
 await probe.Dispatcher.InvokeAsync(async () => { var root = probe.BeginRenderingComponent(typeof(Page), ParameterView.Empty); await root.QuiescenceTask; Console.WriteLine(root.ToHtmlString()); await probe.Click("second"); Console.WriteLine(root.ToHtmlString()); await probe.Click("own"); Console.WriteLine(root.ToHtmlString()); });
+await services.DisposeAsync();
 sealed class Page : ComponentBase
 {
     string log = "";
@@ -174,7 +176,7 @@ test("a published package becomes a typed library that reads Blazor content", as
     "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component"]);
   assert.match(readFileSync(join(root, "out/src/Demo.Ui/Components/Meter.cs"), "utf8"), /string\? Label [\s\S]*string\? Unit [\s\S]*EventCallback<string\?> OnRead /);
   const meter = readPackageTypes(join(input, "node_modules/@acme/ui/index.d.ts")).describe("Meter");
-  assert.deepEqual(meter.parameters.map(item => [item.name, item.isRequired]), [["Label", true], ["Unit", false], ["OnRead", false]]);
+  assert.deepEqual(meter.parameters.map(item => [item.name, item.isRequired]), [["From", false], ["SetValue", false], ["Label", true], ["Unit", false], ["OnRead", false]]);
   assert.match(readFileSync(join(root, "out/THIRD-PARTY-NOTICES.txt"), "utf8"), /@acme\/ui@2\.1\.0[\s\S]*MIT License/);
   assert.equal(readFileSync(join(root, "out/src/Demo.Ui/wwwroot/demo-ui.css"), "utf8"), source["node_modules/@acme/ui/styles.css"]);
 

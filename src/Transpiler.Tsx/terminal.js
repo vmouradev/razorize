@@ -15,7 +15,7 @@ export const commands = {
     summary: "Converte uma biblioteca em componentes Blazor",
     usage: "convert <pasta> --out <pasta> --name <Nome> [opções]",
     options: [["--out <pasta>", "Onde salvar a biblioteca gerada"], ["--name <Nome>", "Nome do projeto Blazor, como MinhaUI"], ["--package <pacote>", "Converte um pacote npm instalado na pasta"],
-      ["--provider <Nome>", "Componente que envolve os demais, usado com --package"], ["--select <Nome>", "Converte só este componente. Pode ser repetido"],
+      ["--provider <Nome>", "Componente que envolve os demais, usado com --package"], ["--plugin <modulo#nome>", "Plugin que um pacote de Vue pede, por exemplo primevue#Config"], ["--select <Nome>", "Converte só este componente. Pode ser repetido"],
       ["--strict", "Só salva se tudo for convertido"], ["--dry-run", "Mostra o que mudaria, sem salvar"], ["--no-js", "Não gera JavaScript. Não vale com --package"]],
     examples: ["convert ./minha-biblioteca --out ./saida --name MinhaUI", "convert ./meu-projeto --package @mantine/core --provider MantineProvider --out ./saida --name MantineUI"]
   },

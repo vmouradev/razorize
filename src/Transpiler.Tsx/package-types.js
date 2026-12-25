@@ -68,28 +68,33 @@ export function readPackageTypes(input, contracts = defaultContracts) {
     const matches = adapters.map(adapter => ({ adapter, model: adapter.match(name, type) })).filter(item => item.model);
     if (!matches.length) return null;
     if (matches.length > 1) throw Object.assign(new Error(`Multiple component contracts match '${name}'.`), { code: "ambiguous-component" });
-    const [{ adapter, model: { props: own, defaults, isPolymorphic } }] = matches;
+    const [{ adapter, model: { props: own, defaults, isPolymorphic, slots = [] } }] = matches;
     const parameters = [];
-    const used = new Set(["AdditionalAttributes", "ScriptScope", name]);
-    function add(property, kind, { isNumeric = false, isRequired = false } = {}) {
-      let parameter = property === "children" && kind === "content" ? "ChildContent" : pascal(property);
-      while (used.has(parameter)) parameter += "Value";
+    const used = new Set(["AdditionalAttributes", "ScriptScope", "ScriptType", "ScriptServices", "WriteProps", "Set", "SetText", "SetStyle", "SetEvent", "ReadFlag", "ReadNumber", "ReadText", "ReadValue", "Js", "Dispose", "Equals", "GetType", "ToString", "GetHashCode", name]);
+    function add(property, kind, { isNumeric = false, isRequired = false, label = property, suffix = "Value", source = property } = {}) {
+      let parameter = property === "children" && kind === "content" ? "ChildContent" : pascal(label);
+      while (used.has(parameter)) parameter += suffix;
       used.add(parameter);
-      parameters.push({ name: parameter, source: property, kind, isNumeric, isRequired });
+      parameters.push({ name: parameter, source, kind, isNumeric, isRequired });
     }
 
     for (const property of own ? checker.getPropertiesOfType(own) : []) {
       const declarations = property.declarations ?? [];
-      if (adapter.reserved?.includes(property.name) || !/^[a-zA-Z][\w-]*$/.test(property.name)) continue;
-      if (declarations.length && declarations.every(isForeign) && property.name !== "children") continue;
+      if (adapter.reserved?.includes(property.name) || !/^(?:onUpdate:)?[a-zA-Z][\w-]*$/.test(property.name)) continue;
+      if (declarations.length && declarations.every(adapter.isForeign ?? isForeign) && property.name !== "children") continue;
       const value = checker.getTypeOfSymbol(property);
       const kind = adapter.hasStyle && property.name === "style" ? "style" : (/^on[A-Z]/.test(property.name) && eventKind(value, adapter)) || kindOf(value, adapter);
       const isNumeric = kind === "text-number" || kind === "text-value" && parts(value).some(item => has(item, ts.TypeFlags.NumberLike));
-      add(property.name, kind === "text-number" ? "text" : kind, { isNumeric, isRequired: !(property.flags & ts.SymbolFlags.Optional) && !defaults?.getProperty(property.name) });
+      add(property.name, kind === "text-number" ? "text" : kind, { isNumeric, label: adapter.rename?.(property.name), isRequired: !(property.flags & ts.SymbolFlags.Optional) && !defaults?.getProperty(property.name) });
     }
     if (isPolymorphic) add("component", "text");
     if (isPolymorphic && !used.has("ChildContent")) add("children", "content");
-    return { name, parameters };
+    for (const slot of slots) add(slot === "default" ? "children" : slot, "content", slot === "default" ? {} : { suffix: "Content", source: "#" + slot });
+    for (const item of parameters.filter(own => own.source.startsWith("onUpdate:"))) {
+      const bound = parameters.find(own => own.source === item.source.slice(9));
+      if (bound) Object.assign(item, { kind: "value-event", binds: bound.kind });
+    }
+    return { name, parameters, ...(adapter.mount ? { mount: adapter.mount } : {}) };
   }
 
   const bindings = [...new Set(adapters.flatMap(adapter => adapter.bindings ?? []))];
