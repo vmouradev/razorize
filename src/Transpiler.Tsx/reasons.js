@@ -70,6 +70,7 @@ export const reasons = {
   "mutable-read": "O valor lido pode mudar durante a execução",
   "mutated-binding": "Uma variável muda de valor durante a execução",
   "no-cases": "O plano não tem casos para este item",
+  "no-components": "Nenhum componente em formato conhecido. Hoje, --package aceita React e funções que retornam texto",
   "no-exportable-source": "Nenhum componente foi encontrado",
   "not-a-component": "O item exportado não é um componente",
   "not-in-plan": "O item não está no plano de comparação",

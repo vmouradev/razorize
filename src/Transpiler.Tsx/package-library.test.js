@@ -18,6 +18,7 @@ export class Component<P = {}, S = {}> { constructor(props: P); readonly props: 
 export interface Context<T> { Provider: any; (props: { value: T }): ReactElement }`,
   "node_modules/@acme/ui/package.json": '{"name":"@acme/ui","version":"2.1.0","license":"MIT","author":"Acme","exports":{".":{"import":{"types":"./index.d.ts","default":"./index.mjs"}},"./styles.css":"./styles.css"}}',
   "node_modules/@acme/ui/LICENSE": "MIT License",
+  "node_modules/@acme/ui/notice/index.txt": "a component folder",
   "node_modules/@acme/ui/styles.css": ".tab { color: red }",
   "node_modules/@acme/ui/index.d.ts": `import { Component } from "react";
 import type { Context, HTMLAttributes, ReactElement, ReactNode } from "react";
@@ -29,7 +30,7 @@ export interface TabsProps<Value extends string | number = string> extends HTMLA
 export declare function Tabs(props: TabsProps): ReactElement;
 export interface TabProps { name: string; isActive?: boolean; onPick?: () => void; children?: ReactNode }
 export declare const Tab: (props: TabProps) => ReactElement;
-export declare function Portal(props: { children?: ReactNode }): ReactElement;
+export declare const Portal: { (props: { children?: ReactNode }): any; $$typeof: symbol };
 export declare function Loader(props: { url: string }): ReactElement;
 export interface MeterProps { label: string; unit: string; onRead?: (value: string) => void }
 export declare class Meter extends Component<MeterProps, { count: number }> { static defaultProps: { unit: string }; read(): void }
@@ -212,4 +213,35 @@ test("package conversion rejects incomplete results and missing inputs", async t
   assert.match(cli("--provider", "Provider").stderr, /Usage: convert/);
   assert.match(cli("--package", "@acme/ui", "--no-js").stderr, /Usage: convert/);
   assert.equal(JSON.parse(cli("--package", "@acme/ui").stdout).diagnostics[0].code, "missing-types");
+});
+
+test("grouped exports and packages split by path keep every component", async t => {
+  const root = mkdtempSync(join(tmpdir(), "grouped-ui-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const input = join(root, "in");
+  const types = names => names.map(name => `export interface ${name}Props { label: string }\nexport declare function ${name}(props: ${name}Props): string;`).join("\n");
+  const code = names => names.map(name => `export function ${name}({ label }) { return "${name} " + label; }`).join("\n");
+  const add = (name, manifest, files) => {
+    for (const [path, content] of Object.entries({ "package.json": JSON.stringify({ name, version: "1.0.0", license: "MIT", ...manifest }), ...files })) {
+      const file = join(input, "node_modules", name, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
+    }
+  };
+  add("grouped-ui", { types: "index.d.ts", module: "index.mjs" }, {
+    "index.d.ts": 'export * as Panel from "./panel";\nexport * as unstable_Card from "./panel";', "index.mjs": 'import * as Own from "./panel.mjs";\nexport { Own as Panel, Own as unstable_Card };',
+    "panel.d.ts": types(["Root", "PanelItem"]), "panel.mjs": code(["Root", "PanelItem"])
+  });
+  add("split-ui", { exports: { ".": { types: "./index.d.ts", import: "./index.mjs" }, "./*": { types: "./*/index.d.ts", import: "./*/index.mjs" } } }, {
+    "index.mjs": "export {};", "button/index.d.ts": types(["Button"]), "button/index.mjs": code(["Button"]), "form/field/index.d.ts": types(["Field"]), "form/field/index.mjs": code(["Field"]),
+    "other/index.d.ts": types(["Button"]), "other/index.mjs": code(["Button"])
+  });
+  const convert = packageName => convertPackage(input, { packageName, name: "Demo.Ui", output: join(root, packageName), compile: () => [] });
+  const grouped = await convert("grouped-ui");
+  assert.equal(grouped.exitCode, 0, JSON.stringify(grouped.diagnostics));
+  assert.deepEqual(grouped.exports.map(item => item.export), ["PanelItem", "PanelRoot", "UnstableCardPanelItem", "UnstableCardRoot"]);
+  assert.deepEqual(grouped.exports[1].parameters, { label: "Label" });
+  const split = await convert("split-ui");
+  assert.equal(split.exitCode, 0, JSON.stringify(split.diagnostics));
+  assert.deepEqual(split.exports.map(item => item.export), ["Button", "Field", "OtherButton"]);
 });

@@ -17,7 +17,7 @@ export function reactComponents({ program, checker, exports, target, parts, isFo
 
   function propertiesOf(name, type) {
     const alias = exports.get(name + "Props");
-    if (alias) return checker.getDeclaredTypeOfSymbol(target(alias));
+    if (alias && target(alias).flags & ts.SymbolFlags.Type) return checker.getDeclaredTypeOfSymbol(target(alias));
     const own = instanceOf(type)?.getProperty("props");
     if (own) return checker.getTypeOfSymbol(own);
     const [parameter] = (type.getCallSignatures().at(-1) ?? type.getConstructSignatures().at(-1)).getParameters();
@@ -29,7 +29,7 @@ export function reactComponents({ program, checker, exports, target, parts, isFo
     const isClass = !signatures.length && instanceOf(type) !== undefined;
     const defaults = type.getProperty("defaultProps") && checker.getTypeOfSymbol(type.getProperty("defaultProps"));
     if (!signatures.length && !isClass || type.getProperty("Provider")) return null;
-    if (!isClass && !signatures.some(item => isContent(item.getReturnType(), parts(item.getReturnType())) || isReact(item.getReturnType(), /^Promise$/))) return null;
+    if (!isClass && !type.getProperty("$$typeof") && !signatures.some(item => isContent(item.getReturnType(), parts(item.getReturnType())) || isReact(item.getReturnType(), /^Promise$/))) return null;
     const isPolymorphic = signatures.some(item => {
       const [parameter] = item.getParameters();
       return parameter && parts(checker.getTypeOfSymbol(parameter)).some(value => value.getProperty("component"));

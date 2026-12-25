@@ -231,14 +231,18 @@ export function build(files) {
     writeFileSync(join(stage, "NuGet.Config"),
       "<configuration><packageSources><clear /></packageSources></configuration>");
     const result = dotnet(["build", "samples/Gallery/Gallery.csproj", "-c", "Release", "-warnaserror", "-nodeReuse:false",
-      "-p:UseSharedCompilation=false", "-p:NuGetAudit=false", "-v", "quiet"], { cwd: stage });
+      "-p:UseSharedCompilation=false", "-p:NuGetAudit=false", "-v", "quiet"], { cwd: stage, timeout: 1200000 });
     if (result.status === 0) return [];
     const lines = (result.stdout + result.stderr).replaceAll(stage + sep, "").replaceAll("\\", "/").split(/\r?\n/)
       .map(line => line.replace(/ \[[^\]]*\]$/, "").trim()).filter(line => /\berror\b/i.test(line));
     return [...new Set(lines.length ? lines : ["The build stopped without an error message."])].slice(0, 20)
       .map(message => ({ code: "build-failed", message }));
   } finally {
-    rmSync(stage, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    try {
+      rmSync(stage, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch {
+      // Windows can still hold a file here, and that must not discard the result.
+    }
   }
 }
 

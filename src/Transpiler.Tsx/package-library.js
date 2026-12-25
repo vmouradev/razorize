@@ -60,6 +60,20 @@ function withObjects(item) {
   }) };
 }
 
+// The public paths of a package that declare types, with the shortest first.
+function publicPaths(home, exports, typesOf) {
+  return Object.entries(typeof exports === "object" && exports ? exports : {}).filter(([key]) => key.startsWith("./")).flatMap(([key, value]) => {
+    const types = typesOf(value);
+    if (!types) return [];
+    if (!types.includes("*")) return existsSync(join(home, types)) ? [{ file: join(home, types), path: key.slice(2) }] : [];
+    const [start, end] = types.split("*");
+    const folder = join(home, start.slice(0, start.lastIndexOf("/") + 1));
+    return !existsSync(folder) ? [] : readdirSync(folder, { recursive: true }).map(item => "./" + relative(home, join(folder, item)).split(sep).join("/"))
+      .filter(item => item.startsWith(start) && item.endsWith(end) && item.length > start.length + end.length && !item.includes("/node_modules/"))
+      .map(item => ({ file: join(home, item), path: key.slice(2).replace("*", item.slice(start.length, item.length - end.length)) }));
+  }).sort((a, b) => a.path.split("/").length - b.path.split("/").length || (a.path < b.path ? -1 : 1));
+}
+
 function showcase(namespace, models, provider) {
   const samples = { text: "Texto", style: "", "text-value": "Texto", flag: "false", number: "1" };
   const cases = models.map(({ name, parameters }) => {
@@ -160,15 +174,21 @@ export async function convertPackage(folder, { packageName, provider = null, out
   const manifestOf = path => JSON.parse(readFileSync(join(path, "package.json"), "utf8"));
   const manifest = manifestOf(home);
   const main = manifest.exports?.["."] ?? manifest.exports;
-  const declarations = [main?.import?.types, main?.types, manifest.types, manifest.typings].find(item => typeof item === "string");
-  if (!declarations) fail("missing-types", "The package does not publish type declarations.");
+  const typesOf = item => [item?.import?.types, item?.types].find(path => typeof path === "string");
+  const declarations = typesOf(main) ?? [manifest.types, manifest.typings].find(item => typeof item === "string");
+  const paths = publicPaths(home, manifest.exports, typesOf).map(({ file, path }) => ({ file, spec: `${packageName}/${path}` }));
+  if (!declarations && !paths.length) fail("missing-types", "The package does not publish type declarations.");
   progress("read");
-  const described = readPackageTypes(join(home, declarations), contracts);
+  const hasMain = declarations && existsSync(join(home, declarations));
+  const describeAll = entries => { const found = readPackageTypes(entries, contracts); return { ...found, components: new Map(found.exports.map(item => [item, found.describe(item)]).filter(([, item]) => item)) }; };
+  let described = hasMain || !paths.length ? describeAll([{ file: join(home, declarations), spec: packageName }]) : null;
+  if (!described?.components.size && paths.length) described = describeAll(paths);
+  const { components } = described;
   const translator = createTranslator({ bindings: described.bindings });
-  const entry = translator.resolve(join(root, "index.js"), packageName);
-  if (!entry) fail("missing-module", "The package does not publish an ES module.");
+  const entryOf = spec => translator.resolve(join(root, "index.js"), spec);
+  if (![...components.keys()].some(item => entryOf(described.origin(item).spec)) && !entryOf(packageName)) fail("missing-module", "The package does not publish an ES module.");
 
-  const components = new Map(described.exports.map(item => [item, described.describe(item)]).filter(([, item]) => item));
+  if (!components.size) fail("no-components", "No export of the package matches a known component format.");
   const wanted = [...new Set([...(provider ? [provider] : []), ...(selection.length ? selection : components.keys())])].sort();
   const unknown = wanted.filter(item => !components.has(item));
   if (unknown.length) fail("unknown-export", `The package does not export the components ${unknown.map(item => `'${item}'`).join(", ")}.`);
@@ -177,11 +197,13 @@ export async function convertPackage(folder, { packageName, provider = null, out
   const converted = [];
   const results = wanted.map((exportName, index) => {
     progress("translate", index, wanted.length);
-    const found = translator.add(entry, exportName);
+    const { spec, path } = described.origin(exportName);
+    const entry = entryOf(spec);
+    const found = entry ? translator.add(entry, ...path) : null;
     const reached = found ? translator.reach(found) : [];
     const place = ({ file, line }) => ({ origin: inside(file), line, column: 1 });
     const issues = reached.flatMap(item => item.issues.map(issue => ({ code: "unsupported-script", ...place(issue), reason: issue.message })));
-    if (!found) issues.push({ code: "not-a-component", origin: inside(entry), line: 1, column: 1, reason: "The export is not declared in the package." });
+    if (!found) issues.push({ code: "not-a-component", origin: inside(entry ?? join(home, "package.json")), line: 1, column: 1, reason: "The export is not declared in the package." });
     const status = issues.length ? "blocked" : "complete";
     const model = withObjects(components.get(exportName));
     if (status !== "blocked") {
@@ -211,7 +233,7 @@ export async function convertPackage(folder, { packageName, provider = null, out
     const text = typeof license === "string" ? license : null;
     if (!text || !allows(text)) diagnostics.push({ code: text ? "license-review" : "missing-license", source: inside(join(owner, "package.json")), line: 1, column: 1, message: text ? `License '${text}' needs a manual review.` : "No license was found for this package." });
     sources.push(...files.map(path => ({ path, package: `${label}@${version}`, license: text, author: typeof author === "string" ? author : author?.name })));
-    for (const file of readdirSync(owner).filter(item => /^(?:licen[cs]e|copying|notice)(?:\.|$)/i.test(item))) texts.push({ path: inside(join(owner, file)), text: readFileSync(join(owner, file), "utf8") });
+    for (const file of readdirSync(owner, { withFileTypes: true }).filter(item => !item.isDirectory()).map(item => item.name).filter(item => /^(?:licen[cs]e|copying|notice)(?:\.|$)/i.test(item))) texts.push({ path: inside(join(owner, file)), text: readFileSync(join(owner, file), "utf8") });
   }
 
   const scope = name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-").replaceAll(".", "-").toLowerCase();
@@ -232,7 +254,7 @@ export async function convertPackage(folder, { packageName, provider = null, out
   for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("_content/Transpiler.Runtime/", `_content/${scope}/`).replaceAll("Transpiler.Runtime", name + ".Runtime"));
   write(`${library}wwwroot/script-bridge.js`, readFileSync(join(runtime, "wwwroot/script-bridge.js"), "utf8"));
   if (css) write(`${library}wwwroot/${scope}.css`, css);
-  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
+  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <RunAnalyzers>false</RunAnalyzers>\n    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;CS1717;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
   const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };
   for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, converted.map(item => item.model), provider)]]) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));

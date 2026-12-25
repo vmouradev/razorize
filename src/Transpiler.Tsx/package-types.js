@@ -4,15 +4,35 @@ import { defaultContracts } from "./package-contracts.js";
 const pascal = name => name.replace(/(?:^|[^a-zA-Z0-9]+)([a-zA-Z0-9])/g, (_, letter) => letter.toUpperCase());
 const isForeign = declaration => /[\\/]node_modules[\\/]@types[\\/]|[\\/]typescript[\\/]lib[\\/]/.test(declaration.getSourceFile().fileName);
 
-export function readPackageTypes(file, contracts = defaultContracts) {
-  const program = ts.createProgram([file], { noEmit: true, strict: true, skipLibCheck: true, types: [], jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest,
+// Each entry is a declaration file, or { file, spec } for a package that publishes its components in separate paths.
+export function readPackageTypes(input, contracts = defaultContracts) {
+  const entries = [input].flat().map(item => typeof item === "string" ? { file: item, spec: "" } : item);
+  const program = ts.createProgram(entries.map(item => item.file), { noEmit: true, strict: true, skipLibCheck: true, types: [], jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest,
     module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler });
   const checker = program.getTypeChecker();
-  const source = program.getSourceFile(file);
-  const module = source && checker.getSymbolAtLocation(source);
-  if (!module) throw Object.assign(new Error("The type declarations of the package cannot be read."), { code: "missing-types" });
-  const exports = new Map(checker.getExportsOfModule(module).map(item => [item.name, item]));
+  const modules = entries.map(({ file, spec }) => { const source = program.getSourceFile(file); return { spec, module: source && checker.getSymbolAtLocation(source) }; }).filter(item => item.module);
+  if (!modules.length) throw Object.assign(new Error("The type declarations of the package cannot be read."), { code: "missing-types" });
   const target = symbol => symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  const exports = new Map();
+  const origins = new Map();
+  const include = (name, symbol, spec, path) => {
+    const known = exports.get(name);
+    if (known && target(known) === target(symbol)) return;
+    const own = known ? pascal(spec.split("/").at(-1)) + pascal(name) : name;
+    if (exports.has(own)) return;
+    exports.set(own, symbol);
+    origins.set(own, { spec, path });
+  };
+  for (const { spec, module } of modules) for (const item of checker.getExportsOfModule(module)) include(item.name, item, spec, [item.name]);
+  for (const { spec, module } of modules) for (const item of checker.getExportsOfModule(module)) {
+    const group = target(item);
+    if (!(group.flags & ts.SymbolFlags.ValueModule) || group.flags & (ts.SymbolFlags.Function | ts.SymbolFlags.Class | ts.SymbolFlags.Variable)) continue;
+    const prefix = pascal(item.name);
+    for (const member of checker.getExportsOfModule(group).filter(own => /^[A-Z]/.test(own.name))) {
+      const name = member.name.startsWith(prefix) ? member.name : prefix + member.name;
+      if (!exports.has(name)) include(name, member, spec, [item.name, member.name]);
+    }
+  }
   const has = (type, flags) => (type.flags & flags) !== 0;
   const concrete = type => has(type, ts.TypeFlags.TypeParameter) ? checker.getDefaultFromTypeParameter(type) ?? checker.getBaseConstraintOfType(type) ?? type : type;
   const members = type => { const own = concrete(type); return own.isUnion() ? own.types.flatMap(members) : [own]; };
@@ -73,5 +93,5 @@ export function readPackageTypes(file, contracts = defaultContracts) {
   }
 
   const bindings = [...new Set(adapters.flatMap(adapter => adapter.bindings ?? []))];
-  return { exports: [...exports.keys()].filter(name => target(exports.get(name)).flags & ts.SymbolFlags.Value).sort(), describe, bindings };
+  return { exports: [...exports.keys()].filter(name => target(exports.get(name)).flags & ts.SymbolFlags.Value).sort(), describe, bindings, origin: name => origins.get(name) };
 }
