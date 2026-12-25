@@ -1,10 +1,12 @@
-# Transpiler Blazor
+<h1><img src="assets/logo.svg" alt="Razorize" width="420" /></h1>
 
 Transpilador em C# para converter componentes de bibliotecas de interface em componentes Blazor. O objetivo é preservar estrutura, estilos e comportamento e gerar código Razor editável.
 
+O Razorize é um projeto independente, sem vínculo com a Microsoft. Os nomes internos do código continuam como `Transpiler`.
+
 ## Usar no terminal
 
-Instale o comando `transpilador` uma vez. É preciso ter o Node.js e o SDK do .NET 11.
+Instale o comando `razorize` uma vez. É preciso ter o Node.js e o SDK do .NET 11.
 
 ```powershell
 dotnet build tools/Transpiler.Inspect -c Release
@@ -13,11 +15,11 @@ npm ci --ignore-scripts
 npm link --ignore-scripts
 ```
 
-Depois, `transpilador` abre a tela em qualquer pasta. Digite `help` para ver os comandos, `help convert` para os detalhes de um deles e `sair` para fechar. Os comandos também funcionam direto.
+Depois, `razorize` abre a tela em qualquer pasta. Digite `help` para ver os comandos, `help convert` para os detalhes de um deles e `sair` para fechar. Os comandos também funcionam direto.
 
 ```powershell
-transpilador help
-transpilador convert ./minha-biblioteca --out ./saida --name MinhaUI
+razorize help
+razorize convert ./minha-biblioteca --out ./saida --name MinhaUI
 ```
 
 | Comando | Uso |
@@ -548,7 +550,7 @@ const entry = translator.add("mount.mjs", "mount");
 <JsMount Script="services => Library.For(services).<entry.id>" />
 ```
 
-A função devolvida é chamada quando o componente sai da página. O conteúdo aparece depois que a página fica interativa, sem pré-renderização. Bibliotecas que registram elementos próprios (`customElements`) ainda não são traduzidas, e o comando `convert --package` ainda não gera componentes tipados para esses frameworks.
+A função devolvida é chamada quando o componente sai da página. O conteúdo aparece depois que a página fica interativa, sem pré-renderização. Bibliotecas que registram elementos próprios (`customElements`) ainda não são traduzidas, e o comando `convert --package` ainda não gera componentes tipados para Svelte, Angular e JavaScript puro. Para Vue, veja [Pacotes Vue](#pacotes-vue).
 
 #### Efeitos e navegador
 
@@ -617,6 +619,28 @@ O pacote precisa publicar módulos ESM, declarações de tipos e, se tiver estil
 ```powershell
 node --test src/Transpiler.Tsx/package-library.test.js
 ```
+
+#### Pacotes Vue
+
+Instale `vue` junto do pacote. Bibliotecas que exigem `app.use(...)` recebem o plugin em `--plugin`, no formato `módulo#export`.
+
+```powershell
+node src/Transpiler.Tsx/cli.js convert ./meu-projeto --package primevue --plugin primevue#Config --out ./saida --name PrimeUI
+```
+
+```razor
+<Select Options="opcoes" @bind-ModelValue="escolhida">
+    <Header><Icone /> Escolha uma cidade</Header>
+</Select>
+```
+
+- Os slots viram parâmetros `RenderFragment`: o slot padrão é `ChildContent` e os demais recebem o nome do slot. Se uma propriedade já usa o nome, o parâmetro do slot termina em `Content`.
+- Um evento `update:x` vira `XChanged`, então `@bind-X` funciona.
+- O conteúdo dos slots aceita texto, elementos, componentes do mesmo pacote e qualquer outro componente Blazor.
+- Os valores que o componente envia a um slot com escopo não chegam ao conteúdo. Eventos nativos chegam ao Blazor sem os dados do evento.
+- O conteúdo aparece depois que a página fica interativa.
+
+O provedor também pode receber um valor exportado pelo pacote: `--provider ChakraProvider:value=defaultSystem`.
 
 ## Bibliotecas HTML, CSS e JavaScript
 

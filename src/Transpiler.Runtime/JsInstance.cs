@@ -270,6 +270,7 @@ public sealed class JsInstance(JsNode node) : JsObject
 
     internal void Fail(Exception error) => node.Fail(error);
 
+    internal bool IsGone => node.IsDisposed;
     internal void Catch(object? error)
     {
         JsObject own = self!;

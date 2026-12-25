@@ -6,6 +6,8 @@ export const reactBinding = {
   runtime: "JsReact.Module"
 };
 
+export const contentBinding = { name: "Blazor content", modules: ["razorize/content"], members: ["attributes"], runtime: "JsContent.Module" };
+
 export const defaultBindings = [reactBinding];
 
 export function indexBindings(bindings) {

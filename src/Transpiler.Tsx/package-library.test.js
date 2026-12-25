@@ -18,20 +18,21 @@ export class Component<P = {}, S = {}> { constructor(props: P); readonly props: 
 export interface Context<T> { Provider: any; (props: { value: T }): ReactElement }`,
   "node_modules/@acme/ui/package.json": '{"name":"@acme/ui","version":"2.1.0","license":"MIT","author":"Acme","exports":{".":{"import":{"types":"./index.d.ts","default":"./index.mjs"}},"./styles.css":"./styles.css"}}',
   "node_modules/@acme/ui/LICENSE": "MIT License",
+  "node_modules/@acme/ui/notice/index.txt": "a component folder",
   "node_modules/@acme/ui/styles.css": ".tab { color: red }",
   "node_modules/@acme/ui/index.d.ts": `import { Component } from "react";
 import type { Context, HTMLAttributes, ReactElement, ReactNode } from "react";
 type Space = "sm" | "md" | (string & {}) | number;
-export interface ProviderProps { tone?: string; children?: ReactNode }
-export declare function Provider(props: ProviderProps): ReactElement;
+export interface ProviderSettings { tone?: string; children?: ReactNode }
+export declare function Provider(props?: ProviderSettings): ReactElement;
 export interface TabsProps<Value extends string | number = string> extends HTMLAttributes { value?: Value | null; gap?: Space | { base?: Space }; size?: number; loop?: boolean; items?: string[]; legend?: ReactNode; style?: { [name: string]: any };
   className?: string; __size?: string; tabs?: string; onPick?: (value: string) => void; onOpen?: (value: boolean) => void; onPress?: (event: MouseEvent) => void; component?: any }
 export declare function Tabs(props: TabsProps): ReactElement;
-export interface TabProps { name: string; isActive?: boolean; onPick?: () => void; children?: ReactNode }
+export interface TabProps { name: string; isActive?: boolean; onPick?: () => void; children?: any }
 export declare const Tab: (props: TabProps) => ReactElement;
-export declare function Portal(props: { children?: ReactNode }): ReactElement;
+export declare const Portal: { (props: { children?: ReactNode }): any; $$typeof: symbol };
 export declare function Loader(props: { url: string }): ReactElement;
-export interface MeterProps { label: string; unit: string; onRead?: (value: string) => void }
+export interface MeterProps { from?: string; set?: string; label: string; unit: string; onRead?: (value: string) => void }
 export declare class Meter extends Component<MeterProps, { count: number }> { static defaultProps: { unit: string }; read(): void }
 export declare class Store { constructor(name: string); name: string }
 export declare const Tone: Context<string>;
@@ -58,8 +59,10 @@ export class Meter extends Component { static defaultProps = { unit: "cm" }; sta
 };
 
 const program = `using Demo.Ui.Components; using Demo.Ui.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.RenderTree; using Microsoft.AspNetCore.Components.Web; using Microsoft.Extensions.DependencyInjection; using Microsoft.Extensions.Logging.Abstractions;
-await using Probe probe = new(new ServiceCollection().BuildServiceProvider());
+ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+await using Probe probe = new(services);
 await probe.Dispatcher.InvokeAsync(async () => { var root = probe.BeginRenderingComponent(typeof(Page), ParameterView.Empty); await root.QuiescenceTask; Console.WriteLine(root.ToHtmlString()); await probe.Click("second"); Console.WriteLine(root.ToHtmlString()); await probe.Click("own"); Console.WriteLine(root.ToHtmlString()); });
+await services.DisposeAsync();
 sealed class Page : ComponentBase
 {
     string log = "";
@@ -116,6 +119,19 @@ test("package contracts can be supplied independently and conflicting matches ar
   assert.throws(() => readPackageTypes(file, [numeric, numeric]).describe("Score"), { code: "ambiguous-component" });
 });
 
+test("names combined by the types stay as free attributes instead of parameters", t => {
+  const root = mkdtempSync(join(tmpdir(), "combined-names-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const file = join(root, "index.d.ts");
+  writeFileSync(file, `
+interface Parts { root: { title: string; hidden: boolean }; icon: { title: string } }
+type Combined = { [Key in { [Part in keyof Parts]: \`pt-\${Part}-\${keyof Parts[Part] & string}\` }[keyof Parts]]?: string };
+type Events = { [Name in "open" | "close" as \`on\${Capitalize<Name>}\`]?: () => void };
+export interface PanelProps extends Combined, Events { pt?: Parts; "aria-level"?: number }
+export declare function Panel(props: PanelProps): string;`);
+  assert.deepEqual(readPackageTypes(file).describe("Panel").parameters.map(item => item.source).sort(), ["aria-level", "onClose", "onOpen", "pt"]);
+});
+
 test("typed text components render without a framework or its type declarations", async t => {
   const root = mkdtempSync(join(tmpdir(), "plain-ui-"));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
@@ -162,7 +178,7 @@ await renderer.Dispatcher.InvokeAsync(async () => {
 
 test("a published package becomes a typed library that reads Blazor content", async t => {
   const { root, input, options } = workspace(t);
-  const result = await convertPackage(input, options);
+  const result = await convertPackage(input, { ...options, provider: "Provider:tone=VERSION" });
   assert.equal(result.exitCode, 2, JSON.stringify(result.diagnostics));
   assert.equal(result.isPromoted, true, JSON.stringify(result.diagnostics));
   assert.deepEqual(result.totals, { exports: 6, complete: 5, blocked: 1 });
@@ -173,9 +189,11 @@ test("a published package becomes a typed library that reads Blazor content", as
     "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component"]);
   assert.match(readFileSync(join(root, "out/src/Demo.Ui/Components/Meter.cs"), "utf8"), /string\? Label [\s\S]*string\? Unit [\s\S]*EventCallback<string\?> OnRead /);
   const meter = readPackageTypes(join(input, "node_modules/@acme/ui/index.d.ts")).describe("Meter");
-  assert.deepEqual(meter.parameters.map(item => [item.name, item.isRequired]), [["Label", true], ["Unit", false], ["OnRead", false]]);
+  assert.deepEqual(meter.parameters.map(item => [item.name, item.isRequired]), [["From", false], ["SetValue", false], ["Label", true], ["Unit", false], ["OnRead", false]]);
   assert.match(readFileSync(join(root, "out/THIRD-PARTY-NOTICES.txt"), "utf8"), /@acme\/ui@2\.1\.0[\s\S]*MIT License/);
   assert.equal(readFileSync(join(root, "out/src/Demo.Ui/wwwroot/demo-ui.css"), "utf8"), source["node_modules/@acme/ui/styles.css"]);
+
+  assert.match(readFileSync(join(root, "out/src/Demo.Ui/Components/Provider.cs"), "utf8"), /is JsUndefined\) \{ _ = props\.P\("tone", Demo\.Ui\.Scripts\.Library\.For\(ScriptServices\)\.\w+\)/);
 
   const app = join(root, "app");
   mkdirSync(app);
@@ -191,6 +209,7 @@ test("a published package becomes a typed library that reads Blazor content", as
   const sorted = text => text.replace(/<(\w+)((?: [\w-]+="[^"]*")+)/g, (_, tag, attributes) => `<${tag} ${attributes.match(/[\w-]+="[^"]*"/g).sort().join(" ")}`).replaceAll(" />", ">").replaceAll('class=" extra"', 'class="extra"');
   assert.deepEqual(lines.map(sorted), [html("first", ""), html("second", "secondTrue"), html("second", "secondTrue!")].map(sorted));
 
+  options.provider = "Provider:tone=VERSION";
   assert.equal((await convertPackage(input, options)).changes.files.added.length, 0);
   writeFileSync(join(root, "out/src/Demo.Ui/Components/Tab.cs"), "edited");
   const conflict = await convertPackage(input, options);
@@ -212,4 +231,35 @@ test("package conversion rejects incomplete results and missing inputs", async t
   assert.match(cli("--provider", "Provider").stderr, /Usage: convert/);
   assert.match(cli("--package", "@acme/ui", "--no-js").stderr, /Usage: convert/);
   assert.equal(JSON.parse(cli("--package", "@acme/ui").stdout).diagnostics[0].code, "missing-types");
+});
+
+test("grouped exports and packages split by path keep every component", async t => {
+  const root = mkdtempSync(join(tmpdir(), "grouped-ui-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const input = join(root, "in");
+  const types = names => names.map(name => `export interface ${name}Props { label: string }\nexport declare function ${name}(props: ${name}Props): string;`).join("\n");
+  const code = names => names.map(name => `export function ${name}({ label }) { return "${name} " + label; }`).join("\n");
+  const add = (name, manifest, files) => {
+    for (const [path, content] of Object.entries({ "package.json": JSON.stringify({ name, version: "1.0.0", license: "MIT", ...manifest }), ...files })) {
+      const file = join(input, "node_modules", name, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
+    }
+  };
+  add("grouped-ui", { types: "index.d.ts", module: "index.mjs" }, {
+    "index.d.ts": 'export * as Panel from "./panel";\nexport * as unstable_Card from "./panel";', "index.mjs": 'import * as Own from "./panel.mjs";\nexport { Own as Panel, Own as unstable_Card };',
+    "panel.d.ts": types(["Root", "PanelItem"]), "panel.mjs": code(["Root", "PanelItem"])
+  });
+  add("split-ui", { exports: { ".": { types: "./index.d.ts", import: "./index.mjs" }, "./*": { types: "./*/index.d.ts", import: "./*/index.mjs" } } }, {
+    "index.mjs": "export {};", "button/index.d.ts": types(["Button"]), "button/index.mjs": code(["Button"]), "form/field/index.d.ts": types(["Field"]), "form/field/index.mjs": code(["Field"]),
+    "other/index.d.ts": types(["Button"]), "other/index.mjs": code(["Button"])
+  });
+  const convert = packageName => convertPackage(input, { packageName, name: "Demo.Ui", output: join(root, packageName), compile: () => [] });
+  const grouped = await convert("grouped-ui");
+  assert.equal(grouped.exitCode, 0, JSON.stringify(grouped.diagnostics));
+  assert.deepEqual(grouped.exports.map(item => item.export), ["PanelItem", "PanelRoot", "UnstableCardPanelItem", "UnstableCardRoot"]);
+  assert.deepEqual(grouped.exports[1].parameters, { label: "Label" });
+  const split = await convert("split-ui");
+  assert.equal(split.exitCode, 0, JSON.stringify(split.diagnostics));
+  assert.deepEqual(split.exports.map(item => item.export), ["Button", "Field", "OtherButton"]);
 });

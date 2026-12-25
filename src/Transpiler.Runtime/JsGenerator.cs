@@ -134,7 +134,21 @@ public static partial class Js
 
     public static object? List(object? source, int count) => source is JsArray or JsRemote ? source : Arr((count < 0 ? Each(source) : Each(source).Take(count)).ToArray());
 
-    static JsFunction? IteratorOf(object? source) => source is JsObject item and not JsRemote ? item.Read(iteratorKey) as JsFunction : null;
+    static JsFunction? IteratorOf(object? source) => source is JsObject item and not JsRemote
+        ? item.Read(iteratorKey) as JsFunction ?? (IsWrapped(item) ? new JsFunction("[Symbol.iterator]", _ => item) : null) : null;
+
+    static bool IsWrapped(JsObject item)
+    {
+        for (JsObject? above = item.Parent; above is not null; above = above.Parent)
+        {
+            if (above is JsGenerator)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     static JsGenerator Walk(IEnumerable<object?> items) => new JsGenerator(async own =>
     {

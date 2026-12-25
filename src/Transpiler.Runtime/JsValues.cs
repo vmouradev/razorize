@@ -12,11 +12,22 @@ public class JsObject
 {
     public OrderedDictionary<string, object?> Fields { get; } = [];
     internal JsObject? Parent { get; set; }
+    internal bool IsBare { get; private set; }
     internal JsObject? Private { get; set; }
     internal virtual JsObject Self => this;
     internal HashSet<string>? Hidden { get; private set; }
 
     public JsObject P(object? key, object? value) { Fields[Js.Str(key)] = value; return this; }
+
+    public JsObject Above(object? parent)
+    {
+        if (parent is null or JsObject)
+        {
+            (Parent, IsBare) = (parent as JsObject, parent is null);
+        }
+
+        return this;
+    }
 
     public JsObject Getter(object? key, object? body) => Accessor(Js.Str(key), known => new((JsFunction)body!, known?.Setter));
     public JsObject Setter(object? key, object? body) => Accessor(Js.Str(key), known => new(known?.Getter, (JsFunction)body!));
@@ -25,6 +36,11 @@ public class JsObject
     public JsObject S(object? source)
     {
         foreach (string key in Js.Keys(source))
+        {
+            Fields[key] = Js.Get(source, key);
+        }
+
+        foreach (string key in (source as JsObject)?.Symbols() ?? [])
         {
             Fields[key] = Js.Get(source, key);
         }
@@ -100,16 +116,47 @@ public class JsObject
     }
 
     public virtual IEnumerable<string> Names() => Hidden is { Count: > 0 } hidden ? OwnNames().Where(key => !hidden.Contains(key)).ToList() : OwnNames();
+    public virtual IEnumerable<string> Symbols() => Fields.Keys.Where(key => JsSymbol.IsKey(key) && Hidden?.Contains(key) is not true).ToList();
     internal IEnumerable<string> OwnNames()
     {
-        List<string> shown = Fields.Keys.ToList();
+        List<string> shown = Fields.Keys.Where(key => !JsSymbol.IsKey(key)).ToList();
         return shown.Exists(IsIndex) ? shown.Where(IsIndex).OrderBy(uint.Parse).Concat(shown.Where(key => !IsIndex(key))).ToList() : shown;
     }
 
     static bool IsIndex(string key) => key.Length is > 0 and < 10 && key.All(char.IsAsciiDigit) && (key.Length == 1 || key[0] != '0');
 }
 
-public sealed class JsArray(List<object?> items) : JsObject
+public sealed class JsModule : JsObject
+{
+    public JsModule(OrderedDictionary<string, Func<object?>> members)
+    {
+        foreach ((string name, Func<object?> read) in members)
+        {
+            Fields[name] = new JsAccessor(new JsFunction(name, _ => read()), null);
+        }
+
+        Fields["Symbol(Symbol.toStringTag)"] = "Module";
+    }
+
+    public override IEnumerable<string> Symbols() => [];
+    public override void Write(string key, object? value) => throw Js.Wrong(Fields.ContainsKey(key) ? $"Cannot assign to read only property '{key}' of object '[object Module]'" : $"Cannot add property {key}, object is not extensible");
+    internal void Refuse(string key)
+    {
+        if (Fields.ContainsKey(key))
+        {
+            throw Js.Wrong($"Cannot delete property '{key}' of [object Module]");
+        }
+    }
+}
+
+public sealed class JsList(List<object?> items) : JsArray(items)
+{
+    public override object? Read(string key) => key == "item"
+        ? Js.Fn("item", args => Js.ToNumber(Js.Arg(args, 0)) is >= 0 and double index && index < Items.Count ? Items[(int)index] : Js.Null)
+        : base.Read(key);
+}
+
+public class JsArray(List<object?> items) : JsObject
 {
     public List<object?> Items { get; } = items;
     public override object? Read(string key) => key == "length" ? (double)Items.Count
@@ -125,6 +172,7 @@ public sealed class JsArray(List<object?> items) : JsObject
 
         Items[index] = value;
     }
+    public virtual object? Keep(object? value) => value;
     public override IEnumerable<string> Names() => Enumerable.Range(0, Items.Count).Select(index => index.ToString(CultureInfo.InvariantCulture)).Concat(base.Names());
 }
 
@@ -133,6 +181,8 @@ public class JsFunction(string name, Func<object?[], object?> body) : JsObject
     public Func<object?[], object?> Body { get; } = body;
     public Func<object?, object?[], object?>? Receiver { get; init; }
     public Func<object?[], JsFunction, object?>? Builder { get; set; }
+    internal JsHost? Owner { get; set; }
+    internal JsFunction? Target { get; init; }
     public JsObject Prototype
     {
         get
@@ -146,7 +196,7 @@ public class JsFunction(string name, Func<object?[], object?> body) : JsObject
             return field;
         }
     }
-    public object? Run(object? self, object?[] args) => Method is not null && !Js.Nullish(self) ? Js.Invoke(self, Method, args) : Receiver is null ? Body(args) : Receiver(self, args);
+    public object? Run(object? self, object?[] args) => Method is not null && !Js.Nullish(self) ? Js.Native(this, self, args) : Receiver is null ? Body(args) : Receiver(self, args);
     public string? Method { get; init; }
     public int Length { get; init; }
     public override IEnumerable<string> Names() => base.Names().Where(key => key != "prototype");
@@ -201,4 +251,22 @@ public sealed class JsException(object? value) : Exception(value is JsObject err
     public object? Value { get; } = value;
 }
 
-public sealed class JsSymbol(string name) { public override string ToString() => $"Symbol({name})"; }
+public sealed class JsSymbol : IEquatable<JsSymbol>
+{
+    static long last;
+
+    JsSymbol(string name, string key) => (Name, Key) = (name, key);
+    public JsSymbol(string name) : this(name, name.StartsWith("Symbol.", StringComparison.Ordinal) ? $"Symbol({name})" : $"Symbol(#{Interlocked.Increment(ref last)}:{name})") { }
+
+    public string Name { get; }
+    public string Key { get; }
+
+    public static JsSymbol For(string name) => new(name, $"Symbol(@:{name})");
+    public static bool IsKey(string key) => key.StartsWith("Symbol(", StringComparison.Ordinal);
+    public static object From(string key) => !IsKey(key) ? key : new JsSymbol(key[(key.IndexOf(key[7] is '#' or '@' ? ':' : '(') + 1)..^1], key);
+
+    public bool Equals(JsSymbol? other) => other?.Key == Key;
+    public override bool Equals(object? obj) => Equals(obj as JsSymbol);
+    public override int GetHashCode() => Key.GetHashCode(StringComparison.Ordinal);
+    public override string ToString() => Key;
+}

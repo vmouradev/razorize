@@ -169,7 +169,7 @@ public sealed class JsRegex(string source, string flags) : JsObject
         {
             int end = source.IndexOf('}', index);
             string name = source[(index + 2)..end];
-            _ = text.Append(item == 'u' ? Regex.Escape(char.ConvertFromUtf32(int.Parse(name, NumberStyles.HexNumber, CultureInfo.InvariantCulture))) : $"\\{item}{{{categories.GetValueOrDefault(name, name)}}}");
+            _ = text.Append(item == 'u' ? Regex.Escape(char.ConvertFromUtf32(int.Parse(name, NumberStyles.HexNumber, CultureInfo.InvariantCulture))) : name == "White_Space" ? (item == 'p' ? "\\s" : "\\S") : $"\\{item}{{{categories.GetValueOrDefault(name, name)}}}");
             return end;
         }
 

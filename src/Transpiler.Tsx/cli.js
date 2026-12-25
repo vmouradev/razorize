@@ -8,7 +8,7 @@ import { convertLibrary } from "./library.js";
 import { convertPackage } from "./package-library.js";
 import { convertResources } from "./resources.js";
 import { collectClasses, convertStyles } from "./styles.js";
-import { commands, help, openSession, show, showError, unknown, version } from "./terminal.js";
+import { commands, help, openSession, runCommand, show, showError, unknown, version } from "./terminal.js";
 
 function inspect(source, mode, extraArgs) {
   switch (mode) {
@@ -71,14 +71,14 @@ async function run([mode, folder, ...args]) {
     const selection = flags.filter((_, i) => flags[i - 1] === "--select" && i % 2);
     const rest = flags.filter((_, i) => flags[i - i % 2] !== "--select");
     const options = Object.fromEntries(Array.from({ length: rest.length / 2 }, (_, i) => rest.slice(i * 2, i * 2 + 2)));
-    const known = ["--out", "--name", ...(options["--package"] ? ["--package", "--provider"] : [])];
+    const known = ["--out", "--name", ...(options["--package"] ? ["--package", "--provider", "--plugin"] : [])];
     if (!folder || flags.length % 2 || selection.some(name => !name) || rest.length !== Object.keys(options).length * 2 || !options["--out"] || !options["--name"] ||
       Object.entries(options).some(([key, value]) => !known.includes(key) || !value) || (options["--package"] && !isScriptAllowed)) {
-      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--package name [--provider Name]] [--select name] [--strict] [--dry-run] [--no-js]"), { code: "option", line: 1, column: 1 });
+      throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--package name [--provider Name[:property=export]] [--plugin module#export]] [--select name] [--strict] [--dry-run] [--no-js]"), { code: "option", line: 1, column: 1 });
     }
     try {
       const { exitCode, ...result } = options["--package"]
-        ? await convertPackage(folder, { packageName: options["--package"], provider: options["--provider"], output: options["--out"], name: options["--name"], isStrict, isPreview, selection })
+        ? await convertPackage(folder, { packageName: options["--package"], provider: options["--provider"], plugin: options["--plugin"], output: options["--out"], name: options["--name"], isStrict, isPreview, selection })
         : await convertLibrary(folder, { output: options["--out"], name: options["--name"], isScriptAllowed, isStrict, isPreview, selection });
       process.exitCode = exitCode;
       return result;
@@ -129,13 +129,13 @@ async function start(args) {
     if (["version", "--version"].includes(command)) return console.log(version());
     if (!command && isTyped) {
       if (isJson) return console.log(help());
-      await openSession(run);
+      await openSession(runCommand);
       process.exitCode = 0;
       return;
     }
     if (!isKnown && isTyped) throw unknown(command);
-    const result = await run(args);
-    console.log(isKnown && !isJson ? show(args, result) : JSON.stringify(result));
+    if (isKnown && !isJson) console.log(show(args, await runCommand(args)));
+    else console.log(JSON.stringify(await run(args)));
   } catch (error) {
     process.exitCode = 1;
     if (error.code === "unknown-command" || !isJson && isKnown) return console.error(showError(error, command));

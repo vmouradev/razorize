@@ -1,11 +1,12 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describeChanges } from "./changes.js";
 import { build, dotnet, json, lockFile, outputFolder, rulesHash } from "./library.js";
 import { gallery, notices, project } from "./library-files.js";
 import { readPackageTypes } from "./package-types.js";
+import { progress } from "./progress.js";
 import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
 import { allows } from "./resources.js";
 import { createTranslator } from "./script-translator.js";
@@ -13,18 +14,21 @@ import { createTranslator } from "./script-translator.js";
 const runtime = fileURLToPath(new URL("../Transpiler.Runtime/", import.meta.url));
 const types = { text: "string?", style: "string?", "text-value": "string?", flag: "bool?", number: "double?", content: "RenderFragment?", value: "object?", event: "EventCallback<EventArgs>",
   "flag-event": "EventCallback<bool>", "number-event": "EventCallback<double>", "text-event": "EventCallback<string?>", "value-event": "EventCallback<object?>" };
+// A bound event has the type of its parameter, as @bind requires.
+const eventType = ({ kind, binds }) => binds ? `EventCallback<${types[binds]}>` : types[kind];
+const boundReader = kind => kind === "flag" ? "value => Js.Nullish(value) ? null : ReadFlag(value)" : kind === "number" ? "value => Js.Nullish(value) ? null : ReadNumber(value)" : kind.startsWith("text") ? "ReadText" : "ReadValue";
 const readers = { "flag-event": "ReadFlag", "number-event": "ReadNumber", "text-event": "ReadText", "value-event": "ReadValue" };
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
 }
 
-function component(namespace, { name, parameters }, id) {
-  const declared = parameters.flatMap(item => [`    [Parameter] public ${types[item.kind]} ${item.name} { get; set; }`,
+function component(namespace, { name, parameters }, script, defaults = []) {
+  const declared = parameters.flatMap(item => [`    [Parameter] public ${eventType(item)} ${item.name} { get; set; }`,
     ...(item.objectName ? [`    [Parameter] public object? ${item.objectName} { get; set; }`] : [])]);
-  const writes = parameters.flatMap(({ name: parameter, objectName, source, kind, isNumeric }) => {
+  const writes = parameters.flatMap(({ name: parameter, objectName, source, kind, isNumeric, binds }) => {
     const key = JSON.stringify(source);
-    return [readers[kind] ? `SetEvent(props, ${key}, ${parameter}, ${readers[kind]});` : kind === "event" ? `SetEvent(props, ${key}, ${parameter});`
+    return [binds ? `SetEvent(props, ${key}, ${parameter}, ${boundReader(binds)});` : readers[kind] ? `SetEvent(props, ${key}, ${parameter}, ${readers[kind]});` : kind === "event" ? `SetEvent(props, ${key}, ${parameter});`
       : kind === "style" ? `SetStyle(props, ${parameter});` : kind.startsWith("text") ? `SetText(props, ${key}, ${parameter}, ${Boolean(isNumeric)});` : `Set(props, ${key}, ${parameter});`,
     ...(objectName ? [`Set(props, ${key}, ${objectName});`] : [])];
   });
@@ -38,11 +42,11 @@ public sealed class ${name} : JsComponent
 {
 ${declared.join("\n")}
 
-    protected override object? ScriptType => ${namespace}.Scripts.Library.For(ScriptServices).${id};
+    protected override object? ScriptType => ${script};
 
     protected override void WriteProps(JsObject props)
     {
-${writes.map(item => "        " + item).join("\n")}
+${[...writes, ...defaults.map(({ source, value }) => `if (props.Read(${JSON.stringify(source)}) is JsUndefined) { _ = props.P(${JSON.stringify(source)}, ${value}); }`)].map(item => "        " + item).join("\n")}
     }
 }
 `;
@@ -57,6 +61,63 @@ function withObjects(item) {
     used.add(objectName);
     return { ...parameter, objectName };
   }) };
+}
+
+// The public paths of a package that declare types, with the shortest first.
+function publicPaths(home, exports, typesOf) {
+  return Object.entries(typeof exports === "object" && exports ? exports : {}).filter(([key]) => key.startsWith("./")).flatMap(([key, value]) => {
+    const types = typesOf(value);
+    if (!types) return [];
+    if (!types.includes("*")) return existsSync(join(home, types)) ? [{ file: join(home, types), path: key.slice(2) }] : [];
+    const [start, end] = types.split("*");
+    const folder = join(home, start.slice(0, start.lastIndexOf("/") + 1));
+    return !existsSync(folder) ? [] : readdirSync(folder, { recursive: true }).map(item => "./" + relative(home, join(folder, item)).split(sep).join("/"))
+      .filter(item => item.startsWith(start) && item.endsWith(end) && item.length > start.length + end.length && !item.includes("/node_modules/"))
+      .map(item => ({ file: join(home, item), path: key.slice(2).replace("*", item.slice(start.length, item.length - end.length)) }));
+  }).sort((a, b) => a.path.split("/").length - b.path.split("/").length || (a.path < b.path ? -1 : 1));
+}
+
+function showcase(namespace, models, provider) {
+  const samples = { text: "Texto", style: "", "text-value": "Texto", flag: "false", number: "1" };
+  const cases = models.map(({ name, parameters }) => {
+    const attributes = parameters.filter(item => item.isRequired && Object.hasOwn(samples, item.kind)).map(item => ` ${item.name}="${item.isNumeric ? "1" : samples[item.kind]}"`).join("");
+    const tag = `${namespace}.${name}`;
+    return `                case "${name}":\n                    <${tag}${attributes}${parameters.some(item => item.name === "ChildContent") ? `>Conteúdo</${tag}>` : " />"}\n                    break;\n`;
+  });
+  const content = `<ErrorBoundary @key="selected">
+        <ChildContent>
+            @switch (selected)
+            {
+${cases.join("")}            }
+        </ChildContent>
+        <ErrorContent Context="error">
+            <p role="alert">Este componente não abriu sozinho. Ele pode precisar de outro componente em volta ou de dados.</p>
+            <pre>@error.Message</pre>
+        </ErrorContent>
+    </ErrorBoundary>`;
+  return `@using Microsoft.AspNetCore.Components.Web
+
+<style>
+    .gallery-menu { display: flex; flex-wrap: wrap; gap: 6px; padding: 16px; max-height: 40vh; overflow: auto; border-bottom: 1px solid #ccc; }
+    .gallery-menu [aria-current] { font-weight: 700; }
+    .gallery-item { padding: 24px 16px; }
+</style>
+<nav class="gallery-menu" aria-label="Componentes">
+    @foreach (string name in names)
+    {
+        <button type="button" aria-current="@(name == selected ? "true" : null)" @onclick="() => selected = name">@name</button>
+    }
+</nav>
+<main class="gallery-item">
+    <h1>@selected</h1>
+    ${provider ? `<${namespace}.${provider}>${content}</${namespace}.${provider}>` : content}
+</main>
+
+@code {
+    static readonly string[] names = [${models.map(item => JSON.stringify(item.name)).join(", ")}];
+    string selected = names[0];
+}
+`;
 }
 
 function readme({ name, scope, hasStyle, provider, conversion }) {
@@ -85,6 +146,8 @@ Eventos e estado precisam do modo interativo no servidor. Parâmetros terminados
 
 Funções passadas como parâmetro devem ser criadas com \`Js.Fn\`. Referências a elementos da página não são preenchidas.
 
+A galeria em \`samples/Gallery\` abre um componente por vez, com valores de exemplo. Alguns só funcionam dentro de outros, e a galeria avisa quando isso acontece.
+
 ## Cobertura
 
 ${totals.complete} de ${totals.exports} componentes convertidos. Os motivos dos bloqueios estão em \`reports/conversion.json\`. A equivalência com a origem não foi verificada.
@@ -95,9 +158,11 @@ ${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ?
 `;
 }
 
-export async function convertPackage(folder, { packageName, provider = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build, contracts }) {
+export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build, contracts }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) fail("invalid-package", "The package name is not valid.");
+  // "Name:property=export" gives the provider a value that the package exports.
+  const [provider = null, settings = ""] = wrapper?.split(":") ?? [];
   const root = realpathSync.native(folder);
   const target = outputFolder(root, output);
   if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
@@ -114,37 +179,67 @@ export async function convertPackage(folder, { packageName, provider = null, out
   const manifestOf = path => JSON.parse(readFileSync(join(path, "package.json"), "utf8"));
   const manifest = manifestOf(home);
   const main = manifest.exports?.["."] ?? manifest.exports;
-  const declarations = [main?.import?.types, main?.types, manifest.types, manifest.typings].find(item => typeof item === "string");
-  if (!declarations) fail("missing-types", "The package does not publish type declarations.");
-  const described = readPackageTypes(join(home, declarations), contracts);
-  const translator = createTranslator({ bindings: described.bindings });
-  const entry = translator.resolve(join(root, "index.js"), packageName);
-  if (!entry) fail("missing-module", "The package does not publish an ES module.");
+  const typesOf = item => [item?.import?.types, item?.types].find(path => typeof path === "string");
+  const declarations = typesOf(main) ?? [manifest.types, manifest.typings].find(item => typeof item === "string");
+  // TypeScript also reads the declarations next to the script. "./*" opens the whole folder, internal files included.
+  const besides = item => { const script = [item?.import?.default, item?.import, item?.default, item].find(path => typeof path === "string" && /\.m?js$/.test(path) && !path.startsWith("./*")); return script?.replace(/\.(m?)js$/, ".d.$1ts"); };
+  const paths = publicPaths(home, manifest.exports, item => typesOf(item) ?? besides(item)).map(({ file, path }) => ({ file, spec: `${packageName}/${path}` }));
+  if (!declarations && !paths.length) fail("missing-types", "The package does not publish type declarations.");
+  progress("read");
+  const hasMain = declarations && existsSync(join(home, declarations));
+  const describeAll = entries => { const found = readPackageTypes(entries, contracts); return { ...found, components: new Map(found.exports.map(item => [item, found.describe(item)]).filter(([, item]) => item)) }; };
+  let described = hasMain || !paths.length ? describeAll([{ file: join(home, declarations), spec: packageName }]) : null;
+  if (!described?.components.size && paths.length) described = describeAll(paths);
+  const { components } = described;
+  const translator = createTranslator({ bindings: described.bindings, places: new Map([...components.values()].filter(item => item.mount).map(item => [item.mount, join(home, "package.json")])) });
+  const entryOf = spec => translator.resolve(join(root, "index.js"), spec);
+  if (![...components.keys()].some(item => entryOf(described.origin(item).spec)) && !entryOf(packageName)) fail("missing-module", "The package does not publish an ES module.");
 
-  const components = new Map(described.exports.map(item => [item, described.describe(item)]).filter(([, item]) => item));
+  if (!components.size) fail("no-components", "No export of the package matches a known component format.");
   const wanted = [...new Set([...(provider ? [provider] : []), ...(selection.length ? selection : components.keys())])].sort();
   const unknown = wanted.filter(item => !components.has(item));
   if (unknown.length) fail("unknown-export", `The package does not export the components ${unknown.map(item => `'${item}'`).join(", ")}.`);
 
   const kept = new Set();
+  const mounts = new Map();
+  const [pluginModule, pluginName = "default"] = plugin?.split("#") ?? [];
+  const pluginFile = plugin && entryOf(pluginModule);
+  const pluginEntry = pluginFile && translator.add(pluginFile, pluginName);
+  const pluginIssues = pluginEntry ? translator.reach(pluginEntry).flatMap(item => item.issues.map(({ message, file, line }) => `${message} ${basename(file)}:${line}`)) : [];
+  if (plugin && (!pluginEntry || pluginIssues.length)) fail("unknown-plugin", `The plugin '${plugin}' cannot be translated${pluginIssues.length ? ": " + pluginIssues.slice(0, 5).join(", ") : ""}.`);
+  const defaults = settings.split(",").filter(Boolean).map(item => {
+    const [source, exportName] = item.split("=");
+    const entry = exportName && entryOf(packageName);
+    const found = entry && translator.add(entry, exportName);
+    if (!found || translator.reach(found).some(own => own.issues.length)) fail("unknown-export", `The package does not export '${exportName}' for the provider.`);
+    return { source, found };
+  });
+  const mountOf = file => {
+    if (!mounts.has(file)) mounts.set(file, translator.add(file, "adapt"));
+    return mounts.get(file);
+  };
   const converted = [];
-  const results = wanted.map(exportName => {
-    const found = translator.add(entry, exportName);
-    const reached = found ? translator.reach(found) : [];
-    const place = ({ file, line }) => ({ origin: inside(file), line, column: 1 });
+  const results = wanted.map((exportName, index) => {
+    progress("translate", index, wanted.length);
+    const { spec, path } = described.origin(exportName);
+    const entry = entryOf(spec);
+    const found = entry ? translator.add(entry, ...path) : null;
+    const { mount } = components.get(exportName);
+    const reached = found ? [found, ...(mount ? [mountOf(mount), ...(pluginEntry ? [pluginEntry] : [])] : []), ...(exportName === provider ? defaults.map(item => item.found) : [])].flatMap(item => translator.reach(item)) : [];
+    const place = ({ file, line }) => ({ origin: mounts.has(file) ? "razorize" : inside(file), line, column: 1 });
     const issues = reached.flatMap(item => item.issues.map(issue => ({ code: "unsupported-script", ...place(issue), reason: issue.message })));
-    if (!found) issues.push({ code: "not-a-component", origin: inside(entry), line: 1, column: 1, reason: "The export is not declared in the package." });
+    if (!found) issues.push({ code: "not-a-component", origin: inside(entry ?? join(home, "package.json")), line: 1, column: 1, reason: "The export is not declared in the package." });
     const status = issues.length ? "blocked" : "complete";
     const model = withObjects(components.get(exportName));
     if (status !== "blocked") {
       reached.forEach(item => kept.add(item));
-      converted.push({ model, id: found.id });
+      converted.push({ model, id: found.id, mount: mount && mountOf(mount).id });
     }
     return { export: exportName, component: status === "blocked" ? null : exportName, file: status === "blocked" ? null : `src/${name}/Components/${exportName}.cs`, conversion: status, verification: "not-run",
       parameters: Object.fromEntries(model.parameters.map(item => [item.source, item.name])), diagnostics: [...new Map(issues.map(item => [JSON.stringify(item), item])).values()] };
   });
 
-  const modules = [...new Set([...kept].map(item => item.module.file))].map(file => ({ file, id: inside(file) })).sort((a, b) => a.id < b.id ? -1 : 1);
+  const modules = [...new Set([...kept].map(item => item.module.file))].filter(file => !mounts.has(file)).map(file => ({ file, id: inside(file) })).sort((a, b) => a.id < b.id ? -1 : 1);
   const packages = new Map();
   for (const { file, id } of modules) {
     let owner = dirname(file);
@@ -163,7 +258,7 @@ export async function convertPackage(folder, { packageName, provider = null, out
     const text = typeof license === "string" ? license : null;
     if (!text || !allows(text)) diagnostics.push({ code: text ? "license-review" : "missing-license", source: inside(join(owner, "package.json")), line: 1, column: 1, message: text ? `License '${text}' needs a manual review.` : "No license was found for this package." });
     sources.push(...files.map(path => ({ path, package: `${label}@${version}`, license: text, author: typeof author === "string" ? author : author?.name })));
-    for (const file of readdirSync(owner).filter(item => /^(?:licen[cs]e|copying|notice)(?:\.|$)/i.test(item))) texts.push({ path: inside(join(owner, file)), text: readFileSync(join(owner, file), "utf8") });
+    for (const file of readdirSync(owner, { withFileTypes: true }).filter(item => !item.isDirectory()).map(item => item.name).filter(item => /^(?:licen[cs]e|copying|notice)(?:\.|$)/i.test(item))) texts.push({ path: inside(join(owner, file)), text: readFileSync(join(owner, file), "utf8") });
   }
 
   const scope = name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-").replaceAll(".", "-").toLowerCase();
@@ -179,14 +274,15 @@ export async function convertPackage(folder, { packageName, provider = null, out
   const files = new Map();
   const write = (path, content) => files.set(path, Buffer.from(content.replaceAll("\r\n", "\n")));
   const library = `src/${name}/`;
-  for (const { model, id } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, id));
+  const scriptOf = id => `${name}.Scripts.Library.For(ScriptServices).${id}`;
+  for (const { model, id, mount } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, mount ? `Js.Call(${scriptOf(mount)}, [${[id, ...(pluginEntry ? [pluginEntry.id] : [])].map(scriptOf).join(", ")}])` : scriptOf(id), model.name === provider ? defaults.map(({ source, found }) => ({ source, value: scriptOf(found.id) })) : []));
   write(`${library}Scripts/Library.cs`, translator.emit(name + ".Scripts", "Library", [...kept]).replace("using Transpiler.Runtime;", `using ${name}.Runtime;`).replace("public sealed class Library", "internal sealed class Library"));
   for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("_content/Transpiler.Runtime/", `_content/${scope}/`).replaceAll("Transpiler.Runtime", name + ".Runtime"));
   write(`${library}wwwroot/script-bridge.js`, readFileSync(join(runtime, "wwwroot/script-bridge.js"), "utf8"));
   if (css) write(`${library}wwwroot/${scope}.css`, css);
-  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <NoWarn>$(NoWarn);CS0162;CS0164;CS0168;CS0219;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
+  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <RunAnalyzers>false</RunAnalyzers>\n    <NoWarn>$(NoWarn);CS0108;CS0162;CS0164;CS0168;CS0219;CS1717;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
   const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };
-  for (const [path, content] of gallery(context)) write(`samples/Gallery/${path}`, content);
+  for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, converted.map(item => item.model), provider)]]) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
   write("THIRD-PARTY-NOTICES.txt", notices(context));
   write("reports/conversion.json", json(conversion));
@@ -213,7 +309,9 @@ export async function convertPackage(folder, { packageName, provider = null, out
     message: "The current library has this component and the new conversion does not. Fix it, or select the exports to keep." }))] };
   if (isPreview) return { exitCode, isPromoted: false, ...summary, diagnostics };
   if (plan.isUnchanged) return { exitCode, isPromoted: true, ...summary, removed: [], diagnostics };
+  progress("compile");
   const failures = compile(files);
+  progress("save");
   if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
   const again = planPromotion(target, files, lockFile);
   if (again.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: again.conflicts };

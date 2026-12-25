@@ -8,6 +8,7 @@ public sealed class JsTag : ComponentBase, IDisposable
     ElementReference reference;
     string? attachedId;
     object? attached;
+    bool isDisposed;
     JsFunction? detach;
     readonly HashSet<string> captured = [];
     string? typedName;
@@ -163,7 +164,7 @@ public sealed class JsTag : ComponentBase, IDisposable
             return Task.CompletedTask;
         }
 
-        return Host!.Schedule(4, Path, () => { Clear(before, clean); detach = Assign(target, node) as JsFunction; });
+        return Host!.Schedule(4, Path, () => { Clear(before, clean); detach = Assign(target, node) as JsFunction; }, Fail);
     }
 
     static object? Assign(object? target, object? node) => target switch
@@ -173,10 +174,28 @@ public sealed class JsTag : ComponentBase, IDisposable
         _ => null
     };
 
+    void Fail(Exception error)
+    {
+        if (JsReact.IsCaught(Scope, error))
+        {
+            return;
+        }
+
+        if (isDisposed)
+        {
+            Host!.Report("Uncaught " + Js.Describe(Js.Caught(error)));
+        }
+        else
+        {
+            _ = InvokeAsync(() => DispatchExceptionAsync(error));
+        }
+    }
+
     static void Clear(object? target, JsFunction? clean) => _ = clean is null ? Assign(target, null) : clean.Body(Js.None);
 
     public void Dispose()
     {
+        isDisposed = true;
         Host?.Forget(this);
         if (Host is null)
         {
@@ -185,13 +204,13 @@ public sealed class JsTag : ComponentBase, IDisposable
         else if (attached is not null and not JsUndefined)
         {
             JsRemote? node = Node;
-            _ = Host.Schedule(2, Path, () =>
+            _ = Host.Leave(JsScope.Near(Scope, JsReact.Page) as JsComponent, 0, Path, () =>
             {
                 if (attached is JsFunction || ReferenceEquals(Js.Get(attached, "current"), node))
                 {
                     Clear(attached, detach);
                 }
-            }, isLeaving: true);
+            }, Fail);
         }
     }
 }

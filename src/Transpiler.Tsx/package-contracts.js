@@ -1,5 +1,6 @@
 import ts from "typescript";
-import { reactBinding } from "./script-bindings.js";
+import { fileURLToPath } from "node:url";
+import { contentBinding, reactBinding } from "./script-bindings.js";
 
 export function reactComponents({ program, checker, exports, target, parts, isForeign }) {
   const files = program.getSourceFiles();
@@ -17,11 +18,11 @@ export function reactComponents({ program, checker, exports, target, parts, isFo
 
   function propertiesOf(name, type) {
     const alias = exports.get(name + "Props");
-    if (alias) return checker.getDeclaredTypeOfSymbol(target(alias));
+    if (alias && target(alias).flags & ts.SymbolFlags.Type) return checker.getDeclaredTypeOfSymbol(target(alias));
     const own = instanceOf(type)?.getProperty("props");
     if (own) return checker.getTypeOfSymbol(own);
     const [parameter] = (type.getCallSignatures().at(-1) ?? type.getConstructSignatures().at(-1)).getParameters();
-    return parameter && checker.getTypeOfSymbol(parameter);
+    return parameter && checker.getNonNullableType(checker.getTypeOfSymbol(parameter));
   }
 
   function match(name, type) {
@@ -29,7 +30,7 @@ export function reactComponents({ program, checker, exports, target, parts, isFo
     const isClass = !signatures.length && instanceOf(type) !== undefined;
     const defaults = type.getProperty("defaultProps") && checker.getTypeOfSymbol(type.getProperty("defaultProps"));
     if (!signatures.length && !isClass || type.getProperty("Provider")) return null;
-    if (!isClass && !signatures.some(item => isContent(item.getReturnType(), parts(item.getReturnType())) || isReact(item.getReturnType(), /^Promise$/))) return null;
+    if (!isClass && !type.getProperty("$$typeof") && !signatures.some(item => isContent(item.getReturnType(), parts(item.getReturnType())) || isReact(item.getReturnType(), /^Promise$/))) return null;
     const isPolymorphic = signatures.some(item => {
       const [parameter] = item.getParameters();
       return parameter && parts(checker.getTypeOfSymbol(parameter)).some(value => value.getProperty("component"));
@@ -56,4 +57,20 @@ export function textComponents({ checker, exports, target, isText }) {
   return { match };
 }
 
-export const defaultContracts = [reactComponents, textComponents];
+export function vueComponents({ program, checker }) {
+  if (!program.getSourceFiles().some(item => /[\\/]node_modules[\\/]vue[\\/]dist[\\/]vue\.d\.m?ts$/.test(item.fileName))) return null;
+  const isForeign = declaration => /[\\/]node_modules[\\/](?:@vue[\\/]|vue[\\/]|csstype[\\/])|[\\/]typescript[\\/]lib[\\/]/.test(declaration.getSourceFile().fileName);
+
+  function match(name, type) {
+    const instance = type.getConstructSignatures().map(item => item.getReturnType()).find(item => item.getProperty("$props"));
+    if (!instance) return null;
+    const declared = instance.getProperty("$slots") && checker.getTypeOfSymbol(instance.getProperty("$slots"));
+    const slots = declared ? checker.getPropertiesOfType(declared).map(item => item.name).filter(item => /^[a-zA-Z][\w-]*$/.test(item)) : [];
+    return { props: checker.getTypeOfSymbol(instance.getProperty("$props")), slots: [...new Set(["default", ...slots])] };
+  }
+
+  return { match, isForeign, reserved: ["key", "ref", "ref_for", "ref_key", "class", "style"], rename: name => name.startsWith("onUpdate:") ? `${name.slice(9)}-changed` : name,
+    mount: fileURLToPath(new URL("adapters/vue.js", import.meta.url)), bindings: [reactBinding, contentBinding] };
+}
+
+export const defaultContracts = [reactComponents, textComponents, vueComponents];

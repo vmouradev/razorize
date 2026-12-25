@@ -7,6 +7,8 @@ namespace Transpiler.Runtime;
 
 public abstract class JsComponent : ComponentBase, IDisposable
 {
+    JsHost? host;
+
     [CascadingParameter] public JsScope? ScriptScope { get; set; }
     [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
 
@@ -15,7 +17,7 @@ public abstract class JsComponent : ComponentBase, IDisposable
     protected abstract object? ScriptType { get; }
     protected abstract void WriteProps(JsObject props);
 
-    protected override void OnInitialized() => JsHost.For(ScriptServices)?.Attach(this);
+    protected override void OnInitialized() => (host = JsHost.For(ScriptServices))?.Attach(this);
 
     protected override void BuildRenderTree(RenderTreeBuilder builder)
     {
@@ -23,7 +25,7 @@ public abstract class JsComponent : ComponentBase, IDisposable
         try
         {
             JsElement element = JsReact.Root(RendererInfo.IsInteractive, () => ToElement(null));
-            JsRender.Value(builder, element, ScriptScope);
+            JsRender.Value(builder, element, new(JsReact.Page, this, ScriptScope));
         }
         catch (JsPending pending) when (pending.Load is not null)
         {
@@ -64,11 +66,23 @@ public abstract class JsComponent : ComponentBase, IDisposable
         }
     }
 
+    int entering;
+    JsTurn? turn;
+    internal bool IsDisposed { get; private set; }
+    internal void Enter() => Interlocked.Increment(ref entering);
+    internal void Enter(JsTurn current)
+    {
+        turn = current;
+        _ = Interlocked.Decrement(ref entering);
+    }
+
+    internal JsTurn? Unsettled(JsHost own) => !IsDisposed ? null : turn is { IsEnded: false } ? turn : Volatile.Read(ref entering) > 0 ? own.OpenTurn() : null;
     internal void Refresh() => _ = InvokeAsync(StateHasChanged);
 
     public virtual void Dispose()
     {
-        JsHost.For(ScriptServices)?.Detach(this);
+        IsDisposed = true;
+        host?.Detach(this);
         GC.SuppressFinalize(this);
     }
 

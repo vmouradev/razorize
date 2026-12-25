@@ -6,14 +6,15 @@ public sealed class JsReads
 {
     const int keyLimit = 80;
     const int nodeLimit = 12;
-    static readonly HashSet<string> pure = ["getBoundingClientRect", "getClientRects", "matches", "closest", "contains", "hasAttribute", "getAttribute", "getRootNode", "compareDocumentPosition", "checkVisibility", "querySelector", "querySelectorAll", "getElementById"];
-    static readonly HashSet<string> stable = ["documentElement", "body", "head", "document", "parent", "top", "self", "window", "visualViewport", "shadowRoot", "tagName", "nodeName", "nodeType", "localName", "namespaceURI", "userAgent", "platform", "maxTouchPoints"];
+    static readonly HashSet<string> pure = ["getBoundingClientRect", "getClientRects", "matches", "closest", "contains", "hasAttribute", "getAttribute", "getRootNode", "compareDocumentPosition", "checkVisibility", "querySelector", "querySelectorAll", "getElementById", "toString"];
+    static readonly HashSet<string> stable = ["documentElement", "body", "head", "document", "parent", "top", "self", "window", "visualViewport", "shadowRoot", "tagName", "nodeName", "nodeType", "localName", "namespaceURI", "userAgent", "userAgentData", "platform", "maxTouchPoints"];
     static readonly HashSet<string> harmless = ["addEventListener", "removeEventListener", "observe", "unobserve", "disconnect", "createElement", "createElementNS", "createTextNode", "createComment", "error"];
 
     readonly Dictionary<string, List<string>> keys = [];
     readonly List<string> nodes = [];
     int epoch;
 
+    public static bool IsAttribute(string key) => key.StartsWith("call\0getAttribute\0", StringComparison.Ordinal) || key.StartsWith("call\0hasAttribute\0", StringComparison.Ordinal);
     public static bool IsPure(string name) => pure.Contains(name);
 
     public void Forget() => epoch++;
@@ -57,7 +58,7 @@ public sealed class JsReads
     public void Store(JsRemote target, string key, object? value)
     {
         string[] parts = key.Split('\0');
-        if (value is JsFunction || parts[0] == "has" || (parts[0] == "get" && stable.Contains(parts[1]) && !Js.Nullish(value)) || (parts[0] == "get" && (parts[1] == "shadowRoot" || (target.Id == "window" && value is JsUndefined && parts[1] != "event"))))
+        if (value is JsFunction || parts[0] == "has" || IsKind(target, parts, value) || (target.IsSheet && IsAttribute(key)) || (parts[0] == "get" && stable.Contains(parts[1]) && !Js.Nullish(value)) || (parts[0] == "get" && (parts[1] == "shadowRoot" || target.IsPrivate(parts[1]) || (target.Id == "window" && value is JsUndefined && parts[1] != "event"))))
         {
             target.Stable[key] = value;
             return;
@@ -71,6 +72,9 @@ public sealed class JsReads
 
         target.Fresh[key] = value;
     }
+
+    static bool IsKind(JsRemote target, string[] parts, object? value) =>
+        (parts[1] == "toString" && value is string text && text.StartsWith("[object ", StringComparison.Ordinal)) || (parts[1] == "brands" && !target.IsKind("Node"));
 
     public static string CallKey(string name, object?[] args) => $"call\0{name}\0{JsonSerializer.Serialize(args)}";
 }

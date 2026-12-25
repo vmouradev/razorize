@@ -1,9 +1,12 @@
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { styleText } from "node:util";
+import { reasons } from "./reasons.js";
 
-export const name = "transpilador";
+export const name = "razorize";
 const limit = 10;
 const paint = (style, text) => styleText(style, text, { stream: process.stdout });
 
@@ -12,7 +15,7 @@ export const commands = {
     summary: "Converte uma biblioteca em componentes Blazor",
     usage: "convert <pasta> --out <pasta> --name <Nome> [opções]",
     options: [["--out <pasta>", "Onde salvar a biblioteca gerada"], ["--name <Nome>", "Nome do projeto Blazor, como MinhaUI"], ["--package <pacote>", "Converte um pacote npm instalado na pasta"],
-      ["--provider <Nome>", "Componente que envolve os demais, usado com --package"], ["--select <Nome>", "Converte só este componente. Pode ser repetido"],
+      ["--provider <Nome>", "Componente que envolve os demais, usado com --package. Aceita um valor do pacote: ChakraProvider:value=defaultSystem"], ["--plugin <modulo#nome>", "Plugin que um pacote de Vue pede, por exemplo primevue#Config"], ["--select <Nome>", "Converte só este componente. Pode ser repetido"],
       ["--strict", "Só salva se tudo for convertido"], ["--dry-run", "Mostra o que mudaria, sem salvar"], ["--no-js", "Não gera JavaScript. Não vale com --package"]],
     examples: ["convert ./minha-biblioteca --out ./saida --name MinhaUI", "convert ./meu-projeto --package @mantine/core --provider MantineProvider --out ./saida --name MantineUI"]
   },
@@ -43,33 +46,8 @@ export const commands = {
   }
 };
 
-const others = [["help [comando]", "Mostra esta lista ou explica um comando"], ["version", "Mostra a versão do transpilador"], ["sair", "Fecha a tela do transpilador"]];
-const letters = { T: ["╔╦╗", " ║ ", " ╩ "], R: ["╦═╗", "╠╦╝", "╩╚═"], A: ["╔═╗", "╠═╣", "╩ ╩"], N: ["╔╗╔", "║║║", "╝╚╝"], S: ["╔═╗", "╚═╗", "╚═╝"], P: ["╔═╗", "╠═╝", "╩  "],
-  I: ["╦", "║", "╩"], L: ["╦  ", "║  ", "╩═╝"], D: ["╔╦╗", " ║║", "═╩╝"], O: ["╔═╗", "║ ║", "╚═╝"] };
-
-const reasons = {
-  ENOENT: "A pasta ou o arquivo não existe.",
-  "invalid-name": "O nome deve começar com maiúscula e não ter espaços, como MinhaUI.",
-  "invalid-output": "A pasta de saída não pode ficar dentro da pasta da biblioteca, nem o contrário.",
-  "invalid-package": "O nome do pacote não é válido.",
-  "missing-package": "O pacote não está instalado na pasta. Rode npm install nela primeiro.",
-  "missing-types": "Faltam as declarações TypeScript. Em pacotes React, instale também @types/react.",
-  "missing-module": "O pacote não publica um módulo JavaScript que possa ser lido.",
-  "missing-entry": "O arquivo de entrada da biblioteca não foi encontrado.",
-  "tool-unavailable": "Prepare o conversor uma vez: dotnet build tools/Transpiler.Inspect -c Release",
-  "interrupted-update": "A última conversão foi interrompida. Converta sem --dry-run para restaurar a versão anterior.",
-  "edited-file": "Este arquivo gerado foi editado à mão e não será substituído.",
-  "manual-file": "Já existe um arquivo seu neste caminho.",
-  "previous-version-kept": "A versão atual tem este componente e a nova não. A atual foi mantida.",
-  "missing-license": "Nenhuma licença foi encontrada."
-};
-const detailed = {
-  "unknown-export": "Componente não encontrado",
-  "unsupported-script": "JavaScript ainda sem tradução",
-  "external-component": "Depende de um componente de fora",
-  "missing-import": "Arquivo ou pacote não encontrado",
-  "license-review": "Confira a licença"
-};
+const others = [["help [comando]", "Mostra esta lista ou explica um comando"], ["version", "Mostra a versão do Razorize"], ["sair", "Fecha a tela do Razorize"]];
+const letters = { R: ["╦═╗", "╠╦╝", "╩╚═"], A: ["╔═╗", "╠═╣", "╩ ╩"], Z: ["╔═╗", "╔═╝", "╚═╝"], O: ["╔═╗", "║ ║", "╚═╝"], I: ["╦", "║", "╩"], E: ["╔═╗", "║╣ ", "╚═╝"] };
 
 const table = rows => { const width = Math.max(...rows.map(([key]) => key.length)); return rows.map(([key, text]) => `  ${paint("cyan", key.padEnd(width))}  ${text}`); };
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
@@ -103,7 +81,8 @@ function some(items, write) {
 function describe({ code, message, reason, detail, source, origin, line }) {
   const place = source ?? origin;
   const original = message ?? reason ?? detail;
-  const text = reasons[code] ?? (detailed[code] ? `${detailed[code]}${original ? ": " + original : ""}` : original);
+  const subject = original?.match(/'([^']+)'/)?.[1] ?? original?.match(/^(\w+) cannot be /)?.[1] ?? (original?.includes(" ") ? null : original);
+  const text = !Object.hasOwn(reasons, code) ? original : subject && !/^(This|It|They)$/.test(subject) ? `${reasons[code]}: ${subject}` : reasons[code];
   return [text, place && paint("dim", place + (line ? ":" + line : "")), paint("dim", `[${code}]`)].filter(Boolean).join(" ");
 }
 
@@ -123,7 +102,7 @@ const views = {
       ...notes(result.diagnostics),
       ...(files ? ["", `Arquivos: ${plural(files.added.length, "novo", "novos")}, ${plural(files.changed.length, "alterado", "alterados")}, ${plural(files.removed.length, "removido", "removidos")}`] : []),
       "", ...(result.isPromoted ? [`Salvo em ${output}`, `Para usar no seu projeto: ${paint("cyan", `dotnet add reference "${join(output, "src", project, project + ".csproj")}"`)}`,
-        ...(args.includes("--package") ? [] : [`Para ver os componentes: ${paint("cyan", `dotnet run --project "${join(output, "samples/Gallery")}"`)}`])]
+        `Para ver os componentes: ${paint("cyan", `dotnet run --project "${join(output, "samples/Gallery")}"`)}`]
         : [isPreview ? "Simulação: nada foi salvo." : "Nada foi salvo."])];
   },
   inspect({ name: title, version: number, exports: found = [], modules, diagnostics }) {
@@ -149,7 +128,38 @@ const views = {
 };
 
 export const show = (args, result) => result.diagnostics?.[0]?.code === "option" ? showError(result.diagnostics[0], args[0]) : views[args[0]](result, args).join("\n");
-export const showError = (error, command) => error.code === "option" && Object.hasOwn(commands, command) ? `${bad("Faltou alguma informação no comando.")}\n\n${help(command)}` : bad(error.message);
+export const showError = (error, command) => error.code === "option" && Object.hasOwn(commands, command) ? `${bad("Faltou alguma informação no comando.")}\n\n${help(command)}` : bad(reasons[error.code] ?? error.message);
+
+const stages = { read: "Lendo a biblioteca", translate: "Traduzindo os componentes", compile: "Compilando o projeto Blazor", save: "Salvando os arquivos", compare: "Comparando com o original" };
+const frames = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
+
+export function progressLine({ stage, done, total }, seconds, frame = 0) {
+  const size = 20, filled = total ? Math.round(done / total * size) : 0;
+  return [paint("cyan", frames[frame % frames.length]), stages[stage] ?? "Trabalhando", total ? `${paint("cyan", "█".repeat(filled))}${paint("dim", "░".repeat(size - filled))} ${done} de ${total}` : "", paint("dim", `${seconds}s`)].filter(Boolean).join(" ");
+}
+
+// The command runs in another process, so the screen keeps moving while a conversion occupies that one.
+export async function runCommand(args, { output = process.stdout, signal } = {}) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("cli.js", import.meta.url)), ...args, "--json"], { env: { ...process.env, RAZORIZE_PROGRESS: "1" }, stdio: ["ignore", "pipe", "pipe"], signal, windowsHide: true });
+  const start = Date.now(), errors = [];
+  let state = {}, frame = 0, text = "";
+  const draw = () => output.write(`\r\x1b[2K${progressLine(state, Math.floor((Date.now() - start) / 1000), frame++)}`);
+  draw();
+  const timer = setInterval(draw, 120);
+  child.stdout.setEncoding("utf8").on("data", part => { text += part; });
+  createInterface({ input: child.stderr }).on("line", line => { if (line.startsWith('{"progress"')) state = JSON.parse(line).progress; else errors.push(line); });
+  try {
+    process.exitCode = await new Promise((done, fail) => child.once("error", fail).once("close", done));
+  } catch (error) {
+    throw signal?.aborted ? new Error("Comando cancelado.") : error;
+  } finally {
+    clearInterval(timer);
+    output.write("\r\x1b[2K");
+  }
+  if (text) return JSON.parse(text);
+  const { code, message } = JSON.parse(errors.findLast(line => line.startsWith("{")) ?? JSON.stringify({ message: errors.join("\n") || "O comando parou sem explicar o motivo." }));
+  throw Object.assign(new Error(message), { code });
+}
 
 // Backslashes stay as they are, because they separate folders on Windows.
 export const splitLine = line => [...line.matchAll(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)].map(([part]) => part.replace(/"([^"]*)"|'([^']*)'/g, (_, double, single) => double ?? single));
@@ -158,7 +168,8 @@ export async function openSession(run, { input = process.stdin, output = process
   const write = text => output.write(text + "\n");
   write(`\n${banner(output.columns)}\n\nDigite ${paint("cyan", "help")} para ver os comandos ou ${paint("cyan", "sair")} para fechar.\n`);
   const lines = createInterface({ input, output, prompt: paint("cyan", name + " › ") });
-  let isOpen = true;
+  let isOpen = true, running = null;
+  lines.on("SIGINT", () => running ? running.abort() : lines.close());
   lines.once("close", () => { isOpen = false; });
   lines.prompt();
   for await (const line of lines) {
@@ -171,11 +182,13 @@ export async function openSession(run, { input = process.stdin, output = process
       else if (command === "version") write(version());
       else if (command && !Object.hasOwn(commands, command)) throw unknown(command);
       else if (command) {
-        write(paint("dim", "Trabalhando..."));
-        write(show(args, await run(args)));
+        running = new AbortController();
+        write(show(args, await run(args, { output, signal: running.signal })));
       }
     } catch (error) {
       write(showError(error, command));
+    } finally {
+      running = null;
     }
     write("");
     if (isOpen) lines.prompt();

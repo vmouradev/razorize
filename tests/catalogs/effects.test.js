@@ -159,6 +159,21 @@ const Outside = () => {
     open && jsxs("div", { ref: box, style: { color: node ? "red" : "blue", height: 30 }, onKeyDown: event => { if (event.key === "ArrowDown") box.current.querySelectorAll("button")[event.target.id === "um" ? 1 : 0].focus(); }, children: [jsx("button", { id: "um", ref: setNode, "data-dono": "", children: "um" }), jsx("button", { id: "dois", onKeyDown: event => { if (event.key === "a") event.stopPropagation(); if (event.key === "b") event.preventDefault(); }, children: "dois" })] }),
     createPortal(open && jsx("p", { id: "tarde", children: "tarde" }), document.body), jsx("output", { id: "sobra", children: createElement(Plain, { mark: undefined, other: "dado" }) }), jsx("output", { id: "visto", children: seen }), jsx("output", { id: "guardado", onClick: event => { event.currentTarget.textContent.length && setSize(String(taken())); }, children: "ver" }), jsx("output", { id: "medida", children: size }), jsx("output", { id: "aberto", children: String(open) })] });
 };
+const Visit = () => {
+  const [seen, setSeen] = useState(""), box = useRef(null), inside = useRef(null);
+  const [stand] = useState(() => { let made = null; const real = () => { if (!made) { made = document.createElement("div"); made.className = "real"; document.body.append(made); } return made; };
+    return new Proxy({}, { get: (_, name) => { if (name === "nodeType") return 1; const value = real()[name]; return typeof value === "function" ? value.bind(real()) : value; } }); });
+  useEffect(() => {
+    const sheet = document.createElement("style"), marks = [];
+    sheet.setAttribute("data-a", "1"); marks.push(sheet.getAttribute("data-a")); sheet.setAttribute("data-a", "2"); marks.push(sheet.getAttribute("data-a")); sheet.dataset.a = "3"; marks.push(sheet.getAttribute("data-a")); sheet.id = "x"; marks.push(sheet.getAttribute("id")); sheet.removeAttribute("data-a"); marks.push(sheet.hasAttribute("data-a"));
+    const filter = node => node.id === "pula" ? 3 : node.id === "corta" ? 2 : 1, names = [];
+    const visit = (shown, moves) => { const walker = document.createTreeWalker(box.current, shown, { acceptNode: filter }); for (const move of moves.split(" ")) { const node = walker[move](); names.push(node ? node.id || node.nodeValue : "-"); } };
+    visit(1, "firstChild firstChild nextSibling nextSibling previousSibling parentNode parentNode lastChild previousNode");
+    visit(4, "nextNode nextNode nextNode nextNode previousNode previousNode previousNode");
+    setSeen(marks.join() + names.join() + inside.current.parentNode.className + [...document.querySelectorAll(".texto")].map(item => item.value));
+  }, []);
+  return jsxs("div", { style: { position: "fixed", top: 0, right: 240 }, children: [jsx("div", { ref: box, hidden: true, children: jsxs("ul", { id: "lista-a", children: [jsx("li", { id: "pula", children: jsx("b", { id: "neto", children: "n" }) }), jsx("li", { id: "corta", children: jsx("b", { id: "nunca", children: "x" }) }), jsx("li", { id: "fica", children: "f" })] }) }), createPortal(jsx("i", { ref: inside }), stand), jsx("textarea", { className: "texto", hidden: true, value: undefined, defaultValue: undefined, readOnly: true, children: "dentro do campo" }), jsx("textarea", { className: "texto", hidden: true, defaultValue: "padrao", readOnly: true }), jsx("output", { id: "visita", children: seen })] });
+};
 export function App() {
   const [step, setStep] = useState(0);
   const [size, setSize] = useState(0);
@@ -170,7 +185,7 @@ export function App() {
     step < 2 && jsx(Watch, { name: "d", value: 0, children: jsx(Watch, { name: "e", value: 0, children: jsx("i", { ref: measure, style: { display: "inline-block", width: 37 } }) }) }),
     jsx(Activity, { mode: step === 1 ? "visible" : "hidden", children: jsx("p", { id: "oculto", children: jsx(Watch, { name: "h", value: 0 }) }) }),
     jsx("output", { id: "tamanho", children: size }), jsx(Timer, {}), jsx(Focus, { ref: field }), jsx("button", { id: "focar", onClick: () => { field.current.focus(); setSize(field.current.width()); }, children: "focar" }),
-    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Paint, {}), jsx(Many, {}), jsx(Supplier, { children: jsx(Between, {}) }), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
+    jsx(Stored, {}), jsx("button", { id: "guardar", onClick: () => store.set("b"), children: "guardar" }), jsx(Upper, {}), jsx(Keys, {}), jsx(Order, {}), jsx(Radios, {}), jsx(Outside, {}), jsx(Picks, {}), jsx(Keyed, {}), jsx(Fold, {}), jsx(Drag, {}), jsx(Away, {}), jsx(Shared, {}), jsx(Slide, {}), jsx(Visit, {}), jsx(Hold, {}), jsx(Unwrapped, {}), jsx(Tidy, {}), jsx(Nested, {}), jsx(Late, {}), jsx(Hint, {}), jsx(Balloon, {}), jsx(Paint, {}), jsx(Many, {}), jsx(Supplier, { children: jsx(Between, {}) }), jsx(Frame, { still: jsx(Still, {}), reader: jsx(Reader, {}) }), jsx(Caret, {}), step < 3 && jsx(Floating, {}) ] });
 }`;
 test("translated effects, refs and events act on the browser like the original", { timeout: 180000 }, async t => {
   const { react, address, browser, output } = await openApp(t, "effects", source);
@@ -284,4 +299,221 @@ test("translated effects, refs and events act on the browser like the original",
     await distant.waitForTimeout(1500);
     assert.equal(await distant.inputValue("#maiuscula"), "ABCDEFGHIJKL", `A slow connection must not drop text typed every ${delay} ms`);
   }
+});
+
+test("a component that leaves right after entering cleans up in the same order", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "leaving", `
+import { useLayoutEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+const Region = ({ name, close, leave }) => {
+  const made = useRef(null), [size, setSize] = useState(0);
+  useLayoutEffect(() => {
+    setSize(document.body.offsetWidth);
+    queueMicrotask(() => { const node = document.createElement("i"); node.className = "sobra-" + name; document.body.append(node); made.current = node; });
+    leave(close);
+    return () => made.current?.remove();
+  }, []);
+  return size > 0 && "aqui";
+};
+const leaves = { mesmo: close => close(), tarefa: close => queueMicrotask(close), relogio: close => setTimeout(close, 0), depois: close => setTimeout(close, 15), clique: () => setTimeout(() => document.getElementById("fechar-clique").click(), 0) };
+const Brief = ({ name }) => { const [on, setOn] = useState(false); return jsxs("div", { children: [jsx("button", { id: "abrir-" + name, onClick: () => setOn(true), children: name }), jsx("button", { id: "fechar-" + name, onClick: () => setOn(false), children: "fechar" }), jsx("output", { id: "breve-" + name, children: on && jsx(Region, { name, close: () => setOn(false), leave: leaves[name] }) })] }); };
+export const App = () => jsx("main", { children: Object.keys(leaves).map(name => jsx(Brief, { name }, name)) });
+`);
+  const names = ["mesmo", "tarefa", "relogio", "depois", "clique"];
+  const run = async url => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#abrir-clique");
+    await page.waitForTimeout(500);
+    for (const name of names) for (let turn = 0; turn < 4; turn++) { await page.click("#abrir-" + name); await page.waitForTimeout(250); }
+    const seen = await page.evaluate(names => names.map(name => [name, document.querySelectorAll(".sobra-" + name).length, document.getElementById("breve-" + name).textContent]), names);
+    await page.close();
+    return seen;
+  };
+  assert.deepEqual(await run(address), await run(react), output());
+});
+
+test("a component removed by the page finishes entering before it cleans up", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "removed", `
+import { useLayoutEffect, useRef, useState } from "react";
+import { jsx } from "react/jsx-runtime";
+export const App = () => {
+  const made = useRef(null), [size, setSize] = useState(0);
+  useLayoutEffect(() => {
+    setSize(document.body.offsetWidth);
+    queueMicrotask(() => { const node = document.createElement("i"); node.className = "sobra"; document.body.append(node); made.current = node; });
+    return () => made.current?.remove();
+  }, []);
+  return jsx("output", { children: size > 0 && "aqui" });
+};
+`, "toggle");
+  const run = async url => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForTimeout(1000);
+    for (let wait = 0; wait < 60; wait += 2) for (let turn = 0; turn < 2; turn++) await page.evaluate(wait => new Promise(done => { document.getElementById("alternar").click(); setTimeout(done, wait); }), wait);
+    await page.waitForTimeout(1000);
+    const seen = await page.evaluate(() => [document.querySelectorAll(".sobra").length, document.querySelectorAll("output").length]);
+    await page.close();
+    return seen;
+  };
+  const expected = await run(react);
+  assert.deepEqual(expected, [0, 0]);
+  assert.deepEqual(await run(address), expected, output());
+});
+
+test("parents and children enter and leave in the same order", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "order", `
+import { useEffect, useInsertionEffect, useLayoutEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
+const useSteps = (name, box) => {
+  useInsertionEffect(() => { log(name + ":insere"); return () => log(name + ":tira"); }, []);
+  useLayoutEffect(() => { log(name + ":mede" + Boolean(box.current)); return () => log(name + ":solta" + Boolean(box.current)); }, []);
+  useEffect(() => { log(name + ":liga"); return () => log(name + ":desliga"); }, []);
+};
+const mark = (name, box) => node => { box.current = node; log(name + (node ? ":ref" : ":semref")); };
+const Child = ({ name }) => { const box = useRef(null), ref = useRef(null); ref.current ??= mark(name, box); useSteps(name, box); return jsx("i", { ref: ref.current, children: name }); };
+const Parent = () => { const box = useRef(null), ref = useRef(null); ref.current ??= mark("pai", box); useSteps("pai", box); return jsxs("b", { ref: ref.current, children: [jsx(Child, { name: "um" }), jsx(Child, { name: "dois" })] }); };
+const Quick = () => { const [on, setOn] = useState(true), box = useRef(null); useSteps("rapido", box); useLayoutEffect(() => { setOn(false); }, []); return on ? jsx(Child, { name: "breve" }) : jsx("u", { children: "fim" }); };
+export const App = () => { const [open, setOpen] = useState(""); return jsxs("main", { children: [jsx("button", { id: "pai", onClick: () => setOpen(open ? "" : "pai") }), jsx("button", { id: "rapido", onClick: () => setOpen("rapido") }), open === "pai" && jsx(Parent, {}), open === "rapido" && jsx(Quick, {})] }); };
+`);
+  const run = async (url, target) => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#rapido");
+    await page.waitForTimeout(500);
+    const seen = [];
+    for (const id of ["pai", "pai", "rapido"]) {
+      await page.click("#" + id);
+      const size = target?.[seen.length].length ?? 0;
+      await page.waitForFunction(size => (document.body.getAttribute("data-log") ?? "").length >= size, size, { timeout: 10000 }).catch(() => {});
+      await page.waitForTimeout(700);
+      seen.push(await page.evaluate(() => { const text = document.body.getAttribute("data-log"); document.body.removeAttribute("data-log"); return text; }));
+    }
+    await page.close();
+    return seen;
+  };
+  const expected = await run(react);
+  assert.match(expected[2], /breve:solta/);
+  assert.deepEqual(await run(address, expected), expected, output());
+});
+
+test("a component removed by the page leaves in the same order", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "leave-order", `
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+let turns = 0;
+const log = text => { const item = document.createElement("li"); item.textContent = text; document.body.append(item); };
+const useSteps = (name, turn, box) => {
+  useLayoutEffect(() => { log(turn + name + ":mede"); queueMicrotask(() => log(turn + name + ":tarefa")); return () => log(turn + name + ":solta" + Boolean(box.current)); }, []);
+  useEffect(() => { log(turn + name + ":liga"); return () => log(turn + name + ":desliga"); }, []);
+};
+const Child = ({ turn }) => { const box = useRef(null); useSteps("filho", turn, box); return jsx("i", { ref: box }); };
+export const App = () => {
+  const box = useRef(null), turn = useRef(0), ref = useRef(null), [size, setSize] = useState(0);
+  turn.current ||= ++turns;
+  ref.current ??= node => { box.current = node; log(turn.current + (node ? "ref" : "semref")); };
+  useSteps("pai", turn.current, box);
+  useLayoutEffect(() => setSize(document.body.offsetWidth), []);
+  return jsxs("output", { ref: ref.current, children: [size > 0 && "aqui", jsx(Child, { turn: turn.current })] });
+};
+`, "toggle");
+  // Each turn is read alone: a slow click may never open the component, and that is not what is measured here.
+  const run = async (url, waits) => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForTimeout(1000);
+    const seen = [];
+    for (const wait of waits) {
+      await page.evaluate(wait => new Promise(done => { document.getElementById("alternar").click(); setTimeout(() => { document.getElementById("alternar").click(); done(); }, wait); }), wait);
+      await page.waitForTimeout(400);
+      seen.push(await page.evaluate(() => { const items = [...document.querySelectorAll("body > li")]; items.forEach(item => item.remove()); return items.map(item => item.textContent.replace(/^\d+/, "")); }));
+    }
+    await page.close();
+    return seen.filter(item => item.length);
+  };
+  const [expected] = await run(react, [300]);
+  assert.ok(expected.includes("paisolta") === false && expected.includes("pai:soltatrue"), expected.join());
+  const waits = [300, ...Array.from({ length: 24 }, (_, index) => index * 3)], seen = await run(address, waits);
+  assert.ok(seen.length > 12, `${seen.length} turns opened`);
+  for (const item of seen) assert.deepEqual(item, expected, output());
+});
+
+test("a reference that fails reaches the boundary and stops nothing else", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "failing-ref", `
+import { Component, useEffect, useLayoutEffect, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
+class Guard extends Component { state = {}; static getDerivedStateFromError(error) { return { error }; } render() { return this.state.error ? jsx("em", { children: this.state.error.message }) : this.props.children; } }
+const enters = node => { if (node) throw new Error("ao entrar"); };
+const Broken = () => { useEffect(() => () => { throw new Error("na limpeza"); }, []); return jsx("u", {}); };
+const leaves = node => { if (!node) throw new Error("ao sair"); };
+const Steps = ({ name }) => { useLayoutEffect(() => { log(name + ":mede"); return () => log(name + ":solta"); }, []); useEffect(() => { log(name + ":liga"); return () => log(name + ":desliga"); }, []); return jsx("i", { children: name }); };
+export const App = () => { const [kind, setKind] = useState(""); return jsxs("main", { children: [
+  ...["entra", "sai", "efeito", "nada"].map(name => jsx("button", { id: name, onClick: () => setKind(name) }, name)),
+  jsx(Guard, { children: kind === "entra" ? jsx("b", { ref: enters }) : kind === "sai" ? jsx("b", { ref: leaves }) : kind === "efeito" && jsx(Broken, {}) }, kind === "entra" ? 1 : 2), jsx(Steps, { name: kind || "inicio" }, kind)] }); };
+`);
+  const run = async (url, target) => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#nada");
+    await page.waitForTimeout(500);
+    const seen = [];
+    for (const id of ["entra", "sai", "nada", "entra", "efeito", "nada"]) {
+      await page.click("#" + id);
+      const size = target?.[seen.length][0].length ?? 0;
+      await page.waitForFunction(size => (document.body.getAttribute("data-log") ?? "").length >= size, size, { timeout: 10000 }).catch(() => {});
+      await page.waitForTimeout(600);
+      seen.push(await page.evaluate(() => { const text = document.body.getAttribute("data-log"); document.body.removeAttribute("data-log"); return [text, [...document.querySelectorAll("main > :not(button)")].map(item => item.tagName + item.textContent).join(" ")]; }));
+    }
+    await page.close();
+    return seen;
+  };
+  const expected = await run(react);
+  assert.match(expected[0][1], /ao entrar/);
+  assert.deepEqual(await run(address, expected), expected, output());
+});
+
+test("a render that needs the browser continues where it stopped", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "paused-render", `
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
+const calls = {};
+const count = name => { calls[name] = (calls[name] ?? 0) + 1; return calls[name]; };
+const memo = compute => { let known, result; return key => { if (key !== known) { known = key; result = compute(key); } return result; }; };
+const zone = memo(key => { count("zone"); return new Intl.DateTimeFormat("pt-BR", { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2024, key, 1))).split(" "); });
+const width = memo(key => { count("width"); return [window.innerWidth > key ? "largo" : "estreito"]; });
+const loaded = (() => { const size = window.innerHeight > 1 ? "alto" : "baixo"; return { size }; })();
+const Reader = ({ name, read, step }) => { const runs = count(name + step); return jsx("b", { children: name + ":" + read(step)[0] + ":" + (runs > 0) }); };
+const Derived = ({ step }) => { const [seen, setSeen] = useState(step), [turns, setTurns] = useState(0); if (seen !== step) { setSeen(step); setTurns(turns + 1); } useEffect(() => { log("derivado" + seen + "/" + turns); }); return jsx("i", { children: seen + "/" + turns }); };
+const Late = ({ step }) => { const box = useRef(null), text = useMemo(() => document.title.length >= 0 ? "titulo" + step : "", [step]); useLayoutEffect(() => { log("mede" + (box.current.offsetWidth >= 0)); return () => log("solta" + step); }, [step]); return jsx("u", { ref: box, children: text + loaded.size }); };
+const Micro = ({ step }) => { const order = []; Promise.resolve().then(() => order.push("depois")); order.push("antes"); return jsx("s", { children: order.join() + step }); };
+export const App = () => { const [step, setStep] = useState(0); return jsxs("main", { children: [
+  jsx("button", { id: "passo", onClick: () => setStep(step + 1) }), jsx("button", { id: "conta", onClick: () => log(calls.zone + "," + calls.width) }),
+  jsx(Reader, { name: "mes", read: zone, step }), jsx(Reader, { name: "tela", read: width, step }), jsx(Derived, { step }), jsx(Late, { step }), jsx(Micro, { step }),
+  step > 1 && jsx("ol", { children: Array.from({ length: 30 }, (_, index) => jsx("li", { children: jsx(Reader, { name: "n" + index, read: memo(key => [getComputedStyle(document.body).display + key + index]), step }) }, index)) })] }); };
+`);
+  const run = async (url, target) => {
+    const page = await browser.newPage();
+    const errors = [], seen = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("console", message => message.type() === "error" && !/favicon|404/.test(message.text()) && errors.push(message.text()));
+    await page.goto(url);
+    await page.waitForSelector("#passo");
+    const read = () => page.evaluate(() => [document.body.getAttribute("data-log"), [...document.querySelectorAll("main > :not(button), main li")].map(item => item.tagName + item.textContent)]);
+    for (const id of ["", "passo", "passo", "conta", "passo", "conta"]) {
+      if (id) await page.click("#" + id);
+      for (const limit = Date.now() + 8000; target && Date.now() < limit && JSON.stringify(await read()) !== JSON.stringify(target[seen.length]);) await page.waitForTimeout(50);
+      await page.waitForTimeout(400);
+      seen.push(await read());
+      await page.evaluate(() => document.body.removeAttribute("data-log"));
+    }
+    await page.close();
+    return [...seen, errors];
+  };
+  const expected = await run(react);
+  assert.equal(expected[3][0], "3,3 ");
+  assert.deepEqual(await run(address, expected), expected, output().slice(-3000));
 });

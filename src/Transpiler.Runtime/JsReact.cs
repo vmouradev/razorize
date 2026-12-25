@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 namespace Transpiler.Runtime;
 
 public sealed class JsElement : JsObject
@@ -11,37 +12,55 @@ public sealed class JsElement : JsObject
 public sealed class JsContext(object? initial) : JsObject { public object? Initial { get; } = initial; }
 public sealed record JsScope(JsContext Context, object? Value, JsScope? Parent)
 {
+    internal static object? Near(JsScope? scope, JsContext context) => scope is null || ReferenceEquals(scope.Context, context) ? scope?.Value : Near(scope.Parent, context);
     public static bool IsHidden(JsScope? scope) => scope is not null && ((ReferenceEquals(scope.Context, JsReact.Visibility) && scope.Value is not "visible") || IsHidden(scope.Parent));
     public static bool IsConcealing(JsScope? scope) => scope is not null && (ReferenceEquals(scope.Context, JsReact.Visibility) ? scope.Value is "hidden" : IsConcealing(scope.Parent));
+}
+
+internal sealed class JsTurn
+{
+    readonly List<Func<Task>> callbacks = [];
+    public bool IsEnded { get; private set; }
+    public void Then(Func<Task> callback) => callbacks.Add(callback);
+
+    public List<Func<Task>> End()
+    {
+        IsEnded = true;
+        return callbacks;
+    }
 }
 
 public sealed class JsEffect(int phase) : JsObject
 {
     JsFunction? cleanup;
     object? waiting;
+    bool isGone;
     public object? Body { get; set; }
     public object? Deps { get; set; }
     public bool IsPending { get; set; }
     public bool IsInsertion => phase == 1;
 
-    public Task Start(JsHost host, string path, Action<Exception> failed)
+    public Task Start(JsHost host, string path, Action<Exception> failed, JsComponent? page = null)
     {
         IsPending = false;
         Task cleaning = Stop(host, path, failed);
+        page?.Enter();
         object? body = Body;
         JsObject own = new();
         waiting = own;
         Task running = host.Schedule(phase, path, () =>
         {
+            page?.Enter(host.OpenTurn());
             Clean();
             cleanup = Js.Call(body, Js.None) as JsFunction;
             if (waiting == own)
             {
                 waiting = null;
-                return;
             }
-
-            Clean();
+            else if (waiting is null)
+            {
+                host.Defer(() => Stop(host, path, failed, isGone, page));
+            }
         }, failed);
         return cleaning.IsCompleted ? running : cleaning;
     }
@@ -52,10 +71,11 @@ public sealed class JsEffect(int phase) : JsObject
         return Stop(host, path, failed);
     }
 
-    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false)
+    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false, JsComponent? page = null)
     {
         waiting = null;
-        return cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, Clean, failed, isLeaving);
+        isGone = isLeaving;
+        return cleanup is null ? Task.CompletedTask : isLeaving ? host.Leave(page, phase == 6 ? 5 : 0, path, Clean, failed) : host.Schedule(phase == 4 ? 2 : phase - 1, path, Clean, failed);
     }
 
     void Clean()
@@ -68,8 +88,42 @@ public sealed class JsEffect(int phase) : JsObject
 
 public static class JsReact
 {
+    static readonly ConditionalWeakTable<JsProxy, JsRemote> containers = [];
+    internal static JsContext Page { get; } = new(null);
+
+    internal static bool IsCaught(JsScope? scope, Exception error)
+    {
+        for (; scope is not null; scope = scope.Parent)
+        {
+            if (ReferenceEquals(scope.Context, Boundary) && scope.Value is JsInstance { IsGone: false } owner)
+            {
+                owner.Catch(Js.Caught(error));
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    static JsRemote? ContainerOf(object? node)
+    {
+        if (node is not JsProxy stand || Js.Get(stand, "nodeType") is not (1d or 9d or 11d))
+        {
+            return node as JsRemote;
+        }
+
+        return containers.GetValue(stand, proxy =>
+        {
+            object? mark = Js.Invoke(Js.Global("document"), "createComment", [""]);
+            _ = Js.Invoke(proxy, "appendChild", [mark]);
+            JsRemote container = Js.Get(mark, "parentNode") as JsRemote ?? throw Js.Error("Target container is not a DOM element.");
+            _ = Js.Invoke(mark, "remove", []);
+            return container;
+        });
+    }
+
     [ThreadStatic] static JsNode? current;
-    public static readonly object Fragment = new JsSymbol("react.fragment");
+    public static readonly object Fragment = JsSymbol.For("react.fragment");
     public static readonly object Activity = new JsSymbol("react.activity");
     public static readonly object Portal = new JsSymbol("react.portal");
     public static readonly JsContext Visibility = new(null);
@@ -77,7 +131,7 @@ public static class JsReact
     static int detachedId;
 
     [ThreadStatic] static bool isRooted;
-    public static bool IsInteractive => isRooted || current is { IsConnected: true };
+    public static bool IsInteractive => isRooted || current is { IsConnected: true } || JsHost.Draft is not null;
 
     internal static T Root<T>(bool isInteractive, Func<T> body)
     {
@@ -86,9 +140,9 @@ public static class JsReact
         try { return body(); } finally { isRooted = outer; }
     }
 
-    internal static JsHost? Host => current?.Host;
+    internal static JsHost? Host => current?.Host ?? JsHost.Draft;
 
-    public static object? Run(JsNode node, Func<object?> body)
+    public static object? Run(JsNode? node, Func<object?> body)
     {
         JsNode? outer = current;
         current = node;
@@ -284,8 +338,8 @@ public static class JsReact
 
             return new JsElement(source.Type, key, props);
         });
-        Add("createPortal", args => args[1] is JsRemote ? new JsElement(Portal, args.Length > 2 && !Js.Nullish(args[2]) ? Js.Str(args[2]) : null, new JsObject().P("children", args[0]).P("target", args[1])) : throw Js.Error("Target container is not a DOM element.")); Add("flushSync", args => Js.Call(args[0], Js.None));
-        Add("createRoot", args => (JsHost.Current ?? Host) is { } host && args[0] is JsRemote container ? host.CreateRoot(container) : throw Js.Error("Target container is not a DOM element."));
+        Add("createPortal", args => ContainerOf(args[1]) is { } target ? new JsElement(Portal, args.Length > 2 && !Js.Nullish(args[2]) ? Js.Str(args[2]) : null, new JsObject().P("children", args[0]).P("target", target)) : throw Js.Error("Target container is not a DOM element.")); Add("flushSync", args => Js.Call(args[0], Js.None));
+        Add("createRoot", args => (JsHost.Current ?? Host) is { } host && ContainerOf(args[0]) is { } container ? host.CreateRoot(container) : throw Js.Error("Target container is not a DOM element."));
         Add("unstable_batchedUpdates", args => Js.Call(args[0], args.Skip(1).ToArray()));
         Add("startTransition", args => { _ = Js.Call(args[0], Js.None); return Js.Undefined; });
         Add("useTransition", _ => Js.Arr([false, module.Read("startTransition")])); Add("useDeferredValue", args => args[0]);
