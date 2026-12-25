@@ -30,6 +30,7 @@ public sealed class JsHost
     readonly List<JsRemote> lasting = [];
     readonly string family = $"n{Guid.NewGuid():N}-";
     int born;
+    int suspended;
     readonly List<JsPrototype> prototypes = [];
     readonly ConcurrentQueue<Func<object?>> loads = new();
     readonly List<JsComponent> outlets = [];
@@ -142,20 +143,46 @@ public sealed class JsHost
                 if (Volatile.Read(ref redrawVersion) == start)
                 {
                     JsTasks.Drain();
+                    Settle();
                 }
             }
 
             if (Volatile.Read(ref redrawVersion) != start)
             {
                 resume = JsTasks.Suspend();
+                suspended += resume is null ? 0 : 1;
+                Settle();
             }
         });
 
         if (resume is not null)
         {
-            await Schedule(7, "", resume);
+            await Schedule(7, "", () =>
+            {
+                suspended--;
+                resume();
+            });
         }
     }
+
+    internal long Settled { get; private set; }
+    internal bool IsDrawing { get; private set; }
+    internal void Draw(Action render)
+    {
+        bool isNested = IsDrawing;
+        IsDrawing = true;
+        try
+        {
+            render();
+        }
+        finally
+        {
+            IsDrawing = isNested;
+        }
+    }
+
+    public void Defer(Func<Task> callback) => deferred.Add(callback);
+    void Settle() => Settled += suspended == 0 ? 1 : 0;
 
     public async Task RunAsync(Action body)
     {
@@ -405,7 +432,6 @@ public sealed class JsHost
     }
 
     public void TrackFocus(JsTag tag) => focusable[tag] = true;
-    public void Defer(Func<Task> callback) => deferred.Add(callback);
 
     object? Request(JsOperation operation)
     {

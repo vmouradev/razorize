@@ -55,13 +55,24 @@ public sealed class JsNode : ComponentBase, IDisposable
         {
             try
             {
-                StateHasChanged();
+                Draw();
             }
             finally
             {
                 host?.Redraw(-1);
             }
         });
+    }
+
+    void Draw()
+    {
+        if (host is null)
+        {
+            StateHasChanged();
+            return;
+        }
+
+        host.Draw(StateHasChanged);
     }
 
     public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Type)), Type) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Props)), Props)
@@ -153,7 +164,7 @@ public sealed class JsNode : ComponentBase, IDisposable
 
         if (!IsDisposed)
         {
-            StateHasChanged();
+            Draw();
         }
     }
 

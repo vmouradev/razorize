@@ -14,6 +14,20 @@ const hosts = {
     protected override object? ScriptType => Library.For(ScriptServices).${id};
     protected override void WriteProps(JsObject props) { }
 }`,
+  toggle: id => `public sealed class Host : ComponentBase
+{
+    bool isOpen;
+    protected override void BuildRenderTree(RenderTreeBuilder b)
+    {
+        b.OpenElement(0, "button"); b.AddAttribute(1, "id", "alternar"); b.AddAttribute(2, "onclick", EventCallback.Factory.Create(this, () => isOpen = !isOpen)); b.CloseElement();
+        if (isOpen) { b.OpenComponent<Entry>(3); b.CloseComponent(); }
+    }
+}
+public sealed class Entry : JsComponent
+{
+    protected override object? ScriptType => Library.For(ScriptServices).${id};
+    protected override void WriteProps(JsObject props) { }
+}`,
   mount: id => `public sealed class Host : ComponentBase
 {
     bool isClosed;
@@ -26,6 +40,7 @@ const hosts = {
 };
 const originals = {
   App: `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; createRoot(document.getElementById("root")).render(jsx(App, {}));`,
+  toggle: `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; let root; document.getElementById("alternar").onclick = () => { if (root) { root.unmount(); root = undefined; } else { root = createRoot(document.getElementById("root")); root.render(jsx(App, {})); } };`,
   mount: `import { mount } from "./components.mjs"; const clean = mount(document.getElementById("root")); document.getElementById("fechar").onclick = () => { clean?.(); document.getElementById("root").remove(); };`
 };
 const program = host => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
@@ -47,7 +62,7 @@ app.Run();
 }
 ${host}`;
 
-// "App" is a React component. "mount" is any function that fills an element, so its framework is translated too.
+// "App" is a React component. "toggle" opens and closes it from the page. "mount" is any function that fills an element, so its framework is translated too.
 export async function openApp(t, name, source, kind = "App") {
   mkdirSync(join(import.meta.dirname, "artifacts"), { recursive: true });
   const root = mkdtempSync(join(import.meta.dirname, `artifacts/${name}-`));
@@ -57,7 +72,7 @@ export async function openApp(t, name, source, kind = "App") {
   writeFileSync(file, source);
   writeFileSync(join(root, "react.mjs"), originals[kind]);
   const translator = createTranslator(kind === "mount" ? { bindings: [] } : {});
-  const entry = translator.add(file, kind);
+  const entry = translator.add(file, kind === "toggle" ? "App" : kind);
   assert.deepEqual(translator.reach(entry).flatMap(item => item.issues), []);
   writeFileSync(join(root, "Library.g.cs"), translator.emit("Generated", "Library"));
   writeFileSync(join(root, "Program.cs"), program(hosts[kind](entry.id)));
@@ -67,7 +82,7 @@ export async function openApp(t, name, source, kind = "App") {
   const compiled = spawnSync("dotnet", ["build", root, "-c", "Release", "-v", "q", "--nologo"], { encoding: "utf8", windowsHide: true });
   assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
   const bundle = (await build({ entryPoints: [join(root, "react.mjs")], bundle: true, write: false, minify: true, define: { "process.env.NODE_ENV": '"production"' }, logLevel: "error" })).outputFiles[0].text;
-  const server = createServer((request, response) => { response.setHeader("content-type", request.url === "/" ? "text/html" : "text/javascript"); response.end(request.url === "/" ? `<!DOCTYPE html><html><body>${kind === "mount" ? "<button id=fechar></button>" : ""}<div id="root"></div><script src="react.js"></script></body></html>` : bundle); });
+  const server = createServer((request, response) => { response.setHeader("content-type", request.url === "/" ? "text/html" : "text/javascript"); response.end(request.url === "/" ? `<!DOCTYPE html><html><body>${{ mount: "<button id=fechar></button>", toggle: "<button id=alternar></button>" }[kind] ?? ""}<div id="root"></div><script src="react.js"></script></body></html>` : bundle); });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   closing.push(() => { server.closeAllConnections(); server.close(); });
   const app = spawn("dotnet", [join(root, "bin/Release/net11.0/App.dll"), "--urls", "http://127.0.0.1:0"], { cwd: root, windowsHide: true });

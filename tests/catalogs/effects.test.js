@@ -300,3 +300,64 @@ test("translated effects, refs and events act on the browser like the original",
     assert.equal(await distant.inputValue("#maiuscula"), "ABCDEFGHIJKL", `A slow connection must not drop text typed every ${delay} ms`);
   }
 });
+
+test("a component that leaves right after entering cleans up in the same order", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "leaving", `
+import { useLayoutEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+const Region = ({ name, close, leave }) => {
+  const made = useRef(null), [size, setSize] = useState(0);
+  useLayoutEffect(() => {
+    setSize(document.body.offsetWidth);
+    queueMicrotask(() => { const node = document.createElement("i"); node.className = "sobra-" + name; document.body.append(node); made.current = node; });
+    leave(close);
+    return () => made.current?.remove();
+  }, []);
+  return size > 0 && "aqui";
+};
+const leaves = { mesmo: close => close(), tarefa: close => queueMicrotask(close), relogio: close => setTimeout(close, 0), depois: close => setTimeout(close, 15), clique: () => setTimeout(() => document.getElementById("fechar-clique").click(), 0) };
+const Brief = ({ name }) => { const [on, setOn] = useState(false); return jsxs("div", { children: [jsx("button", { id: "abrir-" + name, onClick: () => setOn(true), children: name }), jsx("button", { id: "fechar-" + name, onClick: () => setOn(false), children: "fechar" }), jsx("output", { id: "breve-" + name, children: on && jsx(Region, { name, close: () => setOn(false), leave: leaves[name] }) })] }); };
+export const App = () => jsx("main", { children: Object.keys(leaves).map(name => jsx(Brief, { name }, name)) });
+`);
+  const names = ["mesmo", "tarefa", "relogio", "depois", "clique"];
+  const run = async url => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#abrir-clique");
+    await page.waitForTimeout(500);
+    for (const name of names) for (let turn = 0; turn < 4; turn++) { await page.click("#abrir-" + name); await page.waitForTimeout(250); }
+    const seen = await page.evaluate(names => names.map(name => [name, document.querySelectorAll(".sobra-" + name).length, document.getElementById("breve-" + name).textContent]), names);
+    await page.close();
+    return seen;
+  };
+  assert.deepEqual(await run(address), await run(react), output());
+});
+
+test("a component removed by the page finishes entering before it cleans up", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "removed", `
+import { useLayoutEffect, useRef, useState } from "react";
+import { jsx } from "react/jsx-runtime";
+export const App = () => {
+  const made = useRef(null), [size, setSize] = useState(0);
+  useLayoutEffect(() => {
+    setSize(document.body.offsetWidth);
+    queueMicrotask(() => { const node = document.createElement("i"); node.className = "sobra"; document.body.append(node); made.current = node; });
+    return () => made.current?.remove();
+  }, []);
+  return jsx("output", { children: size > 0 && "aqui" });
+};
+`, "toggle");
+  const run = async url => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForTimeout(1000);
+    for (let wait = 0; wait < 60; wait += 2) for (let turn = 0; turn < 2; turn++) await page.evaluate(wait => new Promise(done => { document.getElementById("alternar").click(); setTimeout(done, wait); }), wait);
+    await page.waitForTimeout(1000);
+    const seen = await page.evaluate(() => [document.querySelectorAll(".sobra").length, document.querySelectorAll("output").length]);
+    await page.close();
+    return seen;
+  };
+  const expected = await run(react);
+  assert.deepEqual(expected, [0, 0]);
+  assert.deepEqual(await run(address), expected, output());
+});

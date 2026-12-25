@@ -20,6 +20,8 @@ public sealed class JsEffect(int phase) : JsObject
 {
     JsFunction? cleanup;
     object? waiting;
+    long started = -1;
+    bool isLeft;
     public object? Body { get; set; }
     public object? Deps { get; set; }
     public bool IsPending { get; set; }
@@ -36,9 +38,16 @@ public sealed class JsEffect(int phase) : JsObject
         {
             Clean();
             cleanup = Js.Call(body, Js.None) as JsFunction;
+            started = host.Settled;
             if (waiting == own)
             {
                 waiting = null;
+                return;
+            }
+
+            if (isLeft)
+            {
+                host.Defer(() => Leave(host, path, failed));
                 return;
             }
 
@@ -56,7 +65,21 @@ public sealed class JsEffect(int phase) : JsObject
     public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false)
     {
         waiting = null;
-        return cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, Clean, failed, isLeaving);
+        isLeft = isLeaving && !host.IsDrawing;
+        return cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, isLeft ? () => Finish(host, path, failed) : Clean, failed, isLeaving);
+    }
+
+    Task Leave(JsHost host, string path, Action<Exception> failed) => host.Schedule(8, path, () => Finish(host, path, failed), failed, true);
+
+    void Finish(JsHost host, string path, Action<Exception> failed)
+    {
+        if (started == host.Settled)
+        {
+            host.Defer(() => Leave(host, path, failed));
+            return;
+        }
+
+        Clean();
     }
 
     void Clean()
