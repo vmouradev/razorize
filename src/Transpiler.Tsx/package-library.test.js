@@ -23,12 +23,12 @@ export interface Context<T> { Provider: any; (props: { value: T }): ReactElement
   "node_modules/@acme/ui/index.d.ts": `import { Component } from "react";
 import type { Context, HTMLAttributes, ReactElement, ReactNode } from "react";
 type Space = "sm" | "md" | (string & {}) | number;
-export interface ProviderProps { tone?: string; children?: ReactNode }
-export declare function Provider(props: ProviderProps): ReactElement;
+export interface ProviderSettings { tone?: string; children?: ReactNode }
+export declare function Provider(props?: ProviderSettings): ReactElement;
 export interface TabsProps<Value extends string | number = string> extends HTMLAttributes { value?: Value | null; gap?: Space | { base?: Space }; size?: number; loop?: boolean; items?: string[]; legend?: ReactNode; style?: { [name: string]: any };
   className?: string; __size?: string; tabs?: string; onPick?: (value: string) => void; onOpen?: (value: boolean) => void; onPress?: (event: MouseEvent) => void; component?: any }
 export declare function Tabs(props: TabsProps): ReactElement;
-export interface TabProps { name: string; isActive?: boolean; onPick?: () => void; children?: ReactNode }
+export interface TabProps { name: string; isActive?: boolean; onPick?: () => void; children?: any }
 export declare const Tab: (props: TabProps) => ReactElement;
 export declare const Portal: { (props: { children?: ReactNode }): any; $$typeof: symbol };
 export declare function Loader(props: { url: string }): ReactElement;

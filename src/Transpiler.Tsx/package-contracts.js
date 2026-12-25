@@ -22,7 +22,7 @@ export function reactComponents({ program, checker, exports, target, parts, isFo
     const own = instanceOf(type)?.getProperty("props");
     if (own) return checker.getTypeOfSymbol(own);
     const [parameter] = (type.getCallSignatures().at(-1) ?? type.getConstructSignatures().at(-1)).getParameters();
-    return parameter && checker.getTypeOfSymbol(parameter);
+    return parameter && checker.getNonNullableType(checker.getTypeOfSymbol(parameter));
   }
 
   function match(name, type) {
