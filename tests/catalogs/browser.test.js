@@ -112,3 +112,162 @@ test("translated code that talks to the browser follows the original", { timeout
   if (process.env.SHOW_STATES) console.log(JSON.stringify(expected));
   await run(address, expected);
 });
+
+test("a stationary pointer leaves a button displaced by a render", async t => {
+  const source = `import { useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [shown, show] = useState(false);
+  return jsxs("main", { children: [
+    shown && jsx("div", { id: "notice", style: { height: "100px" }, onClick: () => show(false), children: "Notice" }),
+    jsx("button", { onClick: () => show(true), children: "Show" })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "hover", source);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    const button = page.locator("button");
+    for (let pass = 0; pass < 2; pass++) {
+      await button.hover();
+      assert.equal(await button.evaluate(element => element.matches(":hover")), true);
+      await button.click();
+      await page.locator("#notice").waitFor();
+      await page.waitForFunction(() => document.querySelector("#notice:hover"), null, { polling: 100, timeout: 3000 });
+      assert.equal(await button.evaluate(element => element.matches(":hover")), false);
+      await page.click("#notice");
+      await page.locator("#notice").waitFor({ state: "detached" });
+    }
+    await page.close();
+  }
+});
+
+test("a layout update commits before its deferred DOM measurement", { timeout: 180000 }, async t => {
+  const source = `
+import { useLayoutEffect, useRef, useState } from "react";
+import { jsx } from "react/jsx-runtime";
+export function App() {
+  const [measuring, setMeasuring] = useState(false);
+  const target = useRef(null);
+  useLayoutEffect(() => {
+    if (measuring) {
+      Promise.resolve().then(() => {
+        target.current.style.width = "96px";
+        target.current.setAttribute("data-measured", "yes");
+      });
+      setMeasuring(false);
+    }
+  }, [measuring]);
+  return jsx("button", { ref: target, style: {width: measuring ? undefined : "max-content"},
+    onClick: () => setMeasuring(true), children: measuring ? "Wait" : "Size" });
+}`;
+  const { react, address, browser } = await openApp(t, "layout", source);
+  async function read(url) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    const button = page.locator("button");
+    await button.click({ timeout: 15000 });
+    await page.locator('[data-measured="yes"]').waitFor({ timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector("button").textContent === "Size");
+    const width = await button.evaluate(node => node.style.width);
+    await page.close();
+    return width;
+  }
+  const expected = await read(react);
+  assert.equal(expected, "96px");
+  assert.equal(await read(address), expected);
+});
+
+test("short animations deliver start and end when the listener arrives late", { timeout: 180000 }, async t => {
+  const source = `import { useLayoutEffect, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [run, start] = useState(false);
+  useLayoutEffect(() => document.body.setAttribute("data-ready", "yes"), []);
+  const record = event => document.body.setAttribute("data-events", (document.body.getAttribute("data-events") ?? "") + event.type + " ");
+  return jsxs("main", { children: [
+    jsx("style", { children: "@keyframes appear { from { opacity: 0 } to { opacity: 1 } }" }),
+    jsx("button", { onClick: () => start(true), children: "Start" }),
+    run && jsx("div", { style: { animation: "appear 40ms" }, onAnimationStart: record, onAnimationEnd: record, children: "Ready" })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "short-motion", source);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.routeWebSocket(/_blazor/, socket => {
+      const server = socket.connectToServer();
+      server.onMessage(message => setTimeout(() => socket.send(message), 120));
+    });
+    await page.goto(url);
+    await page.locator("body[data-ready]").waitFor();
+    await page.click("button");
+    await page.waitForFunction(() => document.body.dataset.events?.includes("animationend"), null, { timeout: 5000 });
+    assert.equal(await page.getAttribute("body", "data-events"), "animationstart animationend ");
+    await page.close();
+  }
+});
+
+test("a controlled field resets to the latest committed value", { timeout: 180000 }, async t => {
+  const source = `import { useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [value, setValue] = useState("initial");
+  return jsxs("form", { children: [
+    jsx("input", { value, onChange: event => setValue(event.target.value.toUpperCase()) }),
+    jsx("button", { type: "button", onClick: () => setValue("changed"), children: "Change" }),
+    jsx("output", { children: value })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "controlled-reset", source);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    const input = page.locator("input");
+    await input.waitFor();
+    const check = async value => {
+      await page.waitForFunction(expected => document.querySelector("output").textContent === expected && document.querySelector("input").defaultValue === expected, value, { timeout: 5000 });
+      assert.deepEqual(await input.evaluate(field => [field.value, field.defaultValue, field.getAttribute("value")]), [value, value, value]);
+    };
+    await check("initial");
+    await page.click("button");
+    await check("changed");
+    await input.fill("edited");
+    await check("EDITED");
+    await input.evaluate(field => { field.value = "temporary"; field.form.reset(); });
+    assert.equal(await input.inputValue(), "EDITED");
+    await page.close();
+  }
+});
+
+test("useId is stable within a page and independent across browser sessions", { timeout: 180000 }, async t => {
+  const source = `import { useId, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+function Field({ label }) {
+  const id = useId();
+  return jsxs("div", { children: [jsx("label", { htmlFor: id, children: label }), jsx("input", { id })] });
+}
+export function App() {
+  const [label, setLabel] = useState("Before");
+  return jsxs("main", { children: [
+    jsx("button", { onClick: () => setLabel("After"), children: "Update" }),
+    Array.from({ length: 34 }, (_, key) => jsx(Field, { label }, key))
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "field-ids", source);
+  async function read(url) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.locator("input").nth(33).waitFor();
+    const ids = () => page.locator("label").evaluateAll(labels => labels.map(label => label.control?.id));
+    const initial = await ids();
+    assert.equal(new Set(initial).size, 34);
+    await page.click("button");
+    await page.locator("label").filter({ hasText: "After" }).nth(33).waitFor();
+    assert.deepEqual(await ids(), initial);
+    await page.close();
+    return initial;
+  }
+  const expected = await read(react);
+  assert.deepEqual(await read(address), expected);
+  assert.deepEqual(await read(address), expected);
+});

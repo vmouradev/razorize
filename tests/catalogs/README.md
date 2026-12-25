@@ -18,6 +18,8 @@ npm run build
 npm run compare
 ```
 
+O comando `npm test` inclui `npm run test:script`. Essa etapa executa em série os testes de scripts, efeitos, classes, datas e eventos do navegador para evitar compilações simultâneas do mesmo projeto .NET.
+
 A instalação inicial obtém os pacotes e o Chromium. Com os artefatos já em cache, use `npm ci --offline --ignore-scripts --no-audit --no-fund` e reutilize a revisão instalada do navegador. As dependências dos catálogos ficam separadas das dependências do leitor TSX.
 
 O comando `npm test` também executa `npm run test:composition`. Esse teste transpila componentes TSX, compila os arquivos Razor em um projeto temporário e inicia um servidor Blazor interativo em uma porta local dinâmica. O Chromium compara React e Blazor após editar três campos, reordená-los, ocultar o painel, exibi-lo, desmontá-lo e remontá-lo. O teste mede foco, valores e descartes e verifica a troca de parâmetros entre ramos de um ternário. O mesmo teste compara estado local em duas instâncias, mudança do valor inicial, pai que aceita ou rejeita a alteração, clique duplo, botão desabilitado e remoção do componente com um callback assíncrono pendente. Um segundo teste compara todos os estilos computados do original e do CSS isolado, com CSS próprio e com Tailwind, em três larguras, dois temas e nos estados de repouso, hover, foco e desabilitado. Ele também confere que os controles externos não mudam. Um terceiro teste carrega dois ícones de mesmo nome e uma fonte compartilhada e confere que cada arquivo é solicitado uma vez, sem requisições inesperadas.

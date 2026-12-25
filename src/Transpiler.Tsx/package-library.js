@@ -95,7 +95,7 @@ ${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ?
 `;
 }
 
-export async function convertPackage(folder, { packageName, provider = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build }) {
+export async function convertPackage(folder, { packageName, provider = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build, contracts }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) fail("invalid-package", "The package name is not valid.");
   const root = realpathSync.native(folder);
@@ -116,11 +116,11 @@ export async function convertPackage(folder, { packageName, provider = null, out
   const main = manifest.exports?.["."] ?? manifest.exports;
   const declarations = [main?.import?.types, main?.types, manifest.types, manifest.typings].find(item => typeof item === "string");
   if (!declarations) fail("missing-types", "The package does not publish type declarations.");
-  const translator = createTranslator();
+  const described = readPackageTypes(join(home, declarations), contracts);
+  const translator = createTranslator({ bindings: described.bindings });
   const entry = translator.resolve(join(root, "index.js"), packageName);
   if (!entry) fail("missing-module", "The package does not publish an ES module.");
 
-  const described = readPackageTypes(join(home, declarations));
   const components = new Map(described.exports.map(item => [item, described.describe(item)]).filter(([, item]) => item));
   const wanted = [...new Set([...(provider ? [provider] : []), ...(selection.length ? selection : components.keys())])].sort();
   const unknown = wanted.filter(item => !components.has(item));

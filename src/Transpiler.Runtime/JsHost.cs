@@ -29,6 +29,7 @@ public sealed class JsHost
     readonly List<JsComponent> outlets = [];
     readonly ConcurrentDictionary<int, JsElement> roots = new();
     int rootSerial;
+    int clientId;
     readonly JsReads reads = new();
     readonly Dictionary<(int Id, string Type, string Target), int> removed = [];
     readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
@@ -36,6 +37,7 @@ public sealed class JsHost
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
     int requested;
+    int redrawVersion;
     TaskCompletionSource rendered = new();
     readonly List<(double Order, TaskCompletionSource Turn)> waiting = [];
     bool isHandling;
@@ -75,6 +77,8 @@ public sealed class JsHost
     public int Loading { get; set; }
     public JsZone? Zone => field ??= current == this ? JsZone.Read(Ask(new("zone", "", "", [], true))) : null;
     public static JsHost? For(IServiceProvider services) => services.GetService(typeof(IJSRuntime)) is IJSRuntime runtime ? hosts.GetValue(runtime, key => new JsHost(key)) : null;
+
+    internal int NextClientId() => Interlocked.Increment(ref clientId) - 1;
 
     internal void Load(IEnumerable<Func<object?>> effects)
     {
@@ -121,14 +125,29 @@ public sealed class JsHost
 
         List<(int Phase, string Path, Action Body)> items = queue;
         queue = [];
+        Action? resume = null;
         await RunAsync(() =>
         {
+            int start = Volatile.Read(ref redrawVersion);
             foreach (IGrouping<bool, (int Phase, string Path, Action Body)> group in items.OrderBy(item => item.Phase).ThenBy(item => item.Path, StringComparer.Ordinal).GroupBy(item => item.Phase > 4))
             {
                 group.ToList().ForEach(item => item.Body());
-                JsTasks.Drain();
+                if (Volatile.Read(ref redrawVersion) == start)
+                {
+                    JsTasks.Drain();
+                }
+            }
+
+            if (Volatile.Read(ref redrawVersion) != start)
+            {
+                resume = JsTasks.Suspend();
             }
         });
+
+        if (resume is not null)
+        {
+            await Schedule(7, "", resume);
+        }
     }
 
     public async Task RunAsync(Action body)
@@ -255,7 +274,15 @@ public sealed class JsHost
         }
     }
 
-    internal void Redraw(int change) => _ = Interlocked.Add(ref requested, change);
+    internal void Redraw(int change)
+    {
+        if (change > 0)
+        {
+            _ = Interlocked.Increment(ref redrawVersion);
+        }
+
+        _ = Interlocked.Add(ref requested, change);
+    }
 
     public void Rendering(JsNode node)
     {
@@ -468,13 +495,14 @@ public sealed class JsHost
             ("window", "window" or "self") or ("document", "defaultView") => Remote("window", []),
             ("window", "ownerDocument") => Js.Undefined,
             ("window", "document") => Remote("document", []),
-            ("document", "activeElement") when Pressed() is { } pressed => pressed,
+            ("document", "activeElement") when EventFocus() is { } focused => focused,
             (_, "ownerDocument") when target.IsKind("Element") => Remote("document", []),
             (not "document", "ownerDocument") when !target.IsKind("Node") => Js.Undefined,
             _ => Fetch(target, "get\0" + name)
         };
-    JsRemote? Pressed() => current is null || isFocusMoved ? null : since switch
+    JsRemote? EventFocus() => current is null || isFocusMoved ? null : since switch
     {
+        "blur" => LastEvent("blur")?.Cache.GetValueOrDefault("activeAtBlur") as JsRemote,
         "keydown" => LastEvent("keydown")?.Read("target") as JsRemote,
         JsRemote source when source.Cache.GetValueOrDefault("type") is "keydown" => source.Cache.GetValueOrDefault("target") as JsRemote,
         _ => null

@@ -91,7 +91,7 @@ public static partial class Js
 
     static JsFunction Detached(string name) => new(name, _ => throw Error($"Function.prototype.{name} was called on undefined")) { Method = name };
 
-    static string Radix(double number, int radix)
+    internal static string Radix(double number, int radix)
     {
         long value = (long)Math.Abs(number);
         StringBuilder text = new();

@@ -1,13 +1,13 @@
 {
-  "revision": 4,
+  "revision": 5,
   "sources": {
     "bundle.js": "5a4f142e36f160f117a3ea9a44b27f32f56b8d1f5d1295a59c10aa25f5483e2c",
     "html/catalog.html": "b50a43d83993622b9026e9f8152200a15904337922ce9979ac24db03cbf9b1ab",
     "html/index.js": "88bc0330f79800e8185f832620e40f7185844520c6882576062a0243b6ac33d1",
     "index.html": "9b431fdd69befc9abc1a78a7c00902418160e8c61f62fbe8eebca9fb63f92b45",
-    "inventory.json": "a230c8c020655ed95667a9f97a7554a1e10e55994d0a8bf752aa8847583b2ed4",
+    "inventory.json": "8723fc72ff16397f5fede417ef62e295709bc00138e6240bbe5808178fd500f2",
     "package-lock.json": "85c4193830fe8f64f4ca5ed1add31bd57feb9c642de1f82afec1c649f59558ce",
-    "package.json": "fd8e875a1dcbdf99245d0ddb6fa75c50c2dfad7e85efbea83ed6473c8d994a90",
+    "package.json": "7ace4021d5ead9d7fa0f03bc38ccd99b024976fff98516acb06de3716e265d91",
     "prepare.js": "e785d5a63f836d4394dc5a2748551c27f95dc3777b2a1d92f6003a6072bb83ca",
     "react/BuildCard.tsx": "1782e6621edeb71cf8d3bd7ecad20b98a10df554434bfdc755699a5cbca7dff2",
     "react/index.tsx": "e4e7a694ef01baef06da998fab67fac55e1ceb100ae625b693d06b1889ed0ca3",

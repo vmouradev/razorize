@@ -9,6 +9,23 @@ import { createTranslator } from "./script-translator.js";
 
 const runtime = resolve(import.meta.dirname, "../Transpiler.Runtime/Transpiler.Runtime.csproj");
 
+test("runtime module bindings are explicit, isolated and validated", t => {
+  const root = mkdtempSync(join(tmpdir(), "module-binding-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "index.mjs");
+  writeFileSync(join(root, "api.mjs"), 'export { format as display, unavailable } from "virtual-view";');
+  writeFileSync(file, 'import { display, unavailable } from "./api.mjs"; export const show = x => display(x); export const bad = () => unavailable();');
+  const binding = { name: "View", modules: ["virtual-view"], runtime: "View.Module", members: ["format"] };
+  const translator = createTranslator({ bindings: [binding] });
+  const issues = (engine, name) => engine.reach(engine.add(file, name)).flatMap(item => item.issues.map(issue => issue.message));
+  assert.deepEqual(issues(translator, "show"), []);
+  assert.match(translator.emit("Demo", "Library"), /Js\.Get\(View\.Module, "format"\)/);
+  assert.deepEqual(issues(translator, "bad"), ["View 'unavailable' is not available."]);
+  assert.deepEqual(issues(createTranslator({ bindings: [] }), "show"), ["Package 'virtual-view' is not available."]);
+  assert.throws(() => createTranslator({ bindings: [binding, binding] }), /invalid-script-module/);
+  assert.throws(() => createTranslator({ bindings: [{ ...binding, runtime: "View.Module()" }] }), /invalid-script-binding/);
+});
+
 const values = `
 import tag, { half as divide, list as shared } from "./parts.mjs";
 import * as parts from "./parts.mjs";
