@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 200" role="img" aria-labelledby="razorize-logo-title">
+  <title id="razorize-logo-title">Razorize logo</title>
+  <g>
+    <path d="M 34 76 A 22 22 0 0 1 56 54 H 138 L 34 158 Z" fill="#0e8a9c" />
+    <path d="M 166 42 V 146 H 62 Z" fill="#e0485a" />
+  </g>
+  <g fill="none" stroke="#6e7b8c" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 208 140 V 64 H 233 A 19 19 0 0 1 233 102 H 208 M 232 102 L 252 140" />
+    <path d="M 322 113 A 22 27 0 1 0 278 113 A 22 27 0 1 0 322 113 M 322 86 V 140" />
+    <path d="M 348 86 H 388 L 348 140 H 388" />
+    <path d="M 460 113 A 23 27 0 1 0 414 113 A 23 27 0 1 0 460 113 Z" />
+    <path d="M 486 140 V 86 M 486 110 A 28 24 0 0 1 514 86" />
+    <path d="M 540 86 V 140 M 540 64 L 540 65" />
+    <path d="M 566 86 H 606 L 566 140 H 606" />
+    <path d="M 632 113 H 676 A 22 27 0 1 0 668 134" />
+  </g>
+</svg>

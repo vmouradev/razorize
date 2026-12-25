@@ -1,4 +1,4 @@
-# Razorize
+<h1><img src="assets/logo.svg" alt="Razorize" width="420" /></h1>
 
 Transpilador em C# para converter componentes de bibliotecas de interface em componentes Blazor. O objetivo é preservar estrutura, estilos e comportamento e gerar código Razor editável.
 
