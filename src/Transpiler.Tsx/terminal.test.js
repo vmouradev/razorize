@@ -35,7 +35,9 @@ test("results show what was converted, why the rest was not and where it is", ()
   assert.match(text, /1 de 13/);
   assert.match(text, /Item0.*WithStatement/);
   assert.match(text, /mais 2/);
-  assert.match(text, /saida/);
+  assert.match(text, /dotnet add reference .*MinhaUI\.csproj/);
+  assert.match(text, /dotnet run/);
+  assert.doesNotMatch(show(["convert", "./ui", "--package", "ui", "--out", "./saida", "--name", "MinhaUI"], { isPromoted: true, totals: { exports: 1, complete: 1 }, exports: [], diagnostics: [] }), /dotnet run/);
   assert.match(show(["convert", "./ui"], { isPromoted: false, diagnostics: [{ code: "missing-package", message: "Install 'x' in the source folder first." }] }), /npm install/);
   assert.ok(show(["fetch", "npm"], { diagnostics: [{ code: "option" }] }).includes(help("fetch")));
   assert.match(show(["inspect", "./ui"], { diagnostics: [{ code: "missing-entry" }] }), /entrada.*missing-entry/);

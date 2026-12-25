@@ -114,6 +114,7 @@ const views = {
     if (!result.totals) return [bad("Nada foi convertido"), ...some(result.diagnostics ?? [], describe)];
     const { exports: total, complete } = result.totals;
     const output = args[args.indexOf("--out") + 1];
+    const project = args[args.indexOf("--name") + 1];
     const isPreview = args.includes("--dry-run");
     const blocked = result.exports.filter(item => item.conversion !== "complete");
     const files = result.changes?.files;
@@ -121,7 +122,8 @@ const views = {
       ...(blocked.length ? ["", "Ficaram de fora", ...some(blocked, item => `${item.export}  ${item.diagnostics[0] ? describe(item.diagnostics[0]) : ""}`)] : []),
       ...notes(result.diagnostics),
       ...(files ? ["", `Arquivos: ${plural(files.added.length, "novo", "novos")}, ${plural(files.changed.length, "alterado", "alterados")}, ${plural(files.removed.length, "removido", "removidos")}`] : []),
-      "", ...(result.isPromoted ? [`Salvo em ${output}`, `Para ver os componentes: ${paint("cyan", `dotnet run --project "${join(output, "samples/Gallery")}"`)}`]
+      "", ...(result.isPromoted ? [`Salvo em ${output}`, `Para usar no seu projeto: ${paint("cyan", `dotnet add reference "${join(output, "src", project, project + ".csproj")}"`)}`,
+        ...(args.includes("--package") ? [] : [`Para ver os componentes: ${paint("cyan", `dotnet run --project "${join(output, "samples/Gallery")}"`)}`])]
         : [isPreview ? "Simulação: nada foi salvo." : "Nada foi salvo."])];
   },
   inspect({ name: title, version: number, exports: found = [], modules, diagnostics }) {
