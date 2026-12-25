@@ -68,6 +68,20 @@ public static partial class Js
     }
 
     public static object? SuperGet(JsObject home, object? key, object? self) => home.Parent?.Read(Str(key), self) is { } value and not JsUndefined ? value : Method(self, Str(key));
+    public static object? SuperSet(JsObject home, object? key, object? self, object? value)
+    {
+        if (home.Parent is { } parent && parent.TryFind(Str(key), out object? known) && known is JsAccessor own)
+        {
+            _ = own.Setter?.Run(self, [value]);
+        }
+        else
+        {
+            ((JsObject)self!).Define(Str(key), Obj().P("value", value).P("enumerable", true));
+        }
+
+        return value;
+    }
+
     public static object? SuperCall(JsObject home, object? key, object? self, object?[] args) => home.Parent?.Read(Str(key), self) is JsFunction own ? own.Run(self, args)
         : IsMethod(self, Str(key)) ? Builtin(self, Str(key), args) : throw Error($"(intermediate value).{Str(key)} is not a function");
 }

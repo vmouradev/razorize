@@ -13,14 +13,43 @@ const browser = (() => {
   return { names: read(/^declare (?:var|function|namespace) (\w+)/gm), types: read(/^declare var (\w+): \{\r?\n(?: {4}.*\r?\n)*? {4}new\s*(?:<[^>\n]*>)?\(/gm) };
 })();
 
+const boundParts = (pattern, before = []) => pattern.elements.flatMap((element, index) => {
+  if (ts.isOmittedExpression(element)) return [];
+  const steps = [...before, { element, index: ts.isArrayBindingPattern(pattern) ? index : null }];
+  return ts.isIdentifier(element.name) ? [{ name: element.name.text, steps }] : boundParts(element.name, steps);
+});
+
 const memoize = body => { const known = new Map(); return key => { if (!known.has(key)) known.set(key, body(key)); return known.get(key); }; };
+
+// .NET knows the general categories only, so scripts and binary properties become the characters they hold.
+// shortcut: characters above U+FFFF are left out, add them when a package needs one.
+const charactersOf = memoize(property => {
+  const search = new RegExp(`\\p{${property}}`, "u");
+  const ranges = [];
+  for (let code = 0; code <= 0xffff; code++) {
+    if (code >= 0xd800 && code <= 0xdfff || !search.test(String.fromCharCode(code))) continue;
+    if (ranges.at(-1)?.[1] === code - 1) ranges.at(-1)[1] = code; else ranges.push([code, code]);
+  }
+  const hex = code => "\\u" + code.toString(16).padStart(4, "0");
+  return ranges.map(([start, end]) => start === end ? hex(start) : `${hex(start)}-${hex(end)}`).join("");
+});
+const isCategory = memoize(property => { try { return Boolean(new RegExp(`\\p{gc=${property}}`, "u")); } catch { return false; } });
+
+function withRanges(pattern) {
+  let isInside = false;
+  return pattern.replace(/\\([pP])\{([^}]+)\}|\\[^]|[[\]]/g, (whole, kind, property) => {
+    if (whole === "[" || whole === "]") isInside = whole === "[";
+    if (!property || isCategory(property) || kind === "P" && isInside) return whole;
+    return isInside ? charactersOf(property) : `[${kind === "P" ? "^" : ""}${charactersOf(property)}]`;
+  });
+}
 
 export function createTranslator({ bindings = defaultBindings } = {}) {
   const K = ts.SyntaxKind;
   const bindingsByModule = indexBindings(bindings);
   const globals = new Set([...browser.names, "Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "globalThis", "NaN", "Infinity", "process", "Date", "Intl", "BigInt",
     "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent"]);
-  const constructible = new Set([...browser.types, "Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "ArrayBuffer", "Uint8Array", "DataView", "Proxy"]);
+  const constructible = new Set([...browser.types, "Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "ArrayBuffer", "Uint8Array", "DataView", "Proxy", "WeakRef", "FinalizationRegistry", "Int8Array", "Int16Array", "Int32Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "Float32Array", "Float64Array"]);
   const isGlobal = name => globals.has(name) || constructible.has(name);
   const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
   const modules = new Map();
@@ -135,12 +164,10 @@ export function createTranslator({ bindings = defaultBindings } = {}) {
           } else {
             const whole = "$" + item.pos;
             declare(whole, { node: item.initializer, pattern: item.name });
-            item.name.elements.forEach((element, index) => {
-              for (const name of boundNames(element)) {
-                declare(name, { part: { whole, element, index: ts.isArrayBindingPattern(item.name) ? index : null } });
-                if (isExported) module.exports.set(name, [undefined, name]);
-              }
-            });
+            for (const { name, steps } of boundParts(item.name)) {
+              declare(name, { part: { whole, steps } });
+              if (isExported) module.exports.set(name, [undefined, name]);
+            }
           }
         }
       } else if (!ts.isEmptyStatement(node) && !(ts.isExpressionStatement(node) && ts.isStringLiteral(node.expression))) module.effects.push(node);
@@ -275,7 +302,7 @@ export function createTranslator({ bindings = defaultBindings } = {}) {
         return `Js.Obj()${names.map(item => { const found = find(target.namespace, item); return found?.module ? `.P(${text(item)}, ${link(request(found.module, found.name))})` : ""; }).join("")}`;
       }
       if (isGlobal(name)) return `Js.Global(${text(name)})`;
-      if (name === "require" || new RegExp(`\\btypeof ${name.replace(/\$/g, "\\$")}\\b|["']${name.replace(/\$/g, "\\$")}["'] in\\b`).test(module.source.text)) return `Js.Missing(${text(name)})`;
+      if (name === "require" || name === "global" || new RegExp(`\\btypeof ${name.replace(/\$/g, "\\$")}\\b|["']${name.replace(/\$/g, "\\$")}["'] in\\b`).test(module.source.text)) return `Js.Missing(${text(name)})`;
       return issue(node, `Name '${name}' is not available.`);
     }
 
@@ -313,6 +340,10 @@ export function createTranslator({ bindings = defaultBindings } = {}) {
       }
       if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
         const [owner, name] = [temp(), temp()];
+        if (node.expression.kind === K.SuperKeyword && scope.get("super")) {
+          const from = `${scope.get("super")}, ${name}, ${scope.get("this")}`;
+          return `Js.Seq(${name} = ${member(node, scope)}, Js.SuperSet(${from}, ${change(`Js.SuperGet(${from})`)}))`;
+        }
         return `Js.Seq(${owner} = ${owned(node, expression(node.expression, scope))}, ${name} = ${member(node, scope)}, Js.Set(${owner}, ${name}, ${change(`Js.Get(${owner}, ${name})`)}))`;
       }
       const saved = temp();
@@ -458,7 +489,7 @@ export function createTranslator({ bindings = defaultBindings } = {}) {
       }
       if (ts.isRegularExpressionLiteral(node)) {
         const [, pattern, flags] = node.text.match(/^\/(.*)\/(\w*)$/s);
-        return `Js.Regex(${text(pattern)}, ${text(flags)})`;
+        return `Js.Regex(${text(/[uv]/.test(flags) ? withRanges(pattern) : pattern)}, ${text(flags)})`;
       }
       if (ts.isNewExpression(node)) {
         const owner = ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && !scope.get(node.expression.expression.text) ? node.expression.expression.text : null;
@@ -773,10 +804,14 @@ ${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${err
       return isFound;
     }
 
-    function partValue({ whole, element, index }) {
-      if (element.dotDotDotToken || !ts.isIdentifier(element.name) || element.propertyName && !ts.isIdentifier(element.propertyName) && !ts.isStringLiteral(element.propertyName))
+    function partValue({ whole, steps }) {
+      return steps.reduce((source, step) => partOf(source, step), link(request(module, whole)));
+    }
+
+    function partOf(source, { element, index }) {
+      if (element.dotDotDotToken || element.propertyName && !ts.isIdentifier(element.propertyName) && !ts.isStringLiteral(element.propertyName))
         return issue(element, "This module-level destructuring cannot be translated.");
-      const value = `Js.Get(${link(request(module, whole))}, ${literal(index === null ? (element.propertyName ?? element.name).text : String(index))})`;
+      const value = `Js.Get(${source}, ${literal(index === null ? (element.propertyName ?? element.name).text : String(index))})`;
       if (!element.initializer) return value;
       const saved = temp();
       return `(Js.Undefined == (${saved} = ${value}) ? ${expression(element.initializer, top)} : ${saved})`;
@@ -813,8 +848,9 @@ ${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${err
   }
 
   return {
-    add(file, name) {
-      const target = find(file, name);
+    add(file, name, member) {
+      let target = find(file, name);
+      if (member !== undefined) target = target?.namespace ? find(target.namespace, member) : null;
       return target?.module ? request(target.module, target.name) : null;
     },
     reach(entry) {

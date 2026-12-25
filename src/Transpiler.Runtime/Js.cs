@@ -160,7 +160,7 @@ public static partial class Js
         }
     }
 
-    static int Int(object? value)
+    internal static int Int(object? value)
     {
         double number = ToNumber(value);
         return double.IsFinite(number) ? unchecked((int)(long)(Math.Truncate(number) % 4294967296)) : 0;
@@ -240,7 +240,8 @@ public static partial class Js
     public static object? In(object? key, object? target) => target is JsRemote remote ? remote.Has(Str(key)) : target is IJsProxy proxy ? proxy.Has(Str(key)) : target is JsObject item ? item.Names().Contains(Str(key)) || item.TryFind(Str(key), out _) || IsMethod(item, Str(key)) || (Str(key) == "length" && item is JsArray or JsFunction) : throw Error($"Cannot use 'in' operator to search for '{Str(key)}' in {Str(target)}");
     public static object? InstanceOf(object? value, object? type) => type is JsFunction function && (Inherits(value, function) || value is JsRemote remote && remote.IsKind(Str(function.Read("name"))) || function.Builder is null && Str(Get(type, "name")) switch
     {
-        "Array" => value is JsArray,
+        "Array" => value is JsArray and not JsTypedArray,
+        string name when JsTypedArray.Types.Contains(name) => value is JsTypedArray numbers && numbers.Type == name,
         "Error" => value is JsError,
         string name when name.EndsWith("Error", StringComparison.Ordinal) => value is JsError error && error.Type == name,
         "Promise" => value is JsPromise,

@@ -109,7 +109,7 @@ public class JsObject
     static bool IsIndex(string key) => key.Length is > 0 and < 10 && key.All(char.IsAsciiDigit) && (key.Length == 1 || key[0] != '0');
 }
 
-public sealed class JsArray(List<object?> items) : JsObject
+public class JsArray(List<object?> items) : JsObject
 {
     public List<object?> Items { get; } = items;
     public override object? Read(string key) => key == "length" ? (double)Items.Count
@@ -125,6 +125,7 @@ public sealed class JsArray(List<object?> items) : JsObject
 
         Items[index] = value;
     }
+    public virtual object? Keep(object? value) => value;
     public override IEnumerable<string> Names() => Enumerable.Range(0, Items.Count).Select(index => index.ToString(CultureInfo.InvariantCulture)).Concat(base.Names());
 }
 
