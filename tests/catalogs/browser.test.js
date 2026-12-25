@@ -279,6 +279,41 @@ export function App() {
   }
 });
 
+test("asking an element for its kind does not travel to the browser each time", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "kind", `
+import { useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export const App = () => {
+  const box = useRef(null), link = useRef(null), [text, setText] = useState("");
+  const read = () => {
+    const kinds = new Set(), addresses = [];
+    for (let turn = 0; turn < 60; turn++) { box.current.title = String(turn); kinds.add(box.current.toString() + window.toString()); }
+    for (const hash of ["#a", "#b"]) { link.current.href = hash; addresses.push(link.current.toString().split("#")[1]); }
+    setText([...kinds, ...addresses, box.current.title].join());
+  };
+  return jsxs("main", { children: [jsx("button", { id: "ler", onClick: read, children: "ler" }), jsx("div", { ref: box }), jsx("a", { ref: link, children: "link" }), jsx("output", { children: text })] });
+};
+`.trim());
+  const run = async url => {
+    const page = await browser.newPage();
+    let messages = 0;
+    page.on("websocket", socket => socket.on("framereceived", () => messages++));
+    await page.goto(url);
+    await page.waitForSelector("#ler");
+    await page.waitForTimeout(700);
+    messages = 0;
+    await page.click("#ler");
+    await page.waitForFunction(() => document.querySelector("output").textContent);
+    const text = await page.locator("output").textContent();
+    await page.close();
+    return { text, messages };
+  };
+  const expected = await run(react), actual = await run(address);
+  assert.equal(expected.text, "[object HTMLDivElement][object Window],a,b,59");
+  assert.equal(actual.text, expected.text, output());
+  assert.ok(actual.messages < 40, "messages: " + actual.messages);
+});
+
 test("useId is stable within a page and independent across browser sessions", { timeout: 180000 }, async t => {
   const source = `import { useId, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
