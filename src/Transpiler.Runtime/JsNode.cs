@@ -55,24 +55,13 @@ public sealed class JsNode : ComponentBase, IDisposable
         {
             try
             {
-                Draw();
+                StateHasChanged();
             }
             finally
             {
                 host?.Redraw(-1);
             }
         });
-    }
-
-    void Draw()
-    {
-        if (host is null)
-        {
-            StateHasChanged();
-            return;
-        }
-
-        host.Draw(StateHasChanged);
     }
 
     public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Type)), Type) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Props)), Props)
@@ -164,7 +153,7 @@ public sealed class JsNode : ComponentBase, IDisposable
 
         if (!IsDisposed)
         {
-            Draw();
+            StateHasChanged();
         }
     }
 
@@ -208,7 +197,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         if (host is not null)
         {
             host.Rendered(this);
-            _ = Task.WhenAll(slots.OfType<JsEffect>().Select(item => item.Stop(host, Path, Fail, true)).ToArray());
+            _ = Task.WhenAll(slots.OfType<JsEffect>().Select(item => item.Stop(host, Path, Fail, true, Find(JsReact.Page) as JsComponent)).ToArray());
         }
     }
 }

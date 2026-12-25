@@ -25,7 +25,7 @@ public abstract class JsComponent : ComponentBase, IDisposable
         try
         {
             JsElement element = JsReact.Root(RendererInfo.IsInteractive, () => ToElement(null));
-            JsRender.Value(builder, element, ScriptScope);
+            JsRender.Value(builder, element, new(JsReact.Page, this, ScriptScope));
         }
         catch (JsPending pending) when (pending.Load is not null)
         {
@@ -66,10 +66,12 @@ public abstract class JsComponent : ComponentBase, IDisposable
         }
     }
 
+    internal bool IsDisposed { get; private set; }
     internal void Refresh() => _ = InvokeAsync(StateHasChanged);
 
     public virtual void Dispose()
     {
+        IsDisposed = true;
         host?.Detach(this);
         GC.SuppressFinalize(this);
     }

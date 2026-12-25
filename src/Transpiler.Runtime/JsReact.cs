@@ -16,12 +16,25 @@ public sealed record JsScope(JsContext Context, object? Value, JsScope? Parent)
     public static bool IsConcealing(JsScope? scope) => scope is not null && (ReferenceEquals(scope.Context, JsReact.Visibility) ? scope.Value is "hidden" : IsConcealing(scope.Parent));
 }
 
+internal sealed class JsTurn
+{
+    readonly List<Func<Task>> callbacks = [];
+    public bool IsEnded { get; private set; }
+    public void Then(Func<Task> callback) => callbacks.Add(callback);
+
+    public void End(Action<Func<Task>> run)
+    {
+        IsEnded = true;
+        callbacks.ForEach(run);
+    }
+}
+
 public sealed class JsEffect(int phase) : JsObject
 {
     JsFunction? cleanup;
     object? waiting;
-    long started = -1;
-    bool isLeft;
+    JsTurn? turn;
+    JsComponent? page;
     public object? Body { get; set; }
     public object? Deps { get; set; }
     public bool IsPending { get; set; }
@@ -38,16 +51,16 @@ public sealed class JsEffect(int phase) : JsObject
         {
             Clean();
             cleanup = Js.Call(body, Js.None) as JsFunction;
-            started = host.Settled;
+            turn = host.OpenTurn();
             if (waiting == own)
             {
                 waiting = null;
                 return;
             }
 
-            if (isLeft)
+            if (page?.IsDisposed is true)
             {
-                host.Defer(() => Leave(host, path, failed));
+                turn.Then(() => Leave(host, path, failed));
                 return;
             }
 
@@ -62,20 +75,20 @@ public sealed class JsEffect(int phase) : JsObject
         return Stop(host, path, failed);
     }
 
-    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false)
+    public Task Stop(JsHost host, string path, Action<Exception> failed, bool isLeaving = false, JsComponent? owner = null)
     {
+        page = owner;
         waiting = null;
-        isLeft = isLeaving && !host.IsDrawing;
-        return cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, isLeft ? () => Finish(host, path, failed) : Clean, failed, isLeaving);
+        return cleanup is null ? Task.CompletedTask : host.Schedule(phase == 4 ? 2 : phase - 1, path, () => Finish(host, path, failed), failed, isLeaving);
     }
 
     Task Leave(JsHost host, string path, Action<Exception> failed) => host.Schedule(8, path, () => Finish(host, path, failed), failed, true);
 
     void Finish(JsHost host, string path, Action<Exception> failed)
     {
-        if (started == host.Settled)
+        if (page?.IsDisposed is true && turn is { IsEnded: false })
         {
-            host.Defer(() => Leave(host, path, failed));
+            turn.Then(() => Leave(host, path, failed));
             return;
         }
 
@@ -93,6 +106,7 @@ public sealed class JsEffect(int phase) : JsObject
 public static class JsReact
 {
     static readonly ConditionalWeakTable<JsProxy, JsRemote> containers = [];
+    internal static JsContext Page { get; } = new(null);
 
     static JsRemote? ContainerOf(object? node)
     {

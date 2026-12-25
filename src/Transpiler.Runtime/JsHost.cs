@@ -30,7 +30,7 @@ public sealed class JsHost
     readonly List<JsRemote> lasting = [];
     readonly string family = $"n{Guid.NewGuid():N}-";
     int born;
-    int suspended;
+    List<JsTurn> turnsOpen = [];
     readonly List<JsPrototype> prototypes = [];
     readonly ConcurrentQueue<Func<object?>> loads = new();
     readonly List<JsComponent> outlets = [];
@@ -134,55 +134,65 @@ public sealed class JsHost
         List<(int Phase, string Path, Action Body)> items = queue;
         queue = [];
         Action? resume = null;
-        await RunAsync(() =>
+        try
         {
-            int start = Volatile.Read(ref redrawVersion);
-            foreach (IGrouping<bool, (int Phase, string Path, Action Body)> group in items.OrderBy(item => item.Phase).ThenBy(item => item.Path, StringComparer.Ordinal).GroupBy(item => item.Phase > 4))
+            await RunAsync(() =>
             {
-                group.ToList().ForEach(item => item.Body());
-                if (Volatile.Read(ref redrawVersion) == start)
+                int start = Volatile.Read(ref redrawVersion);
+                foreach (IGrouping<bool, (int Phase, string Path, Action Body)> group in items.OrderBy(item => item.Phase).ThenBy(item => item.Path, StringComparer.Ordinal).GroupBy(item => item.Phase > 4))
                 {
-                    JsTasks.Drain();
-                    Settle();
+                    group.ToList().ForEach(item => item.Body());
+                    if (Volatile.Read(ref redrawVersion) == start)
+                    {
+                        JsTasks.Drain();
+                        EndTurns(Defer);
+                    }
                 }
-            }
 
-            if (Volatile.Read(ref redrawVersion) != start)
+                if (Volatile.Read(ref redrawVersion) != start)
+                {
+                    resume = JsTasks.Suspend();
+                }
+            });
+        }
+        finally
+        {
+            if (resume is null)
             {
-                resume = JsTasks.Suspend();
-                suspended += resume is null ? 0 : 1;
-                Settle();
+                EndTurns(callback => _ = callback());
             }
-        });
+        }
 
         if (resume is not null)
         {
+            List<JsTurn> open = turnsOpen;
+            turnsOpen = [];
             await Schedule(7, "", () =>
             {
-                suspended--;
+                turnsOpen.AddRange(open);
                 resume();
             });
         }
     }
 
-    internal long Settled { get; private set; }
-    internal bool IsDrawing { get; private set; }
-    internal void Draw(Action render)
+    internal JsTurn OpenTurn()
     {
-        bool isNested = IsDrawing;
-        IsDrawing = true;
-        try
+        if (turnsOpen.Count == 0)
         {
-            render();
+            turnsOpen.Add(new());
         }
-        finally
-        {
-            IsDrawing = isNested;
-        }
+
+        return turnsOpen[^1];
     }
 
     public void Defer(Func<Task> callback) => deferred.Add(callback);
-    void Settle() => Settled += suspended == 0 ? 1 : 0;
+
+    void EndTurns(Action<Func<Task>> run)
+    {
+        List<JsTurn> ended = turnsOpen;
+        turnsOpen = [];
+        ended.ForEach(item => item.End(run));
+    }
 
     public async Task RunAsync(Action body)
     {
