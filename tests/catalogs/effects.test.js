@@ -437,3 +437,36 @@ export const App = () => {
   assert.ok(seen.length > 12, `${seen.length} turns opened`);
   for (const item of seen) assert.deepEqual(item, expected, output());
 });
+
+test("a reference that fails reaches the boundary and stops nothing else", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "failing-ref", `
+import { Component, useEffect, useLayoutEffect, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
+class Guard extends Component { state = {}; static getDerivedStateFromError(error) { return { error }; } render() { return this.state.error ? jsx("em", { children: this.state.error.message }) : this.props.children; } }
+const enters = node => { if (node) throw new Error("ao entrar"); };
+const Broken = () => { useEffect(() => () => { throw new Error("na limpeza"); }, []); return jsx("u", {}); };
+const leaves = node => { if (!node) throw new Error("ao sair"); };
+const Steps = ({ name }) => { useLayoutEffect(() => { log(name + ":mede"); return () => log(name + ":solta"); }, []); useEffect(() => { log(name + ":liga"); return () => log(name + ":desliga"); }, []); return jsx("i", { children: name }); };
+export const App = () => { const [kind, setKind] = useState(""); return jsxs("main", { children: [
+  ...["entra", "sai", "efeito", "nada"].map(name => jsx("button", { id: name, onClick: () => setKind(name) }, name)),
+  jsx(Guard, { children: kind === "entra" ? jsx("b", { ref: enters }) : kind === "sai" ? jsx("b", { ref: leaves }) : kind === "efeito" && jsx(Broken, {}) }, kind === "entra" ? 1 : 2), jsx(Steps, { name: kind || "inicio" }, kind)] }); };
+`);
+  const run = async url => {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#nada");
+    await page.waitForTimeout(500);
+    const seen = [];
+    for (const id of ["entra", "sai", "nada", "entra", "efeito", "nada"]) {
+      await page.click("#" + id);
+      await page.waitForTimeout(600);
+      seen.push(await page.evaluate(() => { const text = document.body.getAttribute("data-log"); document.body.removeAttribute("data-log"); return [text, [...document.querySelectorAll("main > :not(button)")].map(item => item.tagName + item.textContent).join(" ")]; }));
+    }
+    await page.close();
+    return seen;
+  };
+  const expected = await run(react);
+  assert.match(expected[0][1], /ao entrar/);
+  assert.deepEqual(await run(address), expected, output());
+});

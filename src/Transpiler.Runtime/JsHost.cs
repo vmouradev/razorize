@@ -134,39 +134,32 @@ public sealed class JsHost
         List<(int Phase, string Path, Action Body)> items = queue;
         queue = [];
         Action? resume = null;
-        try
+        List<JsTurn> open = [];
+        await RunAsync(() =>
         {
-            await RunAsync(() =>
+            int start = Volatile.Read(ref redrawVersion);
+            foreach (IGrouping<bool, (int Phase, string Path, Action Body)> group in items.OrderBy(item => item.Phase).ThenBy(item => item.Path, StringComparer.Ordinal).GroupBy(item => item.Phase > 4))
             {
-                int start = Volatile.Read(ref redrawVersion);
-                foreach (IGrouping<bool, (int Phase, string Path, Action Body)> group in items.OrderBy(item => item.Phase).ThenBy(item => item.Path, StringComparer.Ordinal).GroupBy(item => item.Phase > 4))
+                group.ToList().ForEach(item => item.Body());
+                if (Volatile.Read(ref redrawVersion) == start)
                 {
-                    group.ToList().ForEach(item => item.Body());
-                    if (Volatile.Read(ref redrawVersion) == start)
-                    {
-                        JsTasks.Drain();
-                        EndTurns(Defer);
-                    }
+                    JsTasks.Drain();
+                    EndTurns();
                 }
+            }
 
-                if (Volatile.Read(ref redrawVersion) != start)
-                {
-                    resume = JsTasks.Suspend();
-                }
-            });
-        }
-        finally
-        {
+            resume = Volatile.Read(ref redrawVersion) != start ? JsTasks.Suspend() : null;
             if (resume is null)
             {
-                EndTurns(callback => _ = callback());
+                EndTurns();
+                return;
             }
-        }
+
+            (open, turnsOpen) = (turnsOpen, open);
+        });
 
         if (resume is not null)
         {
-            List<JsTurn> open = turnsOpen;
-            turnsOpen = [];
             await Schedule(7, "", () =>
             {
                 turnsOpen.AddRange(open);
@@ -187,13 +180,13 @@ public sealed class JsHost
 
     public void Defer(Func<Task> callback) => deferred.Add(callback);
 
-    void EndTurns(Action<Func<Task>> run)
+    void EndTurns()
     {
         List<Func<Task>> callbacks = [.. turnsOpen.SelectMany(item => item.End())];
         turnsOpen = [];
         if (callbacks.Count > 0)
         {
-            run(() => Task.WhenAll([.. callbacks.Select(callback => callback())]));
+            Defer(() => Task.WhenAll([.. callbacks.Select(callback => callback())]));
         }
     }
 

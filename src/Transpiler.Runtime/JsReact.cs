@@ -12,6 +12,7 @@ public sealed class JsElement : JsObject
 public sealed class JsContext(object? initial) : JsObject { public object? Initial { get; } = initial; }
 public sealed record JsScope(JsContext Context, object? Value, JsScope? Parent)
 {
+    internal static object? Near(JsScope? scope, JsContext context) => scope is null || ReferenceEquals(scope.Context, context) ? scope?.Value : Near(scope.Parent, context);
     public static bool IsHidden(JsScope? scope) => scope is not null && ((ReferenceEquals(scope.Context, JsReact.Visibility) && scope.Value is not "visible") || IsHidden(scope.Parent));
     public static bool IsConcealing(JsScope? scope) => scope is not null && (ReferenceEquals(scope.Context, JsReact.Visibility) ? scope.Value is "hidden" : IsConcealing(scope.Parent));
 }
@@ -58,7 +59,7 @@ public sealed class JsEffect(int phase) : JsObject
             }
             else if (waiting is null)
             {
-                _ = Stop(host, path, failed, isGone, page);
+                host.Defer(() => Stop(host, path, failed, isGone, page));
             }
         }, failed);
         return cleaning.IsCompleted ? running : cleaning;
@@ -89,6 +90,20 @@ public static class JsReact
 {
     static readonly ConditionalWeakTable<JsProxy, JsRemote> containers = [];
     internal static JsContext Page { get; } = new(null);
+
+    internal static bool IsCaught(JsScope? scope, Exception error)
+    {
+        for (; scope is not null; scope = scope.Parent)
+        {
+            if (ReferenceEquals(scope.Context, Boundary) && scope.Value is JsInstance { IsGone: false } owner)
+            {
+                owner.Catch(Js.Caught(error));
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     static JsRemote? ContainerOf(object? node)
     {

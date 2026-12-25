@@ -159,15 +159,14 @@ public sealed class JsNode : ComponentBase, IDisposable
 
     internal void Fail(Exception error)
     {
-        if (IsDisposed)
+        if (JsReact.IsCaught(Scope, error))
         {
-            host!.Report("Uncaught " + Js.Describe(Js.Caught(error)));
             return;
         }
 
-        if (Find(JsReact.Boundary) is JsInstance owner)
+        if (IsDisposed)
         {
-            owner.Catch(Js.Caught(error));
+            host!.Report("Uncaught " + Js.Describe(Js.Caught(error)));
             return;
         }
 
