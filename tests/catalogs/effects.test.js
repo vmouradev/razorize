@@ -164,11 +164,13 @@ const Visit = () => {
   const [stand] = useState(() => { let made = null; const real = () => { if (!made) { made = document.createElement("div"); made.className = "real"; document.body.append(made); } return made; };
     return new Proxy({}, { get: (_, name) => { if (name === "nodeType") return 1; const value = real()[name]; return typeof value === "function" ? value.bind(real()) : value; } }); });
   useEffect(() => {
+    const sheet = document.createElement("style"), marks = [];
+    sheet.setAttribute("data-a", "1"); marks.push(sheet.getAttribute("data-a")); sheet.setAttribute("data-a", "2"); marks.push(sheet.getAttribute("data-a")); sheet.dataset.a = "3"; marks.push(sheet.getAttribute("data-a")); sheet.id = "x"; marks.push(sheet.getAttribute("id")); sheet.removeAttribute("data-a"); marks.push(sheet.hasAttribute("data-a"));
     const filter = node => node.id === "pula" ? 3 : node.id === "corta" ? 2 : 1, names = [];
     const visit = (shown, moves) => { const walker = document.createTreeWalker(box.current, shown, { acceptNode: filter }); for (const move of moves.split(" ")) { const node = walker[move](); names.push(node ? node.id || node.nodeValue : "-"); } };
     visit(1, "firstChild firstChild nextSibling nextSibling previousSibling parentNode parentNode lastChild previousNode");
     visit(4, "nextNode nextNode nextNode nextNode previousNode previousNode previousNode");
-    setSeen(names.join() + inside.current.parentNode.className + [...document.querySelectorAll(".texto")].map(item => item.value));
+    setSeen(marks.join() + names.join() + inside.current.parentNode.className + [...document.querySelectorAll(".texto")].map(item => item.value));
   }, []);
   return jsxs("div", { style: { position: "fixed", top: 0, right: 240 }, children: [jsx("div", { ref: box, hidden: true, children: jsxs("ul", { id: "lista-a", children: [jsx("li", { id: "pula", children: jsx("b", { id: "neto", children: "n" }) }), jsx("li", { id: "corta", children: jsx("b", { id: "nunca", children: "x" }) }), jsx("li", { id: "fica", children: "f" })] }) }), createPortal(jsx("i", { ref: inside }), stand), jsx("textarea", { className: "texto", hidden: true, value: undefined, defaultValue: undefined, readOnly: true, children: "dentro do campo" }), jsx("textarea", { className: "texto", hidden: true, defaultValue: "padrao", readOnly: true }), jsx("output", { id: "visita", children: seen })] });
 };

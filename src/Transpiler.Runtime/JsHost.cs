@@ -536,6 +536,17 @@ public sealed class JsHost
         return isMember || (written.Contains(name) && Fetch(target, "has\0" + name) is true);
     }
 
+    void Loosen(JsRemote target)
+    {
+        if (target.Id.Split('/') is [string id, _] ? remotes.TryGetValue(id, out WeakReference<JsRemote>? known) && known.TryGetTarget(out target!) : true)
+        {
+            foreach (string key in target.IsSheet ? target.Stable.Keys.Where(JsReads.IsAttribute).ToArray() : [])
+            {
+                _ = target.Stable.Remove(key);
+            }
+        }
+    }
+
     internal static string? PlainTag(JsRemote target) => target.Cache.GetValueOrDefault("tagName") is string tag && !tag.Contains('-') ? target.Name + tag : null;
 
     JsRemote? Make(string name, object?[] args)
@@ -567,6 +578,7 @@ public sealed class JsHost
     public void Write(JsRemote target, string name, object? value)
     {
         _ = written.Add(name);
+        Loosen(target);
         Queue(new("set", target.Id, name, name == "value" && since is JsRemote ? [Pack(value), Pack(since)] : [Pack(value)], false));
     }
 
@@ -698,6 +710,7 @@ public sealed class JsHost
             return made;
         }
 
+        Loosen(target);
         isFocusMoved |= name is "focus" or "blur" or "click";
         if (name is "addEventListener" or "removeEventListener" && Js.Arg(args, 1) is JsFunction listener)
         {
@@ -1180,6 +1193,7 @@ public sealed class JsRemote(JsHost host, string id, string[] kinds) : JsObject
     public string Group => Id is "window" or "document" ? Id : Id.Contains('/') ? "Element/" + Id.Split('/')[1] : IsKind("Element") ? "Element" : kinds.FirstOrDefault("");
     public bool IsKind(string name) => kinds.Contains(name);
     internal string Name => kinds.FirstOrDefault("Object");
+    internal bool IsSheet => Cache.GetValueOrDefault("tagName") is "STYLE" or "LINK" or "META" or "SCRIPT";
     internal bool IsPrivate(string key) => key.StartsWith('_') && (Id == "window" || JsHost.PlainTag(this) is not null);
 
     internal JsRemote Copy(string id)
