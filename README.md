@@ -32,16 +32,16 @@ O suporte varia conforme os recursos usados pela biblioteca. Consulte `reports/c
 
 Instale o [SDK do .NET 11](https://dotnet.microsoft.com/download) e o [Node.js](https://nodejs.org) 26 com npm. O SDK compila as bibliotecas geradas.
 
-### Instalar pelo arquivo npm
+### Instalar pelo npm
 
-Se você recebeu o pacote `.tgz`, execute os comandos na pasta do arquivo. O pacote inclui o emissor .NET e os arquivos de runtime necessários à conversão.
+O [pacote no npm](https://www.npmjs.com/package/razorize) inclui o emissor .NET e os arquivos de runtime necessários à conversão.
 
 ```powershell
-npm install --global ./razorize-0.1.0.tgz
+npm install --global razorize
 razorize version
 ```
 
-Para desinstalar, execute `npm uninstall --global razorize`.
+Se você gerou o pacote localmente, use `npm install --global ./razorize-0.1.0.tgz` na pasta do arquivo. Para desinstalar, execute `npm uninstall --global razorize`.
 
 ### Instalar a partir do código-fonte
 
