@@ -58,6 +58,8 @@ export function outputFolder(root, output) {
 }
 
 export function rulesHash() {
+  const packagedHash = join(repository, "rules.sha256");
+  if (existsSync(packagedHash)) return readFileSync(packagedHash, "utf8").trim();
   const hash = createHash("sha256");
   for (const folder of ["src", "tools"]) {
     const files = readdirSync(join(repository, folder), { recursive: true }).map(path => path.replaceAll("\\", "/"))
