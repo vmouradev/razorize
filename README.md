@@ -30,7 +30,20 @@ O suporte varia conforme os recursos usados pela biblioteca. Consulte `reports/c
 
 ## Instalação
 
-Você precisa do [SDK do .NET 11](https://dotnet.microsoft.com/download) e do [Node.js](https://nodejs.org) 26, a versão usada nos testes.
+Instale o [SDK do .NET 11](https://dotnet.microsoft.com/download) e o [Node.js](https://nodejs.org) 26 com npm. O SDK compila as bibliotecas geradas.
+
+### Instalar pelo arquivo npm
+
+Se você recebeu o pacote `.tgz`, execute os comandos na pasta do arquivo. O pacote inclui o emissor .NET e os arquivos de runtime necessários à conversão.
+
+```powershell
+npm install --global ./razorize-0.1.0.tgz
+razorize version
+```
+
+Para desinstalar, execute `npm uninstall --global razorize`.
+
+### Instalar a partir do código-fonte
 
 ```powershell
 git clone https://github.com/vmouradev/razorize.git
@@ -42,7 +55,7 @@ npm link --ignore-scripts
 razorize version
 ```
 
-O `npm link` disponibiliza o comando `razorize` disponível em qualquer pasta. Para remover, use `npm unlink --global transpiler-tsx`. No PowerShell, se a execução de scripts estiver bloqueada, use `npm.cmd` e `razorize.cmd`.
+O `npm link` disponibiliza o comando `razorize` em qualquer pasta. Para remover o vínculo, use `npm unlink --global transpiler-tsx`. No PowerShell, se a execução de scripts estiver bloqueada, use `npm.cmd` e `razorize.cmd`.
 
 ## Primeiro uso
 
@@ -224,6 +237,12 @@ A comparação cobre a renderização inicial. Cliques, teclado e uso com leitor
 | [Catálogos de teste](tests/catalogs/README.md) | Como reproduzir as comparações do projeto |
 
 ## Desenvolvimento
+
+Para gerar o pacote npm em um checkout com as dependências instaladas, execute o comando abaixo na raiz do repositório. O último argumento define a pasta de destino.
+
+```powershell
+npm --prefix src/Transpiler.Tsx run pack:cli -- ../pacotes
+```
 
 O código interno usa o nome `Transpiler`.
 

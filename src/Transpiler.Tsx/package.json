@@ -7,6 +7,7 @@
     "razorize": "cli.js"
   },
   "scripts": {
+    "pack:cli": "node ../../tools/pack-cli.mjs",
     "test": "node --test animation.test.js gesture.test.js reader.test.js bindings.test.js optimizer.test.js inventory.test.js local-files.test.js react-reader.test.js styles.test.js resources.test.js promotion.test.js html-reader.test.js vue-reader.test.js svelte-reader.test.js angular-reader.test.js reader-registry.test.js sources.test.js verify.test.js script-translator.test.js terminal.test.js",
     "test:integration": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test pipeline.test.js razor.test.js library.test.js package-library.test.js"
   },
