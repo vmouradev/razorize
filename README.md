@@ -1,197 +1,196 @@
-<h1 align="center"><img src="assets/logo.svg" alt="Razorize" width="380" /></h1>
-
-<p align="center"><strong>Converta componentes da web em bibliotecas para Blazor Server.</strong></p>
-
-<p align="center">
-  <a href="#instalação">Instalação</a> ·
-  <a href="#primeiro-uso">Primeiro uso</a> ·
-  <a href="#comandos">CLI</a> ·
-  <a href="#bibliotecas-testadas">Bibliotecas testadas</a> ·
-  <a href="#limites">Limites</a> ·
-  <a href="#documentação">Documentação</a>
-</p>
-
-O **Razorize** é um transpilador que lê pacotes npm ou código-fonte e gera uma **Razor Class Library**. Você referencia o projeto .NET no aplicativo, usa os componentes em arquivos Razor e trata os eventos em C#. A aplicação publicada dispensa Node.js e React.
+<h1 align="center">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="assets/branding/hero-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/hero-dark.png">
+  <img alt="Razorize — Web components in. Blazor components out." src="assets/branding/hero-dark.png" width="100%">
+</picture>
+</h1>
 
 <p align="center">
-  <img src="assets/exemplo.png" alt="Etiqueta, paginação e botão da Mantine em um aplicativo Blazor" width="420" />
-  <br />
-  <em>Três componentes da Mantine convertidos com o <a href="#primeiro-uso">exemplo abaixo</a>.</em>
+  <a href="https://www.npmjs.com/package/razorize"><img alt="npm" src="https://img.shields.io/npm/v/razorize?color=8054ff"></a>
+  <a href="https://nodejs.org/"><img alt="Node.js 26+" src="https://img.shields.io/badge/Node.js-26%2B-137e89"></a>
+  <a href="https://dotnet.microsoft.com/download/dotnet/11.0"><img alt=".NET SDK 11" src="https://img.shields.io/badge/.NET_SDK-11-6536d3"></a>
 </p>
 
-## O que ele converte
+[**Português (Brasil)**](README.pt-BR.md) · [Quick start](#quick-start) · [Architecture](#compiler-architecture) · [Compatibility](#library-compatibility) · [CLI](#cli-reference) · [Contributing](#contributing)
 
-| Entrada | Tecnologias | Como funciona |
-| --- | --- | --- |
-| [Pacote npm](docs/conversao.md#converter-um-pacote-npm) | React, Vue e funções JavaScript que retornam texto | `convert --package` traduz o JavaScript publicado para C# |
-| [Código-fonte](docs/leitores.md) | React, Vue, Svelte, Angular e HTML com CSS e JavaScript | `convert` lê os arquivos da pasta e gera componentes Razor editáveis |
+## What is Razorize?
 
-O suporte varia conforme os recursos usados pela biblioteca. Consulte `reports/conversion.json` para identificar componentes omitidos, dependências e motivos de falha.
+**Razorize** is a command-line transpiler that turns web UI components into a **Razor Class Library** for Blazor Server. Give it a source directory or an installed npm package. Reference the generated .NET project, pass parameters in Razor and handle events in C#.
 
-## Instalação
+Source readers share a typed intermediate representation (IR). Published packages take a separate JavaScript-to-C# path. Both produce a buildable library and a report that identifies unsupported exports.
 
-Instale o [SDK do .NET 11](https://dotnet.microsoft.com/download) e o [Node.js](https://nodejs.org) 26 com npm. O SDK compila as bibliotecas geradas.
+## Why Razorize?
 
-### Instalar pelo npm
+A design system may already have a React or Vue implementation. With Razorize, a .NET team can select the components it needs, inspect the generated API and test how those components behave inside Blazor. Node.js runs the compiler. The deployed app uses .NET and, where needed, browser interop.
 
-O [pacote no npm](https://www.npmjs.com/package/razorize) inclui o emissor .NET e os arquivos de runtime necessários à conversão.
+### Key features
 
-```powershell
-npm install --global razorize
+- **Select exports.** Repeat `--select` to narrow a conversion. Inspect dependencies and blocked exports in `reports/conversion.json`.
+- **Review updates.** Preview file changes with `--dry-run`. The CLI detects edits to generated files before replacing them.
+- **Check behavior.** Use `verify` with an interaction plan to compare the original and generated components in Chromium.
+
+## Installation
+
+Install [Node.js 26+](https://nodejs.org/) with npm and the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0). The npm package includes the emitter. The SDK builds the generated projects.
+
+```sh
+npm install -g razorize
 razorize version
 ```
 
-Se você gerou o pacote localmente, use `npm install --global ./razorize-0.1.0.tgz` na pasta do arquivo. Para desinstalar, execute `npm uninstall --global razorize`.
+For a pinned install, use `npm install -g razorize@0.1.0` or download the [release archive](https://github.com/vmouradev/razorize/releases/tag/v0.1.0) and run `npm install -g ./razorize-0.1.0.tgz`. Remove either install with `npm uninstall -g razorize`.
 
-### Instalar a partir do código-fonte
+## Quick start
 
-```powershell
-git clone https://github.com/vmouradev/razorize.git
-cd razorize
-dotnet build tools/Transpiler.Inspect -c Release
-cd src/Transpiler.Tsx
-npm ci --ignore-scripts
-npm link --ignore-scripts
-razorize version
+Create a directory called `ui` with the two files below. Run all commands from its **parent directory**. This source-only example needs no React installation.
+
+**`ui/package.json`**
+
+```json
+{ "name": "ui", "version": "1.0.0", "main": "index.tsx" }
 ```
 
-O `npm link` disponibiliza o comando `razorize` em qualquer pasta. Para remover o vínculo, use `npm unlink --global transpiler-tsx`. No PowerShell, se a execução de scripts estiver bloqueada, use `npm.cmd` e `razorize.cmd`.
+### Before & after
 
-## Primeiro uso
+**Before · `ui/index.tsx`**
 
-Em uma pasta vazia, instale a Mantine e converta `Badge`, `Button` e `Pagination`. A conversão também gera uma galeria para você conferir os componentes antes de integrá-los ao aplicativo.
-
-### 1. Instale a Mantine
-
-```powershell
-mkdir meu-projeto
-cd meu-projeto
-npm init -y
-npm install --ignore-scripts @mantine/core @mantine/hooks react react-dom @types/react
-cd ..
+```tsx
+export function Toggle({ active, onActiveChanged }: {
+  active: boolean;
+  onActiveChanged: (next: boolean) => void;
+}) {
+  return (
+    <button type="button" onClick={() => onActiveChanged(!active)}>
+      {active ? "On" : "Off"}
+    </button>
+  );
+}
 ```
 
-### 2. Gere a biblioteca e abra a galeria
-
-```powershell
-razorize convert ./meu-projeto --package @mantine/core --provider MantineProvider --select Badge --select Button --select Pagination --out ./saida --name MantineUI
+```sh
+razorize convert ./ui --out ./generated --name MyUI --strict
 ```
 
-Use `--select` uma vez por componente. Sem esse filtro, o Razorize tenta converter todos os componentes exportados. O parâmetro `--provider` define o componente que fornece contexto aos demais.
+Expect one complete export and zero blocked exports. This fixture omits license metadata, so the report also records `missing-license` and `isDistributable: false`. Conversion and license review have separate outcomes.
 
-```powershell
-dotnet run --project saida/samples/Gallery
-```
-
-Abra o endereço exibido no terminal. Pressione **Ctrl+C** para encerrar a galeria e continuar na mesma pasta.
-
-### 3. Referencie a biblioteca em um aplicativo Blazor
-
-```powershell
-dotnet new blazor --interactivity Server --empty --output MeuApp
-dotnet add MeuApp reference saida/src/MantineUI/MantineUI.csproj
-```
-
-Adicione a diretiva abaixo a `MeuApp/Components/_Imports.razor`.
+**After · `generated/src/MyUI/Components/Toggle.razor`** — actual output from Razorize 0.1.0.
 
 ```razor
-@using MantineUI.Components
+@namespace MyUI.Components
+@using Microsoft.AspNetCore.Components.Web
+<button data-ui="my-ui" type="@("button")" @onclick="@(() => ActiveChanged.InvokeAsync(!Active))">@((Active ? "On" : "Off"))</button>
+@code {
+    [global::Microsoft.AspNetCore.Components.Parameter]
+    [global::Microsoft.AspNetCore.Components.EditorRequired]
+    public bool Active { get; set; }
+    [global::Microsoft.AspNetCore.Components.Parameter]
+    [global::Microsoft.AspNetCore.Components.EditorRequired]
+    public global::Microsoft.AspNetCore.Components.EventCallback<bool> ActiveChanged { get; set; }
+}
 ```
 
-Inclua a folha de estilos no `<head>` de `MeuApp/Components/App.razor`.
+The compiler maps `active` to a Boolean parameter and `onActiveChanged` to an `EventCallback<bool>`. Blazor recognizes the pair as a two-way binding. The parent owns the value.
 
-```html
-<link rel="stylesheet" href="_content/mantine-ui/mantine-ui.css" />
+### Use the generated library
+
+```sh
+dotnet new blazor --interactivity Server --empty --output Host
+dotnet add Host reference generated/src/MyUI/MyUI.csproj
 ```
 
-### 4. Conecte os eventos ao código C#
-
-Substitua o conteúdo de `MeuApp/Components/Pages/Home.razor` pelo exemplo abaixo.
+Replace `Host/Components/Pages/Home.razor` with the consumer below.
 
 ```razor
 @page "/"
 @rendermode InteractiveServer
+@using MyUI.Components
 
-<MantineProvider>
-    <Badge Color="red" Variant="light">Urgente</Badge>
-    <Pagination Total="10" DefaultValue="3" OnChange="(double value) => pagina = value" />
-    <Button @onclick="() => cliques++">Cliques: @cliques</Button>
-</MantineProvider>
-
-<p>Página @pagina</p>
+<Toggle @bind-Active="enabled" />
 
 @code {
-    double pagina = 3;
-    int cliques;
+    private bool enabled;
 }
 ```
 
-```powershell
-dotnet run --project MeuApp
-```
-
-Na página inicial, selecione outra página na barra de paginação e confira o número abaixo dos componentes. Cada clique no botão incrementa o contador.
-
-Para bibliotecas Vue que exigem um plugin, consulte [Pacotes Vue](docs/conversao.md#pacotes-vue).
-
-## Comandos
-
-Digite `razorize` para abrir a tela interativa ou passe o comando direto.
-
-| Comando | O que faz |
-| --- | --- |
-| `razorize convert` | Converte uma biblioteca em componentes Blazor |
-| `razorize inspect` | Mostra o que existe em uma biblioteca |
-| `razorize verify` | Compara a biblioteca gerada com a original |
-| `razorize fetch` | Baixa uma versão fixa de uma biblioteca |
-| `razorize resources` | Lista estilos, imagens, fontes e licenças |
-| `razorize help [comando]` | Mostra a lista ou explica um comando |
-| `razorize version` | Mostra a versão instalada |
+Run `dotnet run --project Host` and open the printed URL. Two clicks should change **Off → On → Off**. The generated gallery supplies a placeholder callback for this component. Use the bound page above to check state changes.
 
 <details>
-<summary>Opções de <code>convert</code> e códigos de saída</summary>
+<summary>How the first click reaches C#</summary>
 
-| Opção | Uso |
-| --- | --- |
-| `--out <pasta>` | Onde salvar a biblioteca gerada |
-| `--name <Nome>` | Nome do projeto Blazor, como `MinhaUI` |
-| `--package <pacote>` | Converte um pacote npm instalado na pasta |
-| `--provider <Nome>` | Componente que envolve os demais. Aceita um valor do pacote, como `ChakraProvider:value=defaultSystem` |
-| `--plugin <módulo#nome>` | Plugin que um pacote Vue pede, como `primevue#Config` |
-| `--select <Nome>` | Converte só este componente. Pode ser repetido |
-| `--strict` | Só salva se tudo for convertido |
-| `--dry-run` | Mostra o que mudaria, sem salvar |
-
-Com `--json`, ou quando a saída vai para outro programa, o resultado sai em JSON. `convert` retorna 0 quando converte tudo, 1 em caso de erro e 2 quando parte dos componentes ficou de fora.
+```mermaid
+sequenceDiagram
+    participant H as Home.razor
+    participant T as Toggle.razor
+    participant B as Browser
+    H->>T: Active = false
+    T->>B: Render Off
+    B->>T: Click via Blazor Server
+    T->>H: ActiveChanged.InvokeAsync(true)
+    H->>H: Set enabled = true
+    H->>T: Active = true
+    T->>B: Render On
+```
 
 </details>
 
-## O que é gerado
+## How it works
 
-```text
-saida/
-├── src/MantineUI/            Biblioteca Blazor
-├── samples/Gallery/          Aplicativo que mostra cada componente
-├── reports/                  O que foi convertido e o que ficou de fora
-├── source.lock.json          Versões e hashes da conversão
-├── README.md                 Instruções de uso da biblioteca
-└── THIRD-PARTY-NOTICES.txt   Licenças do código de origem
+[![Razorize compiler pipeline](assets/branding/compiler-pipeline.svg)](assets/branding/compiler-pipeline.svg)
+
+**Source mode** follows local exports, resolves component references and converts supported UI constructs into editable Razor files. Use it when you own the source and want to work directly with the generated markup.
+
+**Package mode** reads an installed package’s type declarations, matches component contracts and translates reachable JavaScript definitions to C#. It ships runtime source and a browser bridge with the library. A project can therefore include JavaScript for DOM operations even when its component logic runs in C#.
+
+## Compiler architecture
+
+```mermaid
+flowchart TD
+  S["Source input · local exports"] --> P["Parse with framework readers"]
+  P --> L["Link references and collect diagnostics"]
+  L --> J["JSON · component and expression schemas v1"]
+  J --> IR["Typed IR · ComponentModule"]
+  IR --> T["Map names and resolve component dependencies"]
+  T --> R["Emit Razor components"]
+  N["Package input · installed npm module"] --> D["Read type declarations and match contracts"]
+  D --> G["Parse JS and trace reachable declarations"]
+  G --> C["Emit C# components, modules and runtime"]
+  R --> A["Assemble library, assets, gallery and reports"]
+  C --> A
+  A --> V["Check changes and conflicts"]
+  V -->|Changed output| B["Build gallery and referenced RCL in staging"]
+  B -->|Success| F["Recheck conflicts and write Razor Class Library"]
+  B -->|Failure| E["Report errors and keep previous output"]
+  V -->|Dry run| H["Report planned changes"]
 ```
 
-O projeto é compilado antes de ser salvo. Se a compilação falhar, a versão anterior continua na pasta. Para atualizar, repita o comando com a mesma saída. Arquivos que você editou não são substituídos sem aviso.
+- **Parsing and linking.** [Transpiler.Tsx](src/Transpiler.Tsx) selects readers by file suffix. In source mode, the CLI links components and sends a versioned JSON document to [Transpiler.Inspect](tools/Transpiler.Inspect/Program.cs) over standard input.
+- **Typed IR.** [Transpiler.Json](src/Transpiler.Json) checks the schema versions and constructs [Transpiler.Core](src/Transpiler.Core) records. Elements, slots, conditionals and keyed lists have distinct node types. The model checks references and scope. Source spans connect diagnostics to the original input.
+- **Razor emission.** [Transpiler.Razor](src/Transpiler.Razor) maps component and parameter names, compiles dependencies and emits files for supported components. A failed dependency can block its consumers.
+- **Package translation.** The [JavaScript translator](src/Transpiler.Tsx/script-translator.js) follows ESM and CommonJS definitions. [Transpiler.Runtime](src/Transpiler.Runtime) implements JavaScript value semantics, rendering and event handling in C#. [script-bridge.js](src/Transpiler.Runtime/wwwroot/script-bridge.js) connects that code to browser APIs.
+- **Build validation.** Both routes [build the generated gallery](src/Transpiler.Tsx/library.js) against the library in a temporary directory. Unchanged output skips compilation. Before writing changes, the CLI [checks for conflicts again](src/Transpiler.Tsx/promotion.js).
 
-A biblioteca gerada continua sujeita à licença da original. Confira `THIRD-PARTY-NOTICES.txt` antes de distribuir.
+## Supported frameworks
 
-## Bibliotecas testadas
+| Input | Source reader | Installed package (`--package`) |
+| --- | --- | --- |
+| React | TSX / JSX · TypeScript | React component contracts |
+| Vue | `.vue` · `@vue/compiler-sfc` | Vue component contracts |
+| Svelte | `.svelte` · Svelte compiler | — |
+| Angular | `.component.ts` · `@angular/compiler` | — |
+| HTML + CSS + JS | `.html` · parse5 | — |
+| Typed text functions | — | Single props object and string return type |
 
-Em dezembro de 2026, a comparação no Chromium avaliou **3.832 casos em 15 bibliotecas**. Em **2.187 casos com conteúdo visível**, a estrutura, as classes CSS, os papéis de acessibilidade e os textos coincidiram na renderização inicial.
+Support depends on the constructs used by each export. See the [reader registry](src/Transpiler.Tsx/reader-registry.js), [source constraints](docs/leitores.md) and [package contracts](src/Transpiler.Tsx/package-contracts.js).
 
-Nos demais casos, 541 ficaram vazios nos dois ambientes, 1.078 falharam ao abrir isoladamente em ambos e 26 falharam apenas na biblioteca original. Nenhum caso falhou exclusivamente no Blazor.
+## Library compatibility
+
+The [December 2026 comparison](https://github.com/vmouradev/razorize/blob/0b5d947/README.md#bibliotecas-testadas) covered **3,832 initial renders across 15 libraries** in Chromium on Windows. In 2,187 cases with visible content, the observed structure, CSS classes, accessibility roles and text matched. No case failed exclusively in Blazor.
 
 <details>
-<summary>Resultados por biblioteca</summary>
+<summary>Initial render results by library</summary>
 
-| Biblioteca | Origem | Componentes | Iguais | Sem conteúdo visível | Não abrem sozinhos | Só a original falha |
+| Library | Source | Cases | Matched | Both empty | Both failed in isolation | Only original failed |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | Chakra UI | React | 815 | 114 | 94 | 601 | 6 |
 | PrimeReact | React | 649 | 432 | 187 | 11 | 19 |
@@ -208,67 +207,120 @@ Nos demais casos, 541 ficaram vazios nos dois ambientes, 1.078 falharam ao abrir
 | Naive UI | Vue | 156 | 137 | 19 | 0 | 0 |
 | Quasar | Vue | 123 | 98 | 25 | 0 | 0 |
 | Element Plus | Vue | 116 | 93 | 23 | 0 | 0 |
-| **Total** | | **3.832** | **2.187** | **541** | **1.078** | **26** |
+| **Total** | | **3,832** | **2,187** | **541** | **1,078** | **26** |
 
-Alguns componentes precisam de um elemento pai, como um item de menu. Uma segunda rodada avaliou 594 componentes do Chakra UI dentro do componente raiz. Destes, 331 coincidiram, 24 ficaram vazios, 232 falharam nos dois ambientes e 7 falharam apenas na versão original. Essa rodada revisita casos da tabela e fica fora do total.
+Some components require a parent. Retesting 594 Chakra UI components inside their root yielded 331 matches, 24 empty cases, 232 failures in both environments and 7 failures in the original alone. This subset overlaps the table.
 
 </details>
 
-A comparação cobre a renderização inicial. Cliques, teclado e uso com leitor de tela ficaram fora dessa rodada. Para comparar interações na sua biblioteca, consulte o [guia de verificação](docs/verificacao.md).
+## Validation and test results
 
-## Limites
+On Windows with Node.js 26.15.1 and .NET SDK 11.0.101, a clean checkout of [`0b5d947`](https://github.com/vmouradev/razorize/commit/0b5d9470afd7e552d2a21c2952a44a1a06bf96d3) passed **103 .NET tests, 214 Node.js tests and 55 integration tests**. The [commands below](#contributing) reproduce those suites. The quick start was also exercised separately in Chromium.
 
-- **Hospedagem** — A biblioteca gerada exige o modo interativo do Blazor Server. Blazor WebAssembly ainda está fora do escopo.
-- **Interações** — Eventos, medições de layout e movimentos do ponteiro dependem da latência da conexão. Uma chamada condicional a `preventDefault` pode chegar depois da ação padrão do navegador.
-- **Renderização simultânea** — Quando oito renderizações estão pausadas à espera do navegador no mesmo circuito, as próximas entram na fila antes de começar. Isso pode aumentar o tempo de exibição.
-- **Pacotes npm** — O modo `--package` ainda não aceita Svelte, Angular ou Web Components. Para Svelte e Angular, consulte os [recursos aceitos pelos leitores de código-fonte](docs/leitores.md).
-- **JavaScript** — O tradutor ainda não cobre decorators nem classes que estendem tipos do navegador como `HTMLElement`.
-- **Ambiente de teste** — As comparações foram executadas no Windows com Chromium.
+**Build success**, **initial rendering** and **behavioral equivalence** answer different questions. The table covers initial rendering only. Empty results and failures on both sides provide little evidence. The comparison did not measure clicks, keyboard navigation, screen reader behavior or pixel-level fidelity.
 
-## Documentação
+Use [verification plans](docs/verificacao.md) to test interactions. The [browser catalogs](tests/catalogs/README.md) include focus, state, computed styles and accessibility checks. The [performance harness](tests/catalogs/proofs/performance.js) samples startup and frame intervals. The compatibility counts above measure neither speed nor memory usage.
 
-| Documento | Assunto |
+
+## CLI reference
+
+Run `razorize` without arguments for the interactive terminal. Help text is in Portuguese. Use `--json` for scripts.
+
+| Command | Purpose |
 | --- | --- |
-| [Conversão de bibliotecas](docs/conversao.md) | Pacotes npm, seleção, atualização, origem fixa e licenças |
-| [Leitores de código-fonte](docs/leitores.md) | O que é aceito em React, Vue, Svelte, Angular e HTML |
-| [Verificação de equivalência](docs/verificacao.md) | Plano de comparação, passos e critérios |
-| [Tradução de JavaScript para C#](docs/runtime.md) | Efeitos, eventos e comunicação com o navegador |
-| [Arquitetura](docs/arquitetura.md) | Modelo intermediário, emissor Razor e ferramentas internas |
-| [Catálogos de teste](tests/catalogs/README.md) | Como reproduzir as comparações do projeto |
+| `razorize inspect <folder>` | Inventory source modules and exports. |
+| `razorize convert <folder> --out <dir> --name <Name>` | Build a library with a PascalCase project name. Keep input and output directories separate. |
+| `razorize verify <library> --plan <file> --out <dir>` | Compare the library against a reference. Add `--strict` to propagate verification failures to the exit code. |
+| `razorize fetch` | Retrieve a pinned Git commit, npm version or offline archive. See `razorize help fetch`. |
+| `razorize resources <folder> --scope <name>` | Inspect styles, images, fonts and licenses. |
+| `razorize help [command]` · `razorize version` | Show usage or the installed version. |
 
-## Desenvolvimento
+### Package conversion
 
-Para gerar o pacote npm em um checkout com as dependências instaladas, execute o comando abaixo na raiz do repositório. O último argumento define a pasta de destino.
+Start with an empty `app` directory. The following versions were used to convert `Badge` and `MantineProvider`. See the [conversion guide](docs/conversao.md) for provider configuration and Vue plugins.
 
-```powershell
-npm --prefix src/Transpiler.Tsx run pack:cli -- ../pacotes
+```sh
+npm install --prefix ./app --ignore-scripts @mantine/core@9.9.2 @mantine/hooks@9.9.2 react@19.3.1 react-dom@19.3.1 @types/react@19.3.4
+razorize convert ./app --package @mantine/core --provider MantineProvider --select Badge --out ./mantine --name MantineUI
 ```
 
-O código interno usa o nome `Transpiler`.
-
-| Pasta | Conteúdo |
+| `convert` | Effect |
 | --- | --- |
-| `src/Transpiler.Tsx` | Comando, leitores e tradutor de JavaScript |
-| `src/Transpiler.Core`, `src/Transpiler.Json` | Modelo intermediário e sua leitura |
-| `src/Transpiler.Razor` | Geração dos arquivos Razor |
-| `src/Transpiler.Runtime` | Regras do JavaScript e do React em C# |
-| `tests` | Testes de .NET e comparações no navegador |
+| `--package <name>` | Resolve the installed package from the input folder. |
+| `--provider` · `--plugin` | Supply a React wrapper or Vue plugin, such as `ChakraProvider:value=defaultSystem` or `primevue#Config`. |
+| `--select` | Repeat once per export. Omit to consider all candidates. |
+| `--strict` | Prevent a partial conversion from being written. |
+| `--dry-run` | Preview changes without building or writing the destination. |
+| `--no-js` | Disable JavaScript emission in source mode. |
 
-Após a [instalação](#instalação), execute os testes na raiz do repositório.
+**Conversion exit codes** — `0` complete, `1` error, `2` incomplete. A partial conversion can write supported components. Check `isPromoted` to see whether the destination holds the requested result.
 
-```powershell
+**Verification has its own exit codes.** With `verify --strict`, an approved plan returns `0`, an unapproved plan without failed items returns `2`, and a failed item returns `3`. Check `verification.json` in the directory passed to `verify --out` for the measured results.
+
+## Generated project structure
+
+```text
+generated/
+├── src/MyUI/
+│   ├── MyUI.csproj
+│   └── Components/Toggle.razor
+├── samples/Gallery/
+├── reports/
+│   ├── conversion.json
+│   └── verification.json
+├── source.lock.json
+├── THIRD-PARTY-NOTICES.txt
+└── README.md
+```
+
+The quick start produces this layout. Package mode generates `.cs` components, `Scripts/Library.cs`, `Runtime/` and `wwwroot/script-bridge.js`. For styles and static assets, follow the generated README. The lock file records source, tooling and output information for subsequent conversions.
+
+## Current limitations
+
+- The interactive target is Blazor Server. WebAssembly is outside the current support matrix.
+- Source readers implement subsets of each framework. The package translator has gaps such as decorators and classes extending browser types like `HTMLElement`. The tagline uses “web components” broadly. Custom Elements are not a supported package contract.
+- Server round trips affect pointer input and layout reads. A conditional `preventDefault` may arrive after the browser performs its default action.
+- Once eight renders are paused in a [host](src/Transpiler.Runtime/JsHost.cs), further work queues before the render body starts. This can delay display under load.
+
+## Roadmap
+
+**Proposed work for discussion.** Extend interaction plans to more composite components, publish reproducible performance baselines and measure render queue latency across concurrent circuits. These are proposals without release dates.
+
+## Documentation
+
+The detailed guides are in Brazilian Portuguese.
+
+| Guide | Scope |
+| --- | --- |
+| [Conversion](docs/conversao.md) | Package selection, updates, pinned inputs and notices |
+| [Readers](docs/leitores.md) | Component syntax, state, styles and motion |
+| [Architecture](docs/arquitetura.md) | Expressions, IR, visitors and emission |
+| [Runtime](docs/runtime.md) | JavaScript translation, effects and browser interop |
+| [Verification](docs/verificacao.md) | Reference pages, steps and comparison criteria |
+| [Test catalogs](tests/catalogs/README.md) | Browser setup and test commands |
+
+## Contributing
+
+Run the following from a fresh checkout. The internal projects use the `Transpiler` prefix.
+
+```sh
+git clone https://github.com/vmouradev/razorize.git
+cd razorize
+npm --prefix src/Transpiler.Tsx ci --ignore-scripts
 dotnet build Transpiler.sln -c Release
 dotnet test Transpiler.sln -c Release --no-build
 npm --prefix src/Transpiler.Tsx test
 npm --prefix src/Transpiler.Tsx run test:integration
 ```
 
-Os testes de navegador têm preparação própria, descrita em [Catálogos de teste](tests/catalogs/README.md).
+Use `node src/Transpiler.Tsx/cli.js help` to run the checkout. To link the local CLI globally, run `npm link --ignore-scripts` inside `src/Transpiler.Tsx`. Remove that link with `npm unlink --global transpiler-tsx`. On Windows, use `npm.cmd` and `razorize.cmd` if PowerShell blocks scripts.
 
-Para contribuir, abra uma branch com commits por etapa e um pull request que descreva o escopo, a validação e os limites.
+To build the npm archive locally, run `npm --prefix src/Transpiler.Tsx run pack:cli -- ../packages` from the repository root. The [packager](tools/pack-cli.mjs) assembles the CLI, .NET emitter and runtime sources.
 
-## Licença
+For conversion issues, include a minimal input, the command, expected output and diagnostics. Keep commits focused and describe scope, validation and known limits in the [pull request template](.github/pull_request_template.md).
 
-Este repositório ainda não tem uma licença de uso definida.
+## License
 
-O Razorize é um projeto independente, sem vínculo com a Microsoft nem com as bibliotecas citadas.
+The repository has no declared open-source license. The [npm manifest](tools/pack-cli.mjs) specifies `UNLICENSED`. Source libraries retain their own license terms. Review `THIRD-PARTY-NOTICES.txt` and the conversion report before redistribution.
+
+Razorize is independent of Microsoft and the libraries listed here.

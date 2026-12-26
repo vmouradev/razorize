@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-labelledby="title">
+  <title id="title">Razorize</title>
+  <defs>
+    <linearGradient id="cyan" x2="1" y2="1">
+      <stop stop-color="#17BBD1"/>
+      <stop offset="1" stop-color="#46EBFF"/>
+    </linearGradient>
+    <linearGradient id="violet" x2="1" y2="1">
+      <stop stop-color="#B08BFF"/>
+      <stop offset="1" stop-color="#7138FF"/>
+    </linearGradient>
+  </defs>
+  <path d="M34 76A22 22 0 0 1 56 54H138L34 158Z" fill="url(#cyan)"/>
+  <path d="M166 42V146H62Z" fill="url(#violet)"/>
+</svg>
