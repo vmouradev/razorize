@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 244" role="img" aria-labelledby="title description">
+  <title id="title">Razorize compiler pipeline</title>
+  <desc id="description">Source readers use a typed component model to emit Razor. Package contracts and JavaScript dependencies produce C# and runtime files. Both routes build the gallery and library before writing changes.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#bab3eb"/>
+    </marker>
+  </defs>
+  <rect width="1120" height="244" rx="20" fill="#10101a"/>
+  <g fill="none" stroke="#bab3eb" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M158 66H205"/><path d="M450 66H498"/>
+    <path d="M158 178H205"/><path d="M450 178H498"/>
+    <path d="M655 66H678Q694 66 694 82V106Q694 122 710 122H732"/>
+    <path d="M655 178H678Q694 178 694 162V138Q694 122 710 122H732"/>
+    <path d="M871 122H918"/>
+  </g>
+  <g fill="#211b38" stroke="#9063ff">
+    <rect x="210" y="26" width="240" height="80" rx="12"/>
+    <rect x="503" y="26" width="152" height="80" rx="12"/>
+  </g>
+  <g fill="#102934" stroke="#2cbfd4">
+    <rect x="210" y="138" width="240" height="80" rx="12"/>
+    <rect x="503" y="138" width="152" height="80" rx="12"/>
+  </g>
+  <g font-family="system-ui, sans-serif" text-anchor="middle" font-size="19" font-weight="600" fill="#f6f5ff">
+    <text x="94" y="73">Source</text><text x="94" y="185">npm</text>
+    <text x="330" y="59">Parse + link</text><text x="330" y="85" fill="#c5afff">Typed IR</text>
+    <text x="330" y="171">Type contracts</text><text x="330" y="197" fill="#73edff">JS module graph</text>
+    <text x="579" y="73">Razor</text><text x="579" y="185">C# + runtime</text>
+    <text x="802" y="129">.NET build</text>
+    <text x="1006" y="116">Razor Class</text><text x="1006" y="142">Library</text>
+  </g>
+</svg>
