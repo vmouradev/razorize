@@ -1,49 +1,35 @@
-<h1 align="center"><img src="assets/logo.svg" alt="Razorize" width="380" /></h1>
-
-<p align="center"><strong>Converta componentes da web em bibliotecas para Blazor Server.</strong></p>
+![Razorize — Transpilador de componentes para Blazor](assets/razorize.png)
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/razorize">npm</a> ·
   <a href="#instalação">Instalação</a> ·
-  <a href="#primeiro-uso">Primeiro uso</a> ·
+  <a href="#como-funciona">Como funciona</a> ·
   <a href="#comandos">CLI</a> ·
-  <a href="#bibliotecas-testadas">Bibliotecas testadas</a> ·
-  <a href="#limites">Limites</a> ·
+  <a href="#bibliotecas-testadas">Compatibilidade</a> ·
   <a href="#documentação">Documentação</a>
 </p>
 
-O **Razorize** é um transpilador que lê pacotes npm ou código-fonte e gera uma **Razor Class Library**. Você referencia o projeto .NET no aplicativo, usa os componentes em arquivos Razor e trata os eventos em C#. A aplicação publicada dispensa Node.js e React.
+O **Razorize** converte componentes da web em uma **Razor Class Library** para Blazor Server. A ferramenta lê o código-fonte ou um pacote npm instalado, gera o projeto .NET e verifica se ele compila.
 
-<p align="center">
-  <img src="assets/exemplo.png" alt="Etiqueta, paginação e botão da Mantine em um aplicativo Blazor" width="420" />
-  <br />
-  <em>Três componentes da Mantine convertidos com o <a href="#primeiro-uso">exemplo abaixo</a>.</em>
-</p>
-
-## O que ele converte
-
-| Entrada | Tecnologias | Como funciona |
-| --- | --- | --- |
-| [Pacote npm](docs/conversao.md#converter-um-pacote-npm) | React, Vue e funções JavaScript que retornam texto | `convert --package` traduz o JavaScript publicado para C# |
-| [Código-fonte](docs/leitores.md) | React, Vue, Svelte, Angular e HTML com CSS e JavaScript | `convert` lê os arquivos da pasta e gera componentes Razor editáveis |
-
-O suporte varia conforme os recursos usados pela biblioteca. Consulte `reports/conversion.json` para identificar componentes omitidos, dependências e motivos de falha.
+Na aplicação Blazor, você usa os componentes em arquivos `.razor`, passa parâmetros e trata eventos em C#. O Node.js participa da conversão e fica fora da aplicação publicada.
 
 ## Instalação
 
-Instale o [SDK do .NET 11](https://dotnet.microsoft.com/download) e o [Node.js](https://nodejs.org) 26 com npm. O SDK compila as bibliotecas geradas.
+Instale o [Node.js 26](https://nodejs.org) com npm e o [SDK do .NET 11](https://dotnet.microsoft.com/download). O SDK é necessário para compilar a biblioteca gerada.
 
-### Instalar pelo npm
-
-O [pacote no npm](https://www.npmjs.com/package/razorize) inclui o emissor .NET e os arquivos de runtime necessários à conversão.
-
-```powershell
-npm install --global razorize
+```sh
+npm install -g razorize
 razorize version
 ```
 
-Se você gerou o pacote localmente, use `npm install --global ./razorize-0.1.0.tgz` na pasta do arquivo. Para desinstalar, execute `npm uninstall --global razorize`.
+Execute `razorize` para abrir o modo interativo ou `razorize help convert` para consultar as opções de conversão.
 
-### Instalar a partir do código-fonte
+<details>
+<summary>Instalação local e a partir do código-fonte</summary>
+
+Para instalar um arquivo gerado localmente, execute `npm install --global ./razorize-0.1.0.tgz` na pasta do arquivo. Para remover o pacote, use `npm uninstall --global razorize`.
+
+Para trabalhar no código do transpilador, clone o repositório e vincule a CLI localmente.
 
 ```powershell
 git clone https://github.com/vmouradev/razorize.git
@@ -57,86 +43,26 @@ razorize version
 
 O `npm link` disponibiliza o comando `razorize` em qualquer pasta. Para remover o vínculo, use `npm unlink --global transpiler-tsx`. No PowerShell, se a execução de scripts estiver bloqueada, use `npm.cmd` e `razorize.cmd`.
 
-## Primeiro uso
+</details>
 
-Em uma pasta vazia, instale a Mantine e converta `Badge`, `Button` e `Pagination`. A conversão também gera uma galeria para você conferir os componentes antes de integrá-los ao aplicativo.
+## Como funciona
 
-### 1. Instale a Mantine
+| Origem | Tecnologias | Conversão |
+| --- | --- | --- |
+| [Pacote npm](docs/conversao.md#converter-um-pacote-npm) | React, Vue e funções JavaScript que retornam texto | Traduz o JavaScript publicado para C# e inclui o runtime na biblioteca |
+| [Código-fonte](docs/leitores.md) | React, Vue, Svelte, Angular e HTML com CSS e JavaScript | Analisa os componentes e gera arquivos Razor editáveis |
 
-```powershell
-mkdir meu-projeto
-cd meu-projeto
-npm init -y
-npm install --ignore-scripts @mantine/core @mantine/hooks react react-dom @types/react
-cd ..
+O suporte depende dos recursos usados por cada componente. O relatório `reports/conversion.json` identifica o que foi convertido, quais dependências entraram no projeto e o motivo de cada bloqueio.
+
+## Conversão
+
+```text
+razorize convert <pasta> --out <destino> --name <Nome> [opções]
 ```
 
-### 2. Gere a biblioteca e abra a galeria
-
-```powershell
-razorize convert ./meu-projeto --package @mantine/core --provider MantineProvider --select Badge --select Button --select Pagination --out ./saida --name MantineUI
-```
-
-Use `--select` uma vez por componente. Sem esse filtro, o Razorize tenta converter todos os componentes exportados. O parâmetro `--provider` define o componente que fornece contexto aos demais.
-
-```powershell
-dotnet run --project saida/samples/Gallery
-```
-
-Abra o endereço exibido no terminal. Pressione **Ctrl+C** para encerrar a galeria e continuar na mesma pasta.
-
-### 3. Referencie a biblioteca em um aplicativo Blazor
-
-```powershell
-dotnet new blazor --interactivity Server --empty --output MeuApp
-dotnet add MeuApp reference saida/src/MantineUI/MantineUI.csproj
-```
-
-Adicione a diretiva abaixo a `MeuApp/Components/_Imports.razor`.
-
-```razor
-@using MantineUI.Components
-```
-
-Inclua a folha de estilos no `<head>` de `MeuApp/Components/App.razor`.
-
-```html
-<link rel="stylesheet" href="_content/mantine-ui/mantine-ui.css" />
-```
-
-### 4. Conecte os eventos ao código C#
-
-Substitua o conteúdo de `MeuApp/Components/Pages/Home.razor` pelo exemplo abaixo.
-
-```razor
-@page "/"
-@rendermode InteractiveServer
-
-<MantineProvider>
-    <Badge Color="red" Variant="light">Urgente</Badge>
-    <Pagination Total="10" DefaultValue="3" OnChange="(double value) => pagina = value" />
-    <Button @onclick="() => cliques++">Cliques: @cliques</Button>
-</MantineProvider>
-
-<p>Página @pagina</p>
-
-@code {
-    double pagina = 3;
-    int cliques;
-}
-```
-
-```powershell
-dotnet run --project MeuApp
-```
-
-Na página inicial, selecione outra página na barra de paginação e confira o número abaixo dos componentes. Cada clique no botão incrementa o contador.
-
-Para bibliotecas Vue que exigem um plugin, consulte [Pacotes Vue](docs/conversao.md#pacotes-vue).
+Para converter um pacote instalado na pasta de origem, informe `--package <pacote>`. Use `--select <Componente>` para limitar os componentes exportados e `--strict` para exigir a conversão completa da seleção.
 
 ## Comandos
-
-Digite `razorize` para abrir a tela interativa ou passe o comando direto.
 
 | Comando | O que faz |
 | --- | --- |
@@ -170,8 +96,7 @@ Com `--json`, ou quando a saída vai para outro programa, o resultado sai em JSO
 
 ```text
 saida/
-├── src/MantineUI/            Biblioteca Blazor
-├── samples/Gallery/          Aplicativo que mostra cada componente
+├── src/<Nome>/               Biblioteca Blazor
 ├── reports/                  O que foi convertido e o que ficou de fora
 ├── source.lock.json          Versões e hashes da conversão
 ├── README.md                 Instruções de uso da biblioteca
@@ -254,7 +179,7 @@ O código interno usa o nome `Transpiler`.
 | `src/Transpiler.Runtime` | Regras do JavaScript e do React em C# |
 | `tests` | Testes de .NET e comparações no navegador |
 
-Após a [instalação](#instalação), execute os testes na raiz do repositório.
+Após instalar a partir do código-fonte, execute os testes na raiz do repositório.
 
 ```powershell
 dotnet build Transpiler.sln -c Release
