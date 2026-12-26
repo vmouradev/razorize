@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 const line = value => String(value ?? "").replace(/\s+/g, " ").trim();
 
 export function project({ name, scope }) {
@@ -141,7 +143,7 @@ ${conversion.isDistributable ? "Todas as origens declaram uma licença reconheci
 `;
 }
 
-export function notices({ name, sources, resources, notices: texts }) {
+export function notices({ name, sources, resources, notices: texts }, razorizeFiles = []) {
   const groups = new Map();
   for (const item of [...sources, ...resources.flatMap(resource => resource.sources)]) {
     const key = JSON.stringify([item.package, item.license, item.author]);
@@ -154,5 +156,9 @@ export function notices({ name, sources, resources, notices: texts }) {
       `Author: ${line(author) || "not declared"}`, "Files:", ...[...paths].sort().map(path => "  " + path)].join("\n");
   });
   const bodies = [...texts].sort((a, b) => a.path < b.path ? -1 : 1).map(item => `${item.path}\n\n${item.text.trim()}`);
+  if (razorizeFiles.length) {
+    const license = readFileSync(new URL("../../LICENSE", import.meta.url), "utf8").trim();
+    bodies.push(`Razorize (${razorizeFiles.join(", ")})\n\n${license}`);
+  }
   return [`${name} contains material converted from the sources below.`, ...parts, ...bodies].join("\n\n" + "-".repeat(72) + "\n\n") + "\n";
 }

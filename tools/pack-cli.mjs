@@ -11,13 +11,13 @@ const stage = mkdtempSync(join(tmpdir(), "razorize-pack-"));
 const run = (command, args) => execFileSync(command, args, { cwd: root, stdio: "inherit" });
 
 try {
-  const { version, dependencies, optionalDependencies } = JSON.parse(readFileSync(join(root, cli, "package.json"), "utf8"));
+  const { version, license, dependencies, optionalDependencies } = JSON.parse(readFileSync(join(root, cli, "package.json"), "utf8"));
   const manifest = {
     name: "razorize",
     version,
     description: "Convert web UI libraries into Razor Class Libraries for Blazor Server",
     repository: "github:vmouradev/razorize",
-    license: "UNLICENSED",
+    license,
     type: "module",
     bin: { razorize: cli + "/cli.js" },
     engines: { node: ">=26" },
@@ -32,7 +32,8 @@ try {
     copyFileSync(join(root, file), target);
   }
   writeFileSync(join(stage, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
-  writeFileSync(join(stage, cli, "package.json"), JSON.stringify({ version, dependencies }) + "\n");
+  writeFileSync(join(stage, cli, "package.json"), JSON.stringify({ version, license, dependencies }) + "\n");
+  copyFileSync(join(root, "LICENSE"), join(stage, "LICENSE"));
   writeFileSync(join(stage, "rules.sha256"), rulesHash() + "\n");
   copyFileSync(join(root, "tools/npm-readme.md"), join(stage, "README.md"));
   const inspector = "tools/Transpiler.Inspect";

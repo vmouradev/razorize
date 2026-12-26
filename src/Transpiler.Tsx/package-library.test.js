@@ -231,7 +231,10 @@ test("a published package becomes a typed library that reads Blazor content", as
   assert.match(readFileSync(join(root, "out/src/Demo.Ui/Components/Meter.cs"), "utf8"), /string\? Label [\s\S]*string\? Unit [\s\S]*EventCallback<string\?> OnRead /);
   const meter = readPackageTypes(join(input, "node_modules/@acme/ui/index.d.ts")).describe("Meter");
   assert.deepEqual(meter.parameters.map(item => [item.name, item.isRequired]), [["From", false], ["SetValue", false], ["Label", true], ["Unit", false], ["OnRead", false]]);
-  assert.match(readFileSync(join(root, "out/THIRD-PARTY-NOTICES.txt"), "utf8"), /@acme\/ui@2\.1\.0[\s\S]*MIT License/);
+  const notices = readFileSync(join(root, "out/THIRD-PARTY-NOTICES.txt"), "utf8");
+  const license = readFileSync(new URL("../../LICENSE", import.meta.url), "utf8").replaceAll("\r\n", "\n").trim();
+  assert.match(notices, /@acme\/ui@2\.1\.0[\s\S]*MIT License[\s\S]*Razorize/);
+  assert.ok(notices.includes(`Razorize (Runtime/*.cs, wwwroot/script-bridge.js)\n\n${license}`));
   assert.equal(readFileSync(join(root, "out/src/Demo.Ui/wwwroot/demo-ui.css"), "utf8"), source["node_modules/@acme/ui/styles.css"]);
 
   assert.match(readFileSync(join(root, "out/src/Demo.Ui/Components/Provider.cs"), "utf8"), /is JsUndefined\) \{ _ = props\.P\("tone", Demo\.Ui\.Scripts\.Library\.For\(ScriptServices\)\.\w+\)/);

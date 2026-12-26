@@ -7,6 +7,7 @@
 </h1>
 
 <p align="center">
+  <a href="LICENSE"><img alt="Licença MIT" src="https://img.shields.io/badge/license-MIT-8054ff"></a>
   <a href="https://www.npmjs.com/package/razorize"><img alt="npm" src="https://img.shields.io/npm/v/razorize?color=8054ff"></a>
   <a href="https://nodejs.org/"><img alt="Node.js 26+" src="https://img.shields.io/badge/Node.js-26%2B-137e89"></a>
   <a href="https://dotnet.microsoft.com/download/dotnet/11.0"><img alt=".NET SDK 11" src="https://img.shields.io/badge/.NET_SDK-11-6536d3"></a>
@@ -39,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-Para fixar a versão, use `npm install -g razorize@0.1.0` ou baixe o [arquivo da versão](https://github.com/vmouradev/razorize/releases/tag/v0.1.0) e execute `npm install -g ./razorize-0.1.0.tgz`. Para remover, use `npm uninstall -g razorize`.
+Para fixar a versão, use `npm install -g razorize@0.1.1`. Para instalar um arquivo local, execute `npm install -g ./razorize-0.1.1.tgz`. Para remover, use `npm uninstall -g razorize`.
 
 ## Início rápido
 
@@ -321,6 +322,8 @@ Ao relatar problemas de conversão, inclua uma entrada mínima, o comando, o res
 
 ## Licença
 
-O repositório ainda não declara uma licença de código aberto. O [manifesto npm](tools/pack-cli.mjs) indica `UNLICENSED`. As bibliotecas de origem mantêm suas próprias licenças. Consulte `THIRD-PARTY-NOTICES.txt` e o relatório de conversão antes de redistribuir.
+O Razorize é distribuído sob a [licença MIT](LICENSE). Copyright © 2026 Victor Moura.
+
+As bibliotecas de origem mantêm suas próprias licenças. Quando a conversão inclui arquivos do runtime do Razorize, a ponte com o navegador ou o módulo de animação, a CLI acrescenta a licença MIT a `THIRD-PARTY-NOTICES.txt`. Mantenha os avisos aplicáveis junto das cópias redistribuídas e consulte o relatório de conversão.
 
 O Razorize é independente da Microsoft e das bibliotecas citadas.
