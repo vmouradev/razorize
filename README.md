@@ -7,6 +7,7 @@
 </h1>
 
 <p align="center">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-8054ff"></a>
   <a href="https://www.npmjs.com/package/razorize"><img alt="npm" src="https://img.shields.io/npm/v/razorize?color=8054ff"></a>
   <a href="https://nodejs.org/"><img alt="Node.js 26+" src="https://img.shields.io/badge/Node.js-26%2B-137e89"></a>
   <a href="https://dotnet.microsoft.com/download/dotnet/11.0"><img alt=".NET SDK 11" src="https://img.shields.io/badge/.NET_SDK-11-6536d3"></a>
@@ -39,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-For a pinned install, use `npm install -g razorize@0.1.0` or download the [release archive](https://github.com/vmouradev/razorize/releases/tag/v0.1.0) and run `npm install -g ./razorize-0.1.0.tgz`. Remove either install with `npm uninstall -g razorize`.
+For a pinned install, use `npm install -g razorize@0.1.1`. To install a local archive, run `npm install -g ./razorize-0.1.1.tgz`. Remove either install with `npm uninstall -g razorize`.
 
 ## Quick start
 
@@ -321,6 +322,8 @@ For conversion issues, include a minimal input, the command, expected output and
 
 ## License
 
-The repository has no declared open-source license. The [npm manifest](tools/pack-cli.mjs) specifies `UNLICENSED`. Source libraries retain their own license terms. Review `THIRD-PARTY-NOTICES.txt` and the conversion report before redistribution.
+Razorize is licensed under the [MIT License](LICENSE). Copyright © 2026 Victor Moura.
+
+Source libraries retain their own license terms. When a conversion includes Razorize runtime files, the browser bridge or the motion module, the CLI adds the MIT notice to `THIRD-PARTY-NOTICES.txt`. Keep the applicable notices with redistributed copies and review the conversion report.
 
 Razorize is independent of Microsoft and the libraries listed here.

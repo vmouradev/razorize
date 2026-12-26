@@ -313,7 +313,7 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };
   for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, converted.map(item => item.model), provider)]]) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
-  write("THIRD-PARTY-NOTICES.txt", notices(context));
+  write("THIRD-PARTY-NOTICES.txt", notices(context, ["Runtime/*.cs", "wwwroot/script-bridge.js"]));
   write("reports/conversion.json", json(conversion));
   write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
   const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));

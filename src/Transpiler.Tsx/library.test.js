@@ -137,9 +137,12 @@ test("animations use a local module, keep their names isolated and are refused w
   assert.match(read(output, "Components/Still.razor"), /animation: minha-ui-spin 2s; color: red/);
   assert.match(read(output, "Components/Active.razor"), /"import", "\.\/_content\/minha-ui\/motion\.js"/);
   assert.match(read(output, "wwwroot/motion.js"), /export function animate/);
+  const license = readFileSync(new URL("../../LICENSE", import.meta.url), "utf8").replaceAll("\r\n", "\n").trim();
+  assert.ok(readFileSync(join(output, "THIRD-PARTY-NOTICES.txt"), "utf8").includes(`Razorize (wwwroot/motion.js)\n\n${license}`));
 
   const restricted = await convertLibrary(source, { output: plain, name: "MinhaUI", isScriptAllowed: false, compile: approve });
   assert.equal(restricted.exitCode, 2);
+  assert.doesNotMatch(readFileSync(join(plain, "THIRD-PARTY-NOTICES.txt"), "utf8"), /Razorize \(wwwroot\/motion\.js\)/);
   assert.deepEqual(restricted.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code }) => code)]),
     [["Active", "blocked", ["script-required"]], ["Still", "complete", []]]);
   assert.equal(existsSync(join(plain, "src/MinhaUI/wwwroot/motion.js")), false);

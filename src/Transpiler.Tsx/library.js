@@ -390,7 +390,8 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   const library = `src/${name}/`;
   for (const { relativePath, content } of emitted.files) write(`${library}Components/${relativePath}`, content);
   if (converted.style) write(`${library}wwwroot/${scope}.css`, converted.style.css);
-  if (emitted.files.some(({ content }) => content.includes(`/${motionFile}"`))) {
+  const hasMotion = emitted.files.some(({ content }) => content.includes(`/${motionFile}"`));
+  if (hasMotion) {
     write(`${library}wwwroot/${motionFile}`, readFileSync(new URL(motionFile, import.meta.url), "utf8"));
   }
   for (const item of converted.resources) {
@@ -412,7 +413,7 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   write(`${library}${name}.csproj`, project(context));
   for (const [path, content] of gallery(context)) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
-  write("THIRD-PARTY-NOTICES.txt", notices(context));
+  write("THIRD-PARTY-NOTICES.txt", notices(context, hasMotion ? [`wwwroot/${motionFile}`] : []));
   write("reports/conversion.json", json(conversion));
   write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
 
