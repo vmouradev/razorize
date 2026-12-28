@@ -15,7 +15,7 @@ node src/Transpiler.Tsx/cli.js convert ./minha-biblioteca --out ./saida --name M
 
 A saída contém o projeto em `src/MinhaUI`, um consumidor de exemplo em `samples/Gallery`, `THIRD-PARTY-NOTICES.txt`, relatórios e `source.lock.json`, com os hashes da entrada, das regras e dos arquivos gerados. O nome define o namespace `MinhaUI.Components` e o escopo `minha-ui`. A biblioteca gerada não depende de Node nem de React.
 
-O comando compila tudo em uma pasta temporária, sem acessar a rede, e só então copia os arquivos para o destino. Se a compilação ou a cópia falhar, a versão anterior permanece. Arquivos que não vieram do conversor são preservados. Se um arquivo gerado foi editado, ou se um arquivo manual ocupa o mesmo caminho, a conversão para e informa `edited-file` ou `manual-file`. Arquivos gerados que deixaram de existir na origem são removidos quando não foram editados.
+O comando compila tudo em uma pasta temporária e só então copia os arquivos para o destino. A compilação aceita apenas pacotes `Microsoft.*` do nuget.org. Depois da primeira conversão, eles vêm do cache do NuGet. Se a compilação ou a cópia falhar, a versão anterior permanece. Arquivos que não vieram do conversor são preservados. Se um arquivo gerado foi editado, ou se um arquivo manual ocupa o mesmo caminho, a conversão para e informa `edited-file` ou `manual-file`. Arquivos gerados que deixaram de existir na origem são removidos quando não foram editados.
 
 O código de saída é 0 para conversão completa, 1 para falha de entrada, ferramenta ou conflito e 2 para cobertura incompleta. Com cobertura incompleta, somente os componentes convertidos entram na biblioteca, e `reports/conversion.json` lista os demais exports com o motivo. Pendências de licença não mudam o código de saída, mas deixam `isDistributable` falso.
 
@@ -68,7 +68,7 @@ Durante a gravação, as cópias da versão anterior ficam em `.transpiler-updat
 
 Componentes podem usar outros definidos em arquivos diferentes da mesma biblioteca, inclusive por reexports, aliases de `tsconfig.json` e `export default`. Se um deles for bloqueado, os que dependem dele recebem `blocked-component`. Continuam bloqueados por `external-component` os componentes de pacotes ausentes, os usados por namespace, como `<UI.Button>`, e os que fazem parte de um ciclo de imports entre arquivos. Um componente interno, que não é exportado pela entrada, também é gerado quando outro precisa dele.
 
-O projeto gerado referencia `Microsoft.AspNetCore.App` e não funciona em Blazor WebAssembly.
+A biblioteca gerada usa `net10.0` e o pacote `Microsoft.AspNetCore.Components.Web`. Ela funciona em Blazor Server e Blazor WebAssembly, em aplicativos .NET 10 ou .NET 11. A galeria de exemplo usa Blazor Server em `net11.0`.
 
 ## Converter um pacote npm
 

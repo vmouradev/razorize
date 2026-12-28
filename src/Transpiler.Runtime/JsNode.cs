@@ -61,7 +61,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         }
     }
 
-    void Redraw() => _ = InvokeAsync(() =>
+    void Redraw() => JsHost.Outside(() => _ = InvokeAsync(() =>
     {
         try
         {
@@ -71,7 +71,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         {
             host?.Redraw(-1);
         }
-    });
+    }));
 
     public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Type)), Type) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Props)), Props)
         && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? JsCell.Spread(Scope, Path) : base.SetParametersAsync(parameters);
@@ -193,7 +193,7 @@ public sealed class JsNode : ComponentBase, IDisposable
             return;
         }
 
-        _ = InvokeAsync(() => DispatchExceptionAsync(error));
+        JsHost.Outside(() => _ = InvokeAsync(() => DispatchExceptionAsync(error)));
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

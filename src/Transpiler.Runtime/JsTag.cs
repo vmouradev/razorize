@@ -187,7 +187,7 @@ public sealed class JsTag : ComponentBase, IDisposable
         }
         else
         {
-            _ = InvokeAsync(() => DispatchExceptionAsync(error));
+            JsHost.Outside(() => _ = InvokeAsync(() => DispatchExceptionAsync(error)));
         }
     }
 

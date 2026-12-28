@@ -478,9 +478,9 @@ export function connect(host, events) {
       const late = setTimeout(done, 1000);
       requestAnimationFrame(() => { clearTimeout(late); done(); });
     }),
-    run: (operations, turn) => {
+    run: (operations, turn, isDirect) => {
       if (turn !== current) [current, opened] = [turn, arrival];
-      return carry(run(operations));
+      return isDirect ? run(operations) ?? null : carry(run(operations));
     }
   };
 

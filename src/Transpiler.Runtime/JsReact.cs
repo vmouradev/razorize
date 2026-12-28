@@ -133,6 +133,13 @@ public static class JsReact
     [ThreadStatic] static bool isRooted;
     public static bool IsInteractive => isRooted || current is { IsConnected: true } || JsHost.Draft is not null;
 
+    internal static Action Detach()
+    {
+        (JsNode? node, bool isInteractive) = (current, isRooted);
+        (current, isRooted) = (null, false);
+        return () => (current, isRooted) = (node, isInteractive);
+    }
+
     internal static T Root<T>(bool isInteractive, Func<T> body)
     {
         bool outer = isRooted;

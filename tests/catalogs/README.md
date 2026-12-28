@@ -18,7 +18,7 @@ npm run build
 npm run compare
 ```
 
-O comando `npm test` inclui `npm run test:script`. Essa etapa executa em série os testes de scripts, efeitos, classes, datas e eventos do navegador para evitar compilações simultâneas do mesmo projeto .NET.
+O comando `npm test` inclui `npm run test:script`. Essa etapa executa em série os testes de scripts, efeitos, classes, datas e eventos do navegador para evitar compilações simultâneas do mesmo projeto .NET. Em seguida, `npm run test:wasm` repete os testes de efeitos, classes, datas e eventos em um aplicativo Blazor WebAssembly `net10.0` publicado.
 
 A instalação inicial obtém os pacotes e o Chromium. Com os artefatos já em cache, use `npm ci --offline --ignore-scripts --no-audit --no-fund` e reutilize a revisão instalada do navegador. As dependências dos catálogos ficam separadas das dependências do leitor TSX.
 

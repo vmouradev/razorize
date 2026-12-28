@@ -20,6 +20,9 @@ public sealed class JsHost
     [ThreadStatic] static JsHost? current;
     [ThreadStatic] static JsWorker? drafting;
     [ThreadStatic] static JsHost? draft;
+
+    internal static readonly bool IsDirect = OperatingSystem.IsBrowser();
+    readonly List<Action> later = [];
     readonly List<Action> postponed = [];
     const int pausedLimit = 8;
     int paused;
@@ -93,8 +96,76 @@ public sealed class JsHost
     public JsZone? Zone => field ??= Browser == this ? JsZone.Read(Ask(new("zone", "", "", [], true))) : null;
     public static JsHost? For(IServiceProvider services) => services.GetService(typeof(IJSRuntime)) is IJSRuntime runtime ? hosts.GetValue(runtime, key => new JsHost(key)) : null;
 
+    internal static void Outside(Action action)
+    {
+        if (IsDirect && current is { } own)
+        {
+            own.later.Add(action);
+        }
+        else
+        {
+            action();
+        }
+    }
+
+    void Between()
+    {
+        while (later.Count > 0)
+        {
+            List<Action> items = [.. later];
+            later.Clear();
+            items.ForEach(item => item());
+        }
+    }
+
+    JsonElement Pause()
+    {
+        if (!IsDirect)
+        {
+            return worker!.Pause();
+        }
+
+        (JsHost? own, JsHost? other) = (current, draft);
+        (List<JsOperation> batch, List<Func<Task>> callbacks) = (operations, deferred);
+        (current, draft) = (null, null);
+        Action[] restore = [JsTasks.Detach(), JsReact.Detach(), JsRender.Detach(), JsEvents.Detach()];
+        try
+        {
+            moved = Environment.TickCount64;
+            (operations, deferred) = ([], []);
+            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true);
+            Between();
+            return response;
+        }
+        finally
+        {
+            (operations, deferred) = ([], callbacks);
+            foreach (Action item in restore)
+            {
+                item();
+            }
+
+            (current, draft) = (own, other);
+        }
+    }
+
     internal static JsHost Await()
     {
+        if (IsDirect)
+        {
+            if (draft is not { IsReady: true } ready)
+            {
+                throw new JsPending();
+            }
+
+            if (!ready.isHandling)
+            {
+                ready.turns++;
+            }
+
+            return Take(ready);
+        }
+
         if (draft is not { } own || (own.Loading > 0 && !own.tail.IsCompleted))
         {
             throw new JsPending();
@@ -102,6 +173,11 @@ public sealed class JsHost
 
         _ = drafting!.Pause();
         _ = Interlocked.Decrement(ref own.paused);
+        return Take(own);
+    }
+
+    static JsHost Take(JsHost own)
+    {
         (current, draft) = (own, null);
         own.reads.Forget();
         _ = JsReact.Run(null, () =>
@@ -114,9 +190,11 @@ public sealed class JsHost
 
     internal void Postpone(Action action) => postponed.Add(action);
 
+    bool IsReady => bridge is not null && Loading == 0 && tail.IsCompleted;
+
     internal JsWorker? Compute(Action body)
     {
-        if (Volatile.Read(ref paused) >= pausedLimit)
+        if (Volatile.Read(ref paused) >= pausedLimit || (IsDirect && !IsReady))
         {
             throw new JsPending();
         }
@@ -128,6 +206,19 @@ public sealed class JsHost
             try { JsTasks.Run(body); } finally { (draft, drafting, current) = (null, null, null); }
         });
         bool isPaused = own.Step();
+        if (IsDirect)
+        {
+            if (operations.Count > 0)
+            {
+                _ = Pause();
+            }
+
+            Between();
+            List<Func<Task>> callbacks = deferred;
+            deferred = [];
+            callbacks.ForEach(callback => _ = callback());
+        }
+
         List<Action> actions = [.. postponed];
         postponed.Clear();
         try
@@ -275,6 +366,11 @@ public sealed class JsHost
         TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
         tail = turn.Task;
         await previous;
+        if (IsDirect)
+        {
+            await Task.Yield();
+        }
+
         try
         {
             using JsWorker own = start();
@@ -314,6 +410,7 @@ public sealed class JsHost
             callbacks = deferred;
             deferred = [];
             turn.SetResult();
+            Between();
         }
 
         foreach (Func<Task> callback in callbacks)
@@ -521,7 +618,7 @@ public sealed class JsHost
     {
         reads.Track(operation.Kind, operation.Name);
         operations.Add(operation);
-        JsonElement response = worker!.Pause();
+        JsonElement response = Pause();
         return response.ValueKind == JsonValueKind.Object && response.TryGetProperty("e", out JsonElement message) ? throw Js.Error(message.GetString()!) : Unpack(response, operation);
     }
 
@@ -534,7 +631,7 @@ public sealed class JsHost
     JsonElement Ask(JsOperation operation)
     {
         operations.Add(operation);
-        JsonElement response = worker!.Pause();
+        JsonElement response = Pause();
         return response.ValueKind == JsonValueKind.Object && response.TryGetProperty("e", out JsonElement message) ? throw Js.Thrown(Js.NewError("RangeError", message.GetString()!)) : response;
     }
 
@@ -586,7 +683,7 @@ public sealed class JsHost
         }
 
         operations.Add(new("scan", target.Id, key, [reads.Plan(target, key)], true));
-        JsonElement response = worker!.Pause();
+        JsonElement response = Pause();
         if (response.TryGetProperty("e", out JsonElement message))
         {
             throw Js.Error(message.GetString()!);
@@ -1073,7 +1170,11 @@ public sealed class JsHost
 
     void Post(SendOrPostCallback body)
     {
-        if (context is null)
+        if (IsDirect)
+        {
+            _ = ThreadPool.QueueUserWorkItem(_ => body(null));
+        }
+        else if (context is null)
         {
             body(null);
         }
@@ -1113,7 +1214,7 @@ public sealed class JsHost
         }
 
         TaskCompletionSource done = new();
-        if (SynchronizationContext.Current is null)
+        if (!IsDirect && SynchronizationContext.Current is null)
         {
             Post(_ => Run());
         }
@@ -1386,6 +1487,11 @@ sealed class JsWorker : IDisposable
 
     public static JsWorker Start(Action body)
     {
+        if (JsHost.IsDirect)
+        {
+            return new() { body = body };
+        }
+
         if (!idle.TryPop(out JsWorker? worker))
         {
             worker = new JsWorker();
@@ -1424,6 +1530,20 @@ sealed class JsWorker : IDisposable
 
     public bool Step()
     {
+        if (JsHost.IsDirect)
+        {
+            try
+            {
+                body!();
+            }
+            catch (Exception error)
+            {
+                Error = ExceptionDispatchInfo.Capture(error);
+            }
+
+            return false;
+        }
+
         _ = resume.Release();
         paused.Wait();
         return isWaiting;
@@ -1448,6 +1568,11 @@ sealed class JsWorker : IDisposable
         }
 
         (body, context) = (null, null);
+        if (JsHost.IsDirect)
+        {
+            return;
+        }
+
         idle.Push(this);
     }
 }

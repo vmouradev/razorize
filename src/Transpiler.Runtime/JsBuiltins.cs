@@ -280,6 +280,7 @@ public static partial class Js
                 string pad = string.Concat(Enumerable.Repeat(fill, missing / fill.Length + 1))[..missing];
                 return name == "padStart" ? pad + text : text + pad;
             case "repeat": return string.Concat(Enumerable.Repeat(text, (int)ToNumber(first)));
+            case "normalize" when OperatingSystem.IsBrowser(): return JsText.Normalize(text, first is JsUndefined ? "NFC" : Str(first));
             case "normalize": return text.Normalize(Str(first) switch { "NFD" => NormalizationForm.FormD, "NFKC" => NormalizationForm.FormKC, "NFKD" => NormalizationForm.FormKD, _ => NormalizationForm.FormC });
             case "concat": return text + string.Concat(args.Select(Str));
             case "localeCompare": return (double)Math.Sign(CultureInfo.CurrentCulture.CompareInfo.Compare(text, Str(first)));

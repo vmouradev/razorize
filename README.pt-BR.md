@@ -7,6 +7,7 @@
 </h1>
 
 <p align="center">
+  <a href="LICENSE"><img alt="Licença MIT" src="https://img.shields.io/badge/license-MIT-8054ff"></a>
   <a href="https://www.npmjs.com/package/razorize"><img alt="npm" src="https://img.shields.io/npm/v/razorize?color=8054ff"></a>
   <a href="https://nodejs.org/"><img alt="Node.js 26+" src="https://img.shields.io/badge/Node.js-26%2B-137e89"></a>
   <a href="https://dotnet.microsoft.com/download/dotnet/11.0"><img alt=".NET SDK 11" src="https://img.shields.io/badge/.NET_SDK-11-6536d3"></a>
@@ -16,7 +17,7 @@
 
 ## O que é o Razorize?
 
-O **Razorize** é um transpilador de linha de comando que transforma componentes de interface da web em uma **Razor Class Library** para Blazor Server. Informe uma pasta de código-fonte ou um pacote npm instalado. Referencie o projeto .NET gerado, passe parâmetros em Razor e trate eventos em C#.
+O **Razorize** é um transpilador de linha de comando que transforma componentes de interface da web em uma **Razor Class Library** para Blazor Server e Blazor WebAssembly. Informe uma pasta de código-fonte ou um pacote npm instalado. Referencie o projeto .NET gerado, passe parâmetros em Razor e trate eventos em C#.
 
 Os leitores de código-fonte compartilham uma representação intermediária (IR) tipada. Pacotes publicados seguem um caminho próprio de tradução de JavaScript para C#. Ambos geram uma biblioteca e um relatório que identifica os componentes incompatíveis.
 
@@ -32,14 +33,14 @@ Um sistema de design pode já ter uma implementação em React ou Vue. Com o Raz
 
 ## Instalação
 
-Instale o [Node.js 26 ou superior](https://nodejs.org/) com npm e o [SDK do .NET 11](https://dotnet.microsoft.com/download/dotnet/11.0). O pacote npm inclui o emissor. O SDK compila os projetos gerados.
+Instale o [Node.js 26 ou superior](https://nodejs.org/) com npm e o [SDK do .NET 11](https://dotnet.microsoft.com/download/dotnet/11.0). O pacote npm inclui o emissor. O SDK compila os projetos gerados e baixa do nuget.org os pacotes `Microsoft.*` necessários. A biblioteca usa .NET 10 e também funciona em aplicativos .NET 11.
 
 ```sh
 npm install -g razorize
 razorize version
 ```
 
-Para fixar a versão, use `npm install -g razorize@0.1.0` ou baixe o [arquivo da versão](https://github.com/vmouradev/razorize/releases/tag/v0.1.0) e execute `npm install -g ./razorize-0.1.0.tgz`. Para remover, use `npm uninstall -g razorize`.
+Para fixar a versão, use `npm install -g razorize@0.2.0`. Para instalar um arquivo local, execute `npm install -g ./razorize-0.2.0.tgz`. Para remover, use `npm uninstall -g razorize`.
 
 ## Início rápido
 
@@ -277,10 +278,10 @@ O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe 
 
 ## Limitações atuais
 
-- O destino interativo é o Blazor Server. Blazor WebAssembly está fora da matriz de suporte atual.
+- No Blazor WebAssembly, a suíte de navegador cobre pacotes React no Chromium com um aplicativo .NET 10 publicado. AOT, threads do WebAssembly e outros navegadores não foram verificados. O `razorize verify` e a galeria gerada usam o Blazor Server.
 - Cada leitor cobre um subconjunto do framework. O tradutor de pacotes tem lacunas como decorators e classes derivadas de tipos do navegador, como `HTMLElement`. A expressão “web components” da capa tem sentido amplo. Custom Elements não têm contrato de pacote implementado.
-- A comunicação com o servidor afeta eventos de ponteiro e leituras de layout. Um `preventDefault` condicional pode chegar após a ação padrão do navegador.
-- Quando oito renderizações estão pausadas em um [host](src/Transpiler.Runtime/JsHost.cs), as próximas entram na fila antes de iniciar o corpo do componente. Isso pode atrasar a exibição sob carga.
+- No Blazor Server, a comunicação com o servidor afeta eventos de ponteiro e leituras de layout. Um `preventDefault` condicional pode chegar após a ação padrão do navegador.
+- No Blazor Server, quando oito renderizações estão pausadas em um [host](src/Transpiler.Runtime/JsHost.cs), as próximas entram na fila antes de iniciar o corpo do componente. Isso pode atrasar a exibição sob carga.
 
 ## Próximos passos
 
@@ -321,6 +322,8 @@ Ao relatar problemas de conversão, inclua uma entrada mínima, o comando, o res
 
 ## Licença
 
-O repositório ainda não declara uma licença de código aberto. O [manifesto npm](tools/pack-cli.mjs) indica `UNLICENSED`. As bibliotecas de origem mantêm suas próprias licenças. Consulte `THIRD-PARTY-NOTICES.txt` e o relatório de conversão antes de redistribuir.
+O Razorize é distribuído sob a [licença MIT](LICENSE). Copyright © 2026 Victor Moura.
+
+As bibliotecas de origem mantêm suas próprias licenças. Quando a conversão inclui arquivos do runtime do Razorize, a ponte com o navegador ou o módulo de animação, a CLI acrescenta a licença MIT a `THIRD-PARTY-NOTICES.txt`. Mantenha os avisos aplicáveis junto das cópias redistribuídas e consulte o relatório de conversão.
 
 O Razorize é independente da Microsoft e das bibliotecas citadas.

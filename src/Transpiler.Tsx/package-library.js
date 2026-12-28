@@ -309,11 +309,11 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("_content/Transpiler.Runtime/", `_content/${scope}/`).replaceAll("Transpiler.Runtime", name + ".Runtime"));
   write(`${library}wwwroot/script-bridge.js`, readFileSync(join(runtime, "wwwroot/script-bridge.js"), "utf8"));
   if (css) write(`${library}wwwroot/${scope}.css`, css);
-  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <RunAnalyzers>false</RunAnalyzers>\n    <NoWarn>$(NoWarn);CS0108;CS0162;CS0164;CS0168;CS0219;CS1717;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
+  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n    <RunAnalyzers>false</RunAnalyzers>\n    <NoWarn>$(NoWarn);CS0108;CS0162;CS0164;CS0168;CS0219;CS1717;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
   const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };
   for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, converted.map(item => item.model), provider)]]) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
-  write("THIRD-PARTY-NOTICES.txt", notices(context));
+  write("THIRD-PARTY-NOTICES.txt", notices(context, ["Runtime/*.cs", "wwwroot/script-bridge.js"]));
   write("reports/conversion.json", json(conversion));
   write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
   const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));

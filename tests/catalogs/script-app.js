@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js";
 
 const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
+const isWasm = process.env.BLAZOR_HOST === "wasm";
 const hosts = {
   App: id => `public sealed class Host : JsComponent
 {
@@ -43,7 +44,8 @@ const originals = {
   toggle: `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; let root; document.getElementById("alternar").onclick = () => { if (root) { root.unmount(); root = undefined; } else { root = createRoot(document.getElementById("root")); root.render(jsx(App, {})); } };`,
   mount: `import { mount } from "./components.mjs"; const clean = mount(document.getElementById("root")); document.getElementById("fechar").onclick = () => { clean?.(); document.getElementById("root").remove(); };`
 };
-const program = host => `using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;
+const usings = "using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;";
+const program = host => `${usings}
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseStaticWebAssets();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
@@ -62,6 +64,33 @@ app.Run();
 }
 ${host}`;
 
+const wasmProgram = host => `${usings} using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
+var builder = WebAssemblyHostBuilder.CreateDefault(args);
+builder.RootComponents.Add<Host>("body");
+await builder.Build().RunAsync();
+${host}`;
+const wasmProject = `<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><WasmFingerprintAssets>false</WasmFingerprintAssets><CompressionEnabled>false</CompressionEnabled>
+<EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
+<ItemGroup><PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" /><ProjectReference Include="${runtime}" /></ItemGroup></Project>`;
+const wasmPage = '<!DOCTYPE html><html><head><base href="/" /></head><body><script src="_framework/blazor.webassembly.js"></script></body></html>';
+const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
+
+async function serve(root) {
+  const server = createServer((request, response) => {
+    const path = request.url === "/" ? "index.html" : request.url.split("?")[0];
+    try {
+      const content = readFileSync(join(root, path));
+      response.setHeader("content-type", types[extname(path)] ?? "application/octet-stream");
+      response.end(content);
+    } catch {
+      response.statusCode = 404;
+      response.end();
+    }
+  });
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  return server;
+}
+
 // "App" is a React component. "toggle" opens and closes it from the page. "mount" is any function that fills an element, so its framework is translated too.
 export async function openApp(t, name, source, kind = "App") {
   mkdirSync(join(import.meta.dirname, "artifacts"), { recursive: true });
@@ -75,16 +104,27 @@ export async function openApp(t, name, source, kind = "App") {
   const entry = translator.add(file, kind === "toggle" ? "App" : kind);
   assert.deepEqual(translator.reach(entry).flatMap(item => item.issues), []);
   writeFileSync(join(root, "Library.g.cs"), translator.emit("Generated", "Library"));
-  writeFileSync(join(root, "Program.cs"), program(hosts[kind](entry.id)));
-  writeFileSync(join(root, "App.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultContentItems>false</EnableDefaultContentItems><RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
+  if (isWasm) {
+    mkdirSync(join(root, "wwwroot"));
+    writeFileSync(join(root, "wwwroot/index.html"), wasmPage);
+  }
+  writeFileSync(join(root, "Program.cs"), (isWasm ? wasmProgram : program)(hosts[kind](entry.id)));
+  writeFileSync(join(root, "App.csproj"), isWasm ? wasmProject : `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultContentItems>false</EnableDefaultContentItems><RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
 <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
 <ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
-  const compiled = spawnSync("dotnet", ["build", root, "-c", "Release", "-v", "q", "--nologo"], { encoding: "utf8", windowsHide: true });
+  const compiled = spawnSync("dotnet", [isWasm ? "publish" : "build", root, "-c", "Release", "-v", "q", "--nologo"], { encoding: "utf8", windowsHide: true });
   assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
   const bundle = (await build({ entryPoints: [join(root, "react.mjs")], bundle: true, write: false, minify: true, define: { "process.env.NODE_ENV": '"production"' }, logLevel: "error" })).outputFiles[0].text;
   const server = createServer((request, response) => { response.setHeader("content-type", request.url === "/" ? "text/html" : "text/javascript"); response.end(request.url === "/" ? `<!DOCTYPE html><html><body>${{ mount: "<button id=fechar></button>", toggle: "<button id=alternar></button>" }[kind] ?? ""}<div id="root"></div><script src="react.js"></script></body></html>` : bundle); });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   closing.push(() => { server.closeAllConnections(); server.close(); });
+  if (isWasm) {
+    const files = await serve(join(root, "bin/Release/net10.0/publish/wwwroot"));
+    closing.push(() => { files.closeAllConnections(); files.close(); });
+    const browser = await chromium.launch();
+    closing.push(() => browser.close());
+    return { react: `http://127.0.0.1:${server.address().port}/`, address: `http://127.0.0.1:${files.address().port}/`, browser, output: () => "" };
+  }
   const app = spawn("dotnet", [join(root, "bin/Release/net11.0/App.dll"), "--urls", "http://127.0.0.1:0"], { cwd: root, windowsHide: true });
   closing.push(() => app.exitCode !== null || new Promise(done => { app.once("exit", done); app.kill(); }));
   let output = "";

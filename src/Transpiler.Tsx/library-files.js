@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
+
 const line = value => String(value ?? "").replace(/\s+/g, " ").trim();
 
 export function project({ name, scope }) {
   return `<Project Sdk="Microsoft.NET.Sdk.Razor">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>${name}</AssemblyName>
@@ -12,7 +14,7 @@ export function project({ name, scope }) {
   </PropertyGroup>
 
   <ItemGroup>
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.16" />
   </ItemGroup>
 </Project>
 `;
@@ -118,7 +120,7 @@ Carregue o tema no \`<head>\` da página.
 <link rel="stylesheet" href="_content/${scope}/${scope}.css" />
 \`\`\`
 ` : ""}
-Componentes com eventos ou estado precisam de um modo de renderização interativo no servidor. O projeto referencia \`Microsoft.AspNetCore.App\` e por isso não pode ser usado em Blazor WebAssembly.
+A biblioteca usa \`net10.0\` e funciona em Blazor Server e Blazor WebAssembly. Componentes com eventos ou estado precisam de um modo de renderização interativo.
 
 Para ver os componentes, execute \`dotnet run --project samples/Gallery\`.
 
@@ -141,7 +143,7 @@ ${conversion.isDistributable ? "Todas as origens declaram uma licença reconheci
 `;
 }
 
-export function notices({ name, sources, resources, notices: texts }) {
+export function notices({ name, sources, resources, notices: texts }, razorizeFiles = []) {
   const groups = new Map();
   for (const item of [...sources, ...resources.flatMap(resource => resource.sources)]) {
     const key = JSON.stringify([item.package, item.license, item.author]);
@@ -154,5 +156,9 @@ export function notices({ name, sources, resources, notices: texts }) {
       `Author: ${line(author) || "not declared"}`, "Files:", ...[...paths].sort().map(path => "  " + path)].join("\n");
   });
   const bodies = [...texts].sort((a, b) => a.path < b.path ? -1 : 1).map(item => `${item.path}\n\n${item.text.trim()}`);
+  if (razorizeFiles.length) {
+    const license = readFileSync(new URL("../../LICENSE", import.meta.url), "utf8").trim();
+    bodies.push(`Razorize (${razorizeFiles.join(", ")})\n\n${license}`);
+  }
   return [`${name} contains material converted from the sources below.`, ...parts, ...bodies].join("\n\n" + "-".repeat(72) + "\n\n") + "\n";
 }
