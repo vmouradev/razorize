@@ -7,6 +7,13 @@ public static class JsTasks
     [ThreadStatic] static Queue<Action>? current;
     [ThreadStatic] static List<JsPromise>? failures;
 
+    internal static Action Detach()
+    {
+        (Queue<Action>? outer, List<JsPromise>? known) = (current, failures);
+        (current, failures) = (null, null);
+        return () => (current, failures) = (outer, known);
+    }
+
     public static void Run(Action body)
     {
         (Queue<Action>? outer, List<JsPromise>? known) = (current, failures);

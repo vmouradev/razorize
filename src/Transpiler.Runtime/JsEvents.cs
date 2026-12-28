@@ -77,6 +77,13 @@ public static class JsEvents
         "onPointerDown", "onPointerUp", "onPointerMove", "onPointerEnter", "onPointerLeave", "onPointerOver", "onPointerOut", "onPointerCancel", "onScroll", "onLoad", "onError", "onToggle", "onTransitionRun", "onTransitionStart", "onTransitionCancel", "onTransitionEnd", "onAnimationStart", "onAnimationIteration", "onAnimationEnd"];
     [ThreadStatic] static List<Task>? pending;
 
+    internal static Action Detach()
+    {
+        List<Task>? outer = pending;
+        pending = null;
+        return () => pending = outer;
+    }
+
     public static void Track(Func<Task> callback)
     {
         if (JsHost.Current is { } host)

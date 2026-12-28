@@ -77,7 +77,7 @@ public abstract class JsComponent : ComponentBase, IDisposable
     }
 
     internal JsTurn? Unsettled(JsHost own) => !IsDisposed ? null : turn is { IsEnded: false } ? turn : Volatile.Read(ref entering) > 0 ? own.OpenTurn() : null;
-    internal void Refresh() => _ = InvokeAsync(StateHasChanged);
+    internal void Refresh() => JsHost.Outside(() => _ = InvokeAsync(StateHasChanged));
 
     public virtual void Dispose()
     {

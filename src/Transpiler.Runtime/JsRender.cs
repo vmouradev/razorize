@@ -18,6 +18,13 @@ public static class JsRender
     [ThreadStatic] static string? path;
     [ThreadStatic] static int position;
 
+    internal static Action Detach()
+    {
+        (string? outer, int count) = (path, position);
+        (path, position) = (null, 0);
+        return () => (path, position) = (outer, count);
+    }
+
     public static void Within(string level, Action body)
     {
         (string? outer, int count) = (path, position);
