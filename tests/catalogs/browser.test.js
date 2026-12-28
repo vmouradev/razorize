@@ -314,6 +314,30 @@ export const App = () => {
   assert.ok(actual.messages < 40, "messages: " + actual.messages);
 });
 
+test("a long answer and compatible text forms match the original", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "long-answer", `
+import { useEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export const App = () => {
+  const box = useRef(null), [result, setResult] = useState("");
+  useEffect(() => {
+    const text = "\\u00e9a".repeat(100000);
+    box.current.textContent = text;
+    const read = box.current.textContent;
+    setResult([read.length, read === text, "\\ufb01\\u2460".normalize("NFKC"), "\\ufb01".normalize("NFKD"), "e\\u0301".normalize().length].join());
+  }, []);
+  return jsxs("main", { children: [jsx("p", { ref: box }), jsx("output", { children: result })] });
+};
+`.trim());
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForFunction(() => document.querySelector("output")?.textContent, null, { timeout: 30000 }).catch(() => {});
+    assert.equal(await page.locator("output").textContent(), "200000,true,fi1,fi,1", output());
+    await page.close();
+  }
+});
+
 test("useId is stable within a page and independent across browser sessions", { timeout: 180000 }, async t => {
   const source = `import { useId, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
