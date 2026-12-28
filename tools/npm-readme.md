@@ -1,6 +1,6 @@
 # Razorize
 
-Converta pacotes npm ou código-fonte em bibliotecas de componentes para Blazor Server.
+Converta pacotes npm ou código-fonte em bibliotecas de componentes para Blazor Server e Blazor WebAssembly.
 Instale o SDK do .NET 11 e o Node.js 26 ou superior.
 
 ```sh

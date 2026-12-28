@@ -37,6 +37,16 @@ Os nomes do navegador aceitos vêm das definições que acompanham o TypeScript.
 
 Depois da renderização, `JsHost` executa em C# os efeitos, os `ref` e os handlers. O acesso a `document`, `window` e aos elementos passa pelo módulo `script-bridge.js`: cada leitura espera a resposta do navegador, e as escritas seguidas são enviadas juntas. A execução só começa com a página interativa. Na pré-renderização, nenhum efeito é executado.
 
+### Blazor Server e Blazor WebAssembly
+
+No Blazor Server, a resposta do navegador chega pela conexão. O script roda em uma thread própria, que fica pausada até a resposta. No Blazor WebAssembly há uma única thread, então `JsHost` chama o navegador diretamente e recebe a resposta na mesma chamada, sem criar threads.
+
+Durante essa chamada, o navegador pode disparar eventos e o Blazor pode desenhar outros componentes. O estado do script em espera fica guardado até a chamada terminar. Uma renderização só começa quando a ponte com o navegador está pronta e nenhum outro script está em execução. Assim, ela não é interrompida no meio.
+
+As observações abaixo sobre conexão, latência e limite de renderizações pausadas valem para o Blazor Server.
+
+### Comportamento
+
 - Efeitos, limpezas e `ref` seguem a ordem do React. A limpeza de um componente removido pode ocorrer antes das limpezas dos componentes que continuam na página.
 - `addEventListener`, temporizadores, observadores, `useSyncExternalStore`, `useImperativeHandle`, `Activity` e handlers de captura funcionam. Campos com `value` ou `checked` mantêm o que foi digitado enquanto o evento é processado. Cada tecla recebe o valor e a posição do cursor do momento em que foi pressionada, mesmo com conexão lenta.
 - `preventDefault` e `stopPropagation` só têm ação no navegador quando o próprio handler os chama sempre, sem condição. Chamadas condicionais, como as que tratam uma tecla específica, chegam depois que o navegador já executou a ação padrão. Por isso, uma seta usada em um controle também pode rolar a página.
@@ -56,9 +66,10 @@ node --test src/Transpiler.Tsx/script-translator.test.js
 npm.cmd --prefix tests/catalogs ci --ignore-scripts
 node --test tests/catalogs/script.test.js
 node --test tests/catalogs/effects.test.js
+npm.cmd --prefix tests/catalogs run test:wasm
 ```
 
-O primeiro teste compara os valores calculados pelo Node e pelo C#. O segundo compara o HTML do React e do Blazor, incluindo a atualização de estado após cliques. O terceiro abre os dois no Chromium e compara efeitos, `ref`, portais, foco, digitação e eventos.
+O primeiro teste compara os valores calculados pelo Node e pelo C#. O segundo compara o HTML do React e do Blazor, incluindo a atualização de estado após cliques. O terceiro abre os dois no Chromium e compara efeitos, `ref`, portais, foco, digitação e eventos. O último repete os testes de navegador em um aplicativo Blazor WebAssembly publicado.
 
 ## Outros frameworks e JavaScript puro
 

@@ -15,7 +15,7 @@ try {
   const manifest = {
     name: "razorize",
     version,
-    description: "Convert web UI libraries into Razor Class Libraries for Blazor Server",
+    description: "Convert web UI libraries into Razor Class Libraries for Blazor Server and Blazor WebAssembly",
     repository: "github:vmouradev/razorize",
     license,
     type: "module",
