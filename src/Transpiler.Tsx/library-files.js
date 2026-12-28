@@ -5,7 +5,7 @@ const line = value => String(value ?? "").replace(/\s+/g, " ").trim();
 export function project({ name, scope }) {
   return `<Project Sdk="Microsoft.NET.Sdk.Razor">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>${name}</AssemblyName>
@@ -14,7 +14,7 @@ export function project({ name, scope }) {
   </PropertyGroup>
 
   <ItemGroup>
-    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="10.0.16" />
   </ItemGroup>
 </Project>
 `;
@@ -120,7 +120,7 @@ Carregue o tema no \`<head>\` da página.
 <link rel="stylesheet" href="_content/${scope}/${scope}.css" />
 \`\`\`
 ` : ""}
-Componentes com eventos ou estado precisam de um modo de renderização interativo no servidor. O projeto referencia \`Microsoft.AspNetCore.App\` e por isso não pode ser usado em Blazor WebAssembly.
+A biblioteca usa \`net10.0\` e funciona em Blazor Server e Blazor WebAssembly. Componentes com eventos ou estado precisam de um modo de renderização interativo.
 
 Para ver os componentes, execute \`dotnet run --project samples/Gallery\`.
 

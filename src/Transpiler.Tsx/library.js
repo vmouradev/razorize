@@ -231,7 +231,7 @@ export function build(files) {
       writeFileSync(join(stage, path), bytes);
     }
     writeFileSync(join(stage, "NuGet.Config"),
-      "<configuration><packageSources><clear /></packageSources></configuration>");
+      '<configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources><packageSourceMapping><clear /><packageSource key="nuget.org"><package pattern="Microsoft.*" /></packageSource></packageSourceMapping></configuration>');
     const result = dotnet(["build", "samples/Gallery/Gallery.csproj", "-c", "Release", "-warnaserror", "-nodeReuse:false",
       "-p:UseSharedCompilation=false", "-p:NuGetAudit=false", "-v", "quiet"], { cwd: stage, timeout: 1200000 });
     if (result.status === 0) return [];
