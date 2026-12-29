@@ -38,7 +38,7 @@ export function reactComponents({ program, checker, exports, target, parts, isFo
     return { props: propertiesOf(name, type), defaults, isPolymorphic };
   }
 
-  return { match, isContent, reserved: ["ref", "key", "component"], hasStyle: true, bindings: [reactBinding] };
+  return { match, isContent, reserved: ["ref", "key", "component"], hasReference: true, hasStyle: true, bindings: [reactBinding] };
 }
 
 export function textComponents({ checker, exports, target, isText }) {

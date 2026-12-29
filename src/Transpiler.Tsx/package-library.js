@@ -12,7 +12,7 @@ import { allows } from "./resources.js";
 import { createTranslator } from "./script-translator.js";
 
 const runtime = fileURLToPath(new URL("../Transpiler.Runtime/", import.meta.url));
-const types = { text: "string?", style: "string?", "text-value": "string?", flag: "bool?", number: "double?", content: "RenderFragment?", value: "object?", event: "EventCallback<EventArgs>",
+const types = { text: "string?", style: "string?", "text-value": "string?", flag: "bool?", number: "double?", content: "RenderFragment?", value: "object?", reference: "Action<ElementReference>?", event: "EventCallback<EventArgs>",
   "flag-event": "EventCallback<bool>", "number-event": "EventCallback<double>", "text-event": "EventCallback<string?>", "value-event": "EventCallback<object?>" };
 // A bound event has the type of its parameter, as @bind requires.
 const eventType = ({ kind, binds }) => binds ? `EventCallback<${types[binds]}>` : types[kind];
@@ -29,7 +29,7 @@ function memberOf(parameters) {
   const writes = parameters.flatMap(({ name: parameter, objectName, source, kind, isNumeric, binds }) => {
     const key = JSON.stringify(source);
     return [binds ? `SetEvent(props, ${key}, ${parameter}, ${boundReader(binds)});` : readers[kind] ? `SetEvent(props, ${key}, ${parameter}, ${readers[kind]});` : kind === "event" ? `SetEvent(props, ${key}, ${parameter});`
-      : kind === "style" ? `SetStyle(props, ${parameter});` : kind.startsWith("text") ? `SetText(props, ${key}, ${parameter}, ${Boolean(isNumeric)});` : `Set(props, ${key}, ${parameter});`,
+      : kind === "reference" ? `SetReference(props, ${parameter});` : kind === "style" ? `SetStyle(props, ${parameter});` : kind.startsWith("text") ? `SetText(props, ${key}, ${parameter}, ${Boolean(isNumeric)});` : `Set(props, ${key}, ${parameter});`,
     ...(objectName ? [`Set(props, ${key}, ${objectName});`] : [])];
   });
   return { declared, writes };
@@ -169,9 +169,9 @@ Carregue os estilos no \`<head>\` da página.
 ` : ""}${provider ? `
 Coloque os componentes dentro de \`<${provider}>\`.
 ` : ""}
-Eventos e estado precisam do modo interativo no servidor. Parâmetros terminados em \`Object\` recebem objetos, por exemplo valores por largura de tela. Outros atributos HTML são repassados ao componente.
+Eventos e estado precisam de um modo interativo, no Blazor Server ou no Blazor WebAssembly. Parâmetros terminados em \`Object\` recebem objetos, por exemplo valores por largura de tela. Outros atributos HTML são repassados ao componente.
 
-Funções passadas como parâmetro devem ser criadas com \`Js.Fn\`. Referências a elementos da página não são preenchidas.
+Funções passadas como parâmetro devem ser criadas com \`Js.Fn\`. Um parâmetro de objeto aceita um elemento da página capturado com \`@ref\`. Nos componentes React, \`ElementRef\` entrega o elemento do componente quando a origem repassa \`ref\`: \`ElementRef="value => field = value"\`.
 
 A galeria em \`samples/Gallery\` abre um componente por vez, com valores de exemplo. Alguns só funcionam dentro de outros, e a galeria avisa quando isso acontece.
 
