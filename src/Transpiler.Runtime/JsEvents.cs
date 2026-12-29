@@ -38,7 +38,7 @@ public sealed class JsEvent : JsObject
         {
             _ = P("target", node ?? target);
         }
-        _ = P("preventDefault", Js.Fn("preventDefault", _ => { Write("defaultPrevented", true); return Js.Undefined; }));
+        _ = P("preventDefault", Js.Fn("preventDefault", _ => { Write("defaultPrevented", true); JsHost.Current?.Prevent(); return Js.Undefined; }));
         _ = P("isDefaultPrevented", Js.Fn("isDefaultPrevented", _ => Read("defaultPrevented")));
         _ = P("isPropagationStopped", Js.Fn("isPropagationStopped", _ => Fields.ContainsKey("cancelBubble")));
         _ = P("stopPropagation", Js.Fn("stopPropagation", _ => P("cancelBubble", true))).P("persist", Js.Fn("persist", _ => Js.Undefined));
