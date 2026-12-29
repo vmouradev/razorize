@@ -132,6 +132,7 @@ export const cases = {
     const own = new Own(); own.size = 5; return [own.size, own.name(), own.rename().name(), Object.keys(own), new Own().name()]; },
   weak: () => { const item = { a: 1 }, ref = new WeakRef(item), registry = new FinalizationRegistry(() => {}); registry.register(item, 1); registry.unregister(item); return [ref.deref() === item, ref instanceof WeakRef, typeof WeakRef, Function("return this")().Object === Object, new Function("return this")().Math === Math, (() => 1) instanceof Function, ref instanceof Function, typeof Function, typeof window === "undefined" ? "sem janela" : global]; },
   parameters: () => { const add = ({ a = 1, b } = {}, ...rest) => [a, b, rest]; return [add(), add({ a: null, b: 2 }, 3, 4), (function () { return arguments.length; })(1, 2)]; },
+  copies: () => { const mark = Symbol("m"), from = { b: 1, 10: "x", 2: "y", get c() { return this.b + 1; }, d: undefined, [mark]: 3 }, all = { a: 0, b: 9, ...from }, { b, 2: two, ...rest } = from; from.b = 5; const shy = Object.defineProperty({ e: 1 }, "f", { value: 2, enumerable: false }); return [Object.entries(all), all.c, all[mark], "d" in all, b, two, Object.keys(rest), rest.c, rest[mark], Object.keys({ ...shy }), { ...[7, 8] }]; },
   spread: () => [Math.max(...[1, 5, 3]), [...[1, 2], ..."ab"], [...new Set([1, 1, 2])], { ...null, ..."hi" }],
   closures: () => { const list = []; for (const item of [1, 2, 3]) list.push(() => item * 2); return list.map(run => run()); },
   hoisting: () => [outer(4), Panel.title, Panel.nested.deep, Panel.name, Source, registry],

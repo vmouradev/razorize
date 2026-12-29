@@ -92,7 +92,11 @@ public sealed class JsNode : ComponentBase, IDisposable
             isIncomplete = isComputing;
             if (!isComputing)
             {
-                if (readyVersion != version && (IsConnected ? host!.Compute(Prepare) : null) is { } paused)
+                if (readyVersion != version && IsConnected && host!.IsBusy)
+                {
+                    Continue(() => host.RunAsync(Prepare));
+                }
+                else if (readyVersion != version && (IsConnected ? host!.Compute(Prepare) : null) is { } paused)
                 {
                     Continue(() => host!.RunAsync(() => paused));
                 }

@@ -194,13 +194,10 @@ public sealed class JsHost
 
     bool IsReady => bridge is not null && Loading == 0 && tail.IsCompleted;
 
+    internal bool IsBusy => Volatile.Read(ref paused) >= pausedLimit || (IsDirect && !IsReady);
+
     internal JsWorker? Compute(Action body)
     {
-        if (Volatile.Read(ref paused) >= pausedLimit || (IsDirect && !IsReady))
-        {
-            throw new JsPending();
-        }
-
         JsWorker own = null!;
         own = JsWorker.Start(() =>
         {

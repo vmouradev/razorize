@@ -33,16 +33,30 @@ public class JsObject
     public JsObject Setter(object? key, object? body) => Accessor(Js.Str(key), known => new(known?.Getter, (JsFunction)body!));
     JsObject Accessor(string key, Func<JsAccessor?, JsAccessor> change) => P(key, change(Fields.GetValueOrDefault(key) as JsAccessor));
 
-    public JsObject S(object? source)
+    public JsObject S(object? source) => Copy(source, null);
+    internal JsObject Copy(object? source, HashSet<string>? excluded)
     {
-        foreach (string key in Js.Keys(source))
+        if (source is JsObject { Hidden: not { Count: > 0 } } plain && plain.GetType() == typeof(JsObject))
         {
-            Fields[key] = Js.Get(source, key);
+            _ = Fields.EnsureCapacity(Fields.Count + plain.Fields.Count);
+            for (int index = 0; index < plain.Fields.Count; index++)
+            {
+                (string key, object? value) = plain.Fields.GetAt(index);
+                if (excluded?.Contains(key) is not true)
+                {
+                    Fields[key] = value is JsAccessor ? plain.Read(key) : value;
+                }
+            }
+
+            return this;
         }
 
-        foreach (string key in (source as JsObject)?.Symbols() ?? [])
+        foreach (string key in Js.Keys(source).Concat((source as JsObject)?.Symbols() ?? []))
         {
-            Fields[key] = Js.Get(source, key);
+            if (excluded?.Contains(key) is not true)
+            {
+                Fields[key] = Js.Get(source, key);
+            }
         }
 
         return this;
@@ -119,11 +133,21 @@ public class JsObject
     public virtual IEnumerable<string> Symbols() => Fields.Keys.Where(key => JsSymbol.IsKey(key) && Hidden?.Contains(key) is not true).ToList();
     internal IEnumerable<string> OwnNames()
     {
-        List<string> shown = Fields.Keys.Where(key => !JsSymbol.IsKey(key)).ToList();
-        return shown.Exists(IsIndex) ? shown.Where(IsIndex).OrderBy(uint.Parse).Concat(shown.Where(key => !IsIndex(key))).ToList() : shown;
+        List<string> shown = new(Fields.Count);
+        bool hasIndex = false;
+        foreach (string key in Fields.Keys)
+        {
+            if (!JsSymbol.IsKey(key))
+            {
+                shown.Add(key);
+                hasIndex |= IsIndex(key);
+            }
+        }
+
+        return hasIndex ? shown.Where(IsIndex).OrderBy(uint.Parse).Concat(shown.Where(key => !IsIndex(key))).ToList() : shown;
     }
 
-    static bool IsIndex(string key) => key.Length is > 0 and < 10 && key.All(char.IsAsciiDigit) && (key.Length == 1 || key[0] != '0');
+    static bool IsIndex(string key) => key.Length is > 0 and < 10 && char.IsAsciiDigit(key[0]) && key.All(char.IsAsciiDigit) && (key.Length == 1 || key[0] != '0');
 }
 
 public sealed class JsModule : JsObject
