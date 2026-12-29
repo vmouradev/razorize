@@ -64,6 +64,11 @@ class Shape {
   describe() { return \`\${this.name} \${this.area()}\`; }
   toString() { return "<" + this.name + ">"; }
 }
+class Rule { static all = {}; static add(name, type) { if (name in Rule.all) throw new Error("duplicate " + name); Rule.all[name] = type; type.prototype.id = name; } }
+class LongRule extends Rule {}
+class ShortRule extends Rule {}
+Rule.add("long", LongRule);
+Rule.add("short", ShortRule);
 class Square extends Shape {
   sides = 4;
   #size;
@@ -114,6 +119,8 @@ export const cases = {
   destructuring: () => { const { a: { b = 2, ...rest }, c: [d, ...e], ["k" + 1]: f = "?" } = { a: { x: 1, y: 2 }, c: [1, 2, 3] }; return [b, rest, d, e, f, first, third, outerPart, innerPart, lastPart]; },
   buffers: () => { const whole = new Int32Array(4).fill(-1), exact = new Float64Array([3, 20, 100]), short = new Uint16Array(2), single = new Float32Array([0.1]); whole[0] = 2.9; whole[1] = 2 ** 32 + 5; whole[9] = 7; short[0] = -1; short.set([70000], 1); whole.set(exact.subarray(1, 3), 2); const mapped = exact.map(x => x / 8);
     return [[...whole], whole.length, whole[9] === undefined, [...short], single[0] === 0.1, [...exact].length, [...exact.sort()], [...mapped], [...exact.slice(-1)], Array.isArray(whole), whole instanceof Int32Array, [...new Int32Array(whole)], [...new Uint8ClampedArray([300, -5, 1.5])], [...Int16Array.from([1, 2], x => x * 2), ...Int8Array.of(200)], new Uint8Array([300, -1]).byteLength, [...new Uint8Array([300, -1])], ArrayBuffer.isView(short), short.BYTES_PER_ELEMENT]; },
+  registered: () => [new LongRule().id, new ShortRule().id, Object.keys(Rule.all)],
+  syntax: () => { try { throw new SyntaxError("ruim"); } catch (error) { return [error.name, error.message, error instanceof SyntaxError, error instanceof RangeError]; } },
   descriptors: () => { const list = ["a", "b"], of = key => Object.getOwnPropertyDescriptor(list, key); return [Reflect.ownKeys(list), of("1"), of("length"), of("2") === undefined]; },
   watched: () => { const log = [], plain = [3, 1, 2], list = new Proxy(plain, { get: (own, key, self) => Reflect.get(own, key, self), set: (own, key, value) => { log.push(String(key)); own[key] = value; return true; } });
     const bare = new Proxy([1, 2], {}), deep = new Proxy(list, {}), item = new Proxy({ a: 1 }, { get: (own, key) => own[key] });
