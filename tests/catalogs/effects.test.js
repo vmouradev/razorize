@@ -559,6 +559,40 @@ const Row = ({ text }) => jsx("li", { children: text });`);
   assert.deepEqual(seen[1], seen[0]);
 });
 
+test("keys pressed while the runtime is busy keep their order and do not scroll the page", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "fast-keys", `import { useRef, useState } from "react"; import { jsx, jsxs } from "react/jsx-runtime";
+const names = ["a", "b", "c", "d"];
+const Row = ({ text }) => jsx("li", { children: text });
+export const App = () => {
+  const [picked, setPicked] = useState([]), [count, setCount] = useState(0), index = useRef(-1), list = useRef(null);
+  const press = event => {
+    const code = event.nativeEvent.code;
+    if (code === "ArrowDown") { event.preventDefault(); setCount(value => value + 1); setTimeout(() => { index.current += 1; }, 0); }
+    if (code === "Enter") list.current.children[index.current]?.click();
+  };
+  const pick = name => { index.current = -1; setPicked(value => [...value, name]); };
+  return jsxs("main", { style: { height: 4000 }, children: [
+    jsx("input", { id: "field", role: "combobox", onKeyDown: press }), jsx("output", { children: picked.join() }),
+    jsx("div", { ref: list, children: names.map(name => jsx("button", { onClick: () => pick(name), children: name }, name)) }),
+    jsx("ul", { children: Array.from({ length: 300 }, (_, row) => jsx(Row, { text: count + "." + row }, row)) })] });
+};`);
+  const seen = [];
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#field");
+    await page.waitForTimeout(1500);
+    await page.focus("#field");
+    for (const key of ["ArrowDown", "Enter", "ArrowDown", "ArrowDown", "Enter"]) { await page.keyboard.press(key); await page.waitForTimeout(20); }
+    await page.waitForFunction(() => document.querySelector("output").textContent.length >= 3, null, { timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(1000);
+    seen.push([await page.textContent("output"), await page.evaluate(() => scrollY)]);
+    await page.close();
+  }
+  assert.deepEqual(seen[0], ["a,b", 0]);
+  assert.deepEqual(seen[1], seen[0], output().slice(-3000));
+});
+
 test("a page receives the element of a component and passes one of its own", { timeout: 120000 }, async t => {
   const { address, browser } = await openApp(t, "reference", `import { useState } from "react"; import { jsx, jsxs } from "react/jsx-runtime";
 export const App = ({ target, ref }) => {

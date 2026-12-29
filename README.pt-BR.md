@@ -40,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-Para fixar a versão, use `npm install -g razorize@0.3.0`. Para instalar um arquivo local, execute `npm install -g ./razorize-0.3.0.tgz`. Para remover, use `npm uninstall -g razorize`.
+Para fixar a versão, use `npm install -g razorize@0.3.1`. Para instalar um arquivo local, execute `npm install -g ./razorize-0.3.1.tgz`. Para remover, use `npm uninstall -g razorize`.
 
 ## Início rápido
 
@@ -280,7 +280,7 @@ O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe 
 
 - No Blazor WebAssembly, a suíte de navegador cobre pacotes React no Chromium com um aplicativo .NET 10 publicado. Threads do WebAssembly e outros navegadores não foram verificados. O `razorize verify` e a galeria gerada usam o Blazor Server.
 - Cada leitor cobre um subconjunto do framework. O tradutor de pacotes tem lacunas como decorators e classes derivadas de tipos do navegador, como `HTMLElement`. A expressão “web components” da capa tem sentido amplo. Custom Elements não têm contrato de pacote implementado.
-- No Blazor Server, a comunicação com o servidor afeta eventos de ponteiro e leituras de layout. Um `preventDefault` condicional pode chegar após a ação padrão do navegador. No Blazor WebAssembly ele chega a tempo, exceto quando o runtime ainda está ocupado com um evento anterior.
+- No Blazor Server, a comunicação com o servidor afeta eventos de ponteiro e leituras de layout. Um `preventDefault` condicional pode chegar após a ação padrão do navegador. No Blazor WebAssembly ele chega a tempo, exceto quando o runtime ainda está ocupado com um evento anterior. Nos dois modos, o próprio navegador mantém a página parada quando uma seta é pressionada em um campo `combobox` ou `listbox`.
 - As coleções do React Aria, como `ComboBox` e `ListBox`, são desenhadas em um DOM escrito em JavaScript e não têm suporte.
 - No Blazor Server, quando oito renderizações estão pausadas em um [host](src/Transpiler.Runtime/JsHost.cs), as próximas entram na fila antes de iniciar o corpo do componente. Isso pode atrasar a exibição sob carga.
 

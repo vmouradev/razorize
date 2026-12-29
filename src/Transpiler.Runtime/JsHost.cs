@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
@@ -57,7 +58,10 @@ public sealed class JsHost
     int handled;
     int redrawVersion;
     TaskCompletionSource rendered = new();
-    readonly List<(double Order, TaskCompletionSource Turn)> waiting = [];
+    readonly List<(double Order, double Arrival, int Serial, TaskCompletionSource Turn)> waiting = [];
+    bool isClicking;
+    readonly Dictionary<double, (double Due, Action Fire)> planned = [];
+    double instant;
     bool isHandling;
     bool isFocusMoved;
     readonly HashSet<JsTag> radios = [];
@@ -80,6 +84,7 @@ public sealed class JsHost
     readonly ConcurrentDictionary<string, JsonElement> results = new();
     const int resultLimit = 5000;
     const double shortDelay = 5;
+    const double frameTime = 16;
     const long stillLimit = 1000;
     const long renderLimit = 30000;
     long moved;
@@ -426,8 +431,38 @@ public sealed class JsHost
         }
     }
 
+    internal Task SendAsync(string type, EventArgs args, Action body)
+    {
+        bool isOwn = isClicking && isHandling && type == "click" && args is MouseEventArgs { Detail: 0 };
+        return HandleAsync(body, type, isOwn ? double.NegativeInfinity : double.PositiveInfinity, isOwn);
+    }
+
+    static double Clock => Stopwatch.GetElapsedTime(0).TotalMilliseconds;
+
+    Action? TakeDue()
+    {
+        lock (timers)
+        {
+            if (waiting.Count == 0 || planned.Count == 0)
+            {
+                return null;
+            }
+
+            (double id, (double due, Action fire)) = planned.MinBy(item => (item.Value.Due, item.Key));
+            if (due > waiting[0].Arrival || double.IsNegativeInfinity(waiting[0].Order) || (handled != 0 && waiting[0].Serial == handled))
+            {
+                return null;
+            }
+
+            _ = planned.Remove(id);
+            instant = due;
+            return fire;
+        }
+    }
+
     public async Task HandleAsync(Action body, object? moment = null, double order = double.PositiveInfinity, bool isAhead = false)
     {
+        double arrival = Clock;
         int serial = moment is null ? 0 : Direct?.Invoke<int>("moment") ?? 0;
         if (isHandling && serial != 0 && serial == handled && IsReady && current is null)
         {
@@ -454,11 +489,13 @@ public sealed class JsHost
 
             TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
             int index = isAhead ? waiting.FindIndex(item => item.Order > order) : -1;
-            waiting.Insert(index < 0 ? waiting.Count : index, (order, turn));
+            waiting.Insert(index < 0 ? waiting.Count : index, (order, arrival, serial, turn));
             await turn.Task;
         }
 
         isHandling = true;
+        instant = arrival;
+        isClicking &= isAhead;
         handled = serial;
         turns++;
         since = moment;
@@ -467,6 +504,13 @@ public sealed class JsHost
         {
             await RunAsync(Script(() => Guard(body)), moment is not null);
             await SettleAsync();
+            while (TakeDue() is { } fire)
+            {
+                (handled, since, isFocusMoved) = (0, null, false);
+                turns++;
+                await RunAsync(Script(() => Guard(fire)));
+                await SettleAsync();
+            }
         }
         finally
         {
@@ -702,7 +746,7 @@ public sealed class JsHost
             return Js.Undefined;
         }
 
-        operations.Add(new("scan", target.Id, key, [reads.Plan(target, key)], true));
+        operations.Add(new("scan", target.Id, key, [IsDirect ? null : reads.Plan(target, key)], true));
         JsonElement response = Pause();
         if (response.TryGetProperty("e", out JsonElement message))
         {
@@ -894,7 +938,7 @@ public sealed class JsHost
         settled = !handler.IsStopping && (isStopped || item.Read("defaultPrevented") is true) ? (type, path, args, isStopped) : null;
     }
 
-    public JsRemote? LastEvent(string type, JsRemote? owner = null) => Request(new("event", owner?.Id ?? "", type, [], true)) as JsRemote;
+    public JsRemote? LastEvent(string type, JsRemote? owner = null, params object?[] facts) => Request(new("event", owner?.Id ?? "", type, facts, true)) as JsRemote;
 
     public object? Call(JsRemote target, string name, object?[] args)
     {
@@ -945,6 +989,7 @@ public sealed class JsHost
 
         Loosen(target);
         isFocusMoved |= name is "focus" or "blur" or "click";
+        isClicking |= name is "click";
         if (name is "addEventListener" or "removeEventListener" && Js.Arg(args, 1) is JsFunction listener)
         {
             object?[] packed = PackAll(this, args);
@@ -1117,6 +1162,10 @@ public sealed class JsHost
         lock (timers)
         {
             timers[id] = source;
+            if (!isAhead)
+            {
+                planned[id] = ((isHandling ? instant : Clock) + Math.Max(shortDelay, time ?? frameTime), Fire);
+            }
         }
 
         async void Start(object? _)
@@ -1184,6 +1233,7 @@ public sealed class JsHost
 
         lock (timers)
         {
+            _ = id is double plan && planned.Remove(plan);
             if (id is not double key || !timers.Remove(key, out CancellationTokenSource? source))
             {
                 return Js.Undefined;

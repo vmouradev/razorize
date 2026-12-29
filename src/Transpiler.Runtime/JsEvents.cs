@@ -61,7 +61,12 @@ public sealed class JsEvent : JsObject
             return base.Read(key);
         }
 
-        JsRemote? native = JsHost.Current?.LastEvent(type, base.Read("currentTarget") as JsRemote);
+        JsRemote? native = JsHost.Current?.LastEvent(type, base.Read("currentTarget") as JsRemote, Args switch
+        {
+            KeyboardEventArgs item => ["key", item.Key, "code", item.Code],
+            MouseEventArgs item => ["clientX", item.ClientX, "clientY", item.ClientY, "button", (double)item.Button],
+            _ => []
+        });
         object? value = key == "nativeEvent" ? native ?? (object)this : native?.Read(key) ?? (key == "target" ? base.Read("currentTarget") : key == "relatedTarget" ? null : Js.Undefined);
         _ = P(key, value);
         return value;
@@ -144,11 +149,11 @@ public static class JsEvents
                 return Run(() => function.Body([new JsEvent(type, args, element.Props, null)]));
             }
 
-            Task Send() => host.HandleAsync(() =>
+            Task Send() => host.SendAsync(source, args, () =>
             {
                 owner.Enter(source);
                 host.Dispatch(source, owner.Path, owner.Element?.Props.Read(name) as JsFunction ?? function, new JsEvent(source, args, element.Props, owner.Node));
-            }, source);
+            });
             return isControlled && args is ChangeEventArgs change ? owner.ChangeAsync(controlled!, change.Value, Send) : Send();
         }));
         if (isControlled)
