@@ -38,6 +38,10 @@ const arrivals = new WeakMap();
 let arrival = 0;
 let left = null;
 for (const type of ["click", "keydown"]) window.addEventListener(type, () => { left = null; }, { capture: true, passive: true });
+// A field that controls a list answers the vertical arrows in C#, which can be too late to keep the page still.
+window.addEventListener("keydown", event => {
+  if (/^Arrow(?:Up|Down)$/.test(event.key) && event.composedPath()[0].matches?.("input:is([role=combobox], [aria-haspopup=listbox]), button:is([role=combobox], [aria-haspopup=listbox])")) event.preventDefault();
+});
 const fieldState = new Set(["value", "selectionStart", "selectionEnd"]);
 const styles = new WeakMap();
 const edits = new WeakMap();
@@ -444,7 +448,11 @@ export function connect(host, events) {
   }
 
   function apply({ kind, id, name, args }) {
-    if (kind === "event") return history.get(name)?.findLast(event => pathOf(event).includes(find(id))) ?? last.get(name);
+    if (kind === "event") {
+      // Events wait in a queue, so the last one of a type is not always the one being handled.
+      const known = history.get(name)?.findLast(event => pathOf(event).includes(find(id)) && args.every((value, index) => index % 2 === 0 || event[args[index - 1]] === value));
+      return known ?? (args.length ? undefined : last.get(name));
+    }
     if (kind === "open") return openPortal(name, find("b" + name), find(id));
     if (kind === "close") return closePortal(name);
     if (kind === "track") return trackTyping(find(id));
