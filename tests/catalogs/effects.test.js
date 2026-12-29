@@ -350,6 +350,7 @@ export const App = () => {
   const run = async url => {
     const page = await browser.newPage();
     await page.goto(url);
+    await page.waitForSelector("#alternar");
     await page.waitForTimeout(1000);
     for (let wait = 0; wait < 60; wait += 2) for (let turn = 0; turn < 2; turn++) await page.evaluate(wait => new Promise(done => { document.getElementById("alternar").click(); setTimeout(done, wait); }), wait);
     await page.waitForTimeout(1000);
@@ -423,6 +424,7 @@ export const App = () => {
   const run = async (url, waits) => {
     const page = await browser.newPage();
     await page.goto(url);
+    await page.waitForSelector("#alternar");
     await page.waitForTimeout(1000);
     const seen = [];
     for (const wait of waits) {
@@ -516,4 +518,59 @@ export const App = () => { const [step, setStep] = useState(0); return jsxs("mai
   const expected = await run(react);
   assert.equal(expected[3][0], "3,3 ");
   assert.deepEqual(await run(address, expected), expected, output().slice(-3000));
+});
+
+test("a conditional preventDefault stops the page from scrolling on WebAssembly", { timeout: 180000, skip: process.env.BLAZOR_HOST !== "wasm" }, async t => {
+  const { react, address, browser } = await openApp(t, "keys", `import { useEffect, useRef, useState } from "react"; import { jsx, jsxs } from "react/jsx-runtime";
+export const App = () => {
+  const [count, setCount] = useState(0), [heard, setHeard] = useState(0), [slow, setSlow] = useState(0), box = useRef(null);
+  const press = event => { if (event.key === "ArrowDown") { event.preventDefault(); setCount(value => value + 1); } };
+  useEffect(() => { const node = box.current, hear = event => { if (event.key === "ArrowDown") { event.preventDefault(); setHeard(value => value + 1); } }; node.addEventListener("keydown", hear); return () => node.removeEventListener("keydown", hear); }, []);
+  return jsxs("main", { style: { height: 4000 }, children: [
+    jsx("button", { id: "react", onKeyDown: press, children: "a" }), jsx("button", { id: "native", ref: box, children: "b" }),
+    jsx("div", { onKeyDown: () => setHeard(value => value + 1), children: jsx("button", { id: "both", onKeyDown: press, children: "c" }) }),
+    jsx("button", { id: "busy", onKeyDown: event => { press(event); setSlow(value => value + 1); }, children: "d" }),
+    jsx("ul", { children: Array.from({ length: slow ? 400 : 0 }, (_, index) => jsx(Row, { text: slow + "." + index }, index)) }), jsx("output", { children: count + "/" + heard })] });
+};
+const Row = ({ text }) => jsx("li", { children: text });`);
+  const seen = [];
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#busy");
+    const rows = [];
+    for (const id of ["react", "native", "both", "busy"]) {
+      await page.evaluate(() => scrollTo(0, 0));
+      await page.focus("#" + id);
+      await page.keyboard.press("ArrowDown");
+      await page.waitForTimeout(1000);
+      for (let index = 0; index < 8; index++) { await page.keyboard.down("ArrowDown"); await page.waitForTimeout(33); }
+      await page.keyboard.up("ArrowDown");
+      await page.waitForTimeout(1500);
+      rows.push([id, await page.evaluate(() => scrollY)]);
+    }
+    await page.waitForFunction(() => document.querySelector("output").textContent === "27/18", null, { timeout: 15000 });
+    await page.focus("#react");
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction(() => scrollY > 0);
+    seen.push(rows);
+  }
+  assert.deepEqual(seen[0], [["react", 0], ["native", 0], ["both", 0], ["busy", 0]]);
+  assert.deepEqual(seen[1], seen[0]);
+});
+
+test("a page receives the element of a component and passes one of its own", { timeout: 120000 }, async t => {
+  const { address, browser } = await openApp(t, "reference", `import { useState } from "react"; import { jsx, jsxs } from "react/jsx-runtime";
+export const App = ({ target, ref }) => {
+  const [seen, setSeen] = useState("");
+  return jsxs("main", { children: [jsx("input", { id: "campo", ref }), jsx("button", { id: "ler", onClick: () => setSeen([target.id, target instanceof HTMLElement, target.getBoundingClientRect().width > 0].join()), children: "ler" }), jsx("output", { children: seen })] });
+};`, "reference");
+  const page = await browser.newPage();
+  await page.goto(address);
+  await page.waitForSelector("#campo");
+  await page.waitForTimeout(500);
+  await page.click("#focar");
+  await page.waitForFunction(() => document.activeElement.id === "campo");
+  await page.click("#ler");
+  await page.waitForFunction(() => document.querySelector("output").textContent === "alvo,true,true");
 });
