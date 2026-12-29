@@ -415,12 +415,15 @@ export function connect(host, events) {
     return found;
   }
 
-  function scan(id, key, { groups, nodes }) {
+  function scan(id, key, plan) {
     const target = find(id);
     if (target === undefined || target === null) return { r: { u: 1 }, s: [] };
     const value = evaluate(target, key), result = pack(value);
     if (Object.hasOwn(target, "constructor")) return { r: result, s: [] };
     const listed = id.includes("/") ? [] : relatives(target, key, value);
+    // Reading ahead saves trips to a server. Blazor WebAssembly calls the browser directly and asks only for what it needs.
+    if (!plan) return { r: result, s: listed };
+    const { groups, nodes } = plan;
     const known = nodes.map(find).filter(Boolean);
     const styles = new Map(known.filter(item => item instanceof Element && item.style && item.style !== target).map(item => [item.style, idOf(item) + "/style"]));
     const seen = [...new Set([target, window, document, ...styles.keys(), ...known.filter(item => !(item instanceof Element)), ...chain(target), ...known.flatMap(chain)])].map(item => {
