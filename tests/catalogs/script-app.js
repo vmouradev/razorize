@@ -9,6 +9,8 @@ import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js"
 
 const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
 const isWasm = process.env.BLAZOR_HOST === "wasm";
+// BROWSER_CHANNEL runs the suite on an installed browser, such as "msedge".
+const launch = () => chromium.launch({ channel: process.env.BROWSER_CHANNEL });
 const hosts = {
   App: id => `public sealed class Host : JsComponent
 {
@@ -29,6 +31,23 @@ public sealed class Entry : JsComponent
     protected override object? ScriptType => Library.For(ScriptServices).${id};
     protected override void WriteProps(JsObject props) { }
 }`,
+  reference: id => `public sealed class Host : ComponentBase
+{
+    ElementReference anchor, field;
+    protected override void BuildRenderTree(RenderTreeBuilder b)
+    {
+        b.OpenElement(0, "p"); b.AddAttribute(1, "id", "alvo"); b.AddElementReferenceCapture(2, value => anchor = value); b.CloseElement();
+        b.OpenElement(3, "button"); b.AddAttribute(4, "id", "focar"); b.AddAttribute(5, "onclick", EventCallback.Factory.Create(this, async () => await field.FocusAsync())); b.CloseElement();
+        b.OpenComponent<Entry>(6); b.AddComponentParameter(7, "ElementRef", (Action<ElementReference>)(value => field = value)); b.AddComponentParameter(8, "Target", anchor); b.CloseComponent();
+    }
+}
+public sealed class Entry : JsComponent
+{
+    [Parameter] public Action<ElementReference>? ElementRef { get; set; }
+    [Parameter] public object? Target { get; set; }
+    protected override object? ScriptType => Library.For(ScriptServices).${id};
+    protected override void WriteProps(JsObject props) { SetReference(props, ElementRef); Set(props, "target", Target); }
+}`,
   mount: id => `public sealed class Host : ComponentBase
 {
     bool isClosed;
@@ -40,6 +59,7 @@ public sealed class Entry : JsComponent
 }`
 };
 const originals = {
+  reference: `import "./components.mjs";`,
   App: `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; createRoot(document.getElementById("root")).render(jsx(App, {}));`,
   toggle: `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; let root; document.getElementById("alternar").onclick = () => { if (root) { root.unmount(); root = undefined; } else { root = createRoot(document.getElementById("root")); root.render(jsx(App, {})); } };`,
   mount: `import { mount } from "./components.mjs"; const clean = mount(document.getElementById("root")); document.getElementById("fechar").onclick = () => { clean?.(); document.getElementById("root").remove(); };`
@@ -58,7 +78,7 @@ app.Run();
 {
     protected override void BuildRenderTree(RenderTreeBuilder b)
     {
-        b.AddMarkupContent(0, "<!DOCTYPE html>"); b.OpenElement(1, "html"); b.OpenElement(2, "body"); b.OpenComponent<Host>(3); b.AddComponentRenderMode(new InteractiveServerRenderMode(prerender: false)); b.CloseComponent();
+        b.AddMarkupContent(0, "<!DOCTYPE html>"); b.OpenElement(1, "html"); b.AddMarkupContent(9, "<head><link rel=\\"icon\\" href=\\"data:,\\"></head>"); b.OpenElement(2, "body"); b.OpenComponent<Host>(3); b.AddComponentRenderMode(new InteractiveServerRenderMode(prerender: false)); b.CloseComponent();
         b.AddMarkupContent(4, "<script src=\\"_framework/blazor.web.js\\"></script>"); b.CloseElement(); b.CloseElement();
     }
 }
@@ -72,7 +92,7 @@ ${host}`;
 const wasmProject = `<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><WasmFingerprintAssets>false</WasmFingerprintAssets><CompressionEnabled>false</CompressionEnabled>
 <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
 <ItemGroup><PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" /><ProjectReference Include="${runtime}" /></ItemGroup></Project>`;
-const wasmPage = '<!DOCTYPE html><html><head><base href="/" /></head><body><script src="_framework/blazor.webassembly.js"></script></body></html>';
+const wasmPage = '<!DOCTYPE html><html><head><link rel="icon" href="data:," /><base href="/" /></head><body><script src="_framework/blazor.webassembly.js"></script></body></html>';
 const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
 
 async function serve(root) {
@@ -101,7 +121,7 @@ export async function openApp(t, name, source, kind = "App") {
   writeFileSync(file, source);
   writeFileSync(join(root, "react.mjs"), originals[kind]);
   const translator = createTranslator(kind === "mount" ? { bindings: [] } : {});
-  const entry = translator.add(file, kind === "toggle" ? "App" : kind);
+  const entry = translator.add(file, ["toggle", "reference"].includes(kind) ? "App" : kind);
   assert.deepEqual(translator.reach(entry).flatMap(item => item.issues), []);
   writeFileSync(join(root, "Library.g.cs"), translator.emit("Generated", "Library"));
   if (isWasm) {
@@ -115,13 +135,13 @@ export async function openApp(t, name, source, kind = "App") {
   const compiled = spawnSync("dotnet", [isWasm ? "publish" : "build", root, "-c", "Release", "-v", "q", "--nologo"], { encoding: "utf8", windowsHide: true });
   assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
   const bundle = (await build({ entryPoints: [join(root, "react.mjs")], bundle: true, write: false, minify: true, define: { "process.env.NODE_ENV": '"production"' }, logLevel: "error" })).outputFiles[0].text;
-  const server = createServer((request, response) => { response.setHeader("content-type", request.url === "/" ? "text/html" : "text/javascript"); response.end(request.url === "/" ? `<!DOCTYPE html><html><body>${{ mount: "<button id=fechar></button>", toggle: "<button id=alternar></button>" }[kind] ?? ""}<div id="root"></div><script src="react.js"></script></body></html>` : bundle); });
+  const server = createServer((request, response) => { response.setHeader("content-type", request.url === "/" ? "text/html" : "text/javascript"); response.end(request.url === "/" ? `<!DOCTYPE html><html><head><link rel="icon" href="data:,"></head><body>${{ mount: "<button id=fechar></button>", toggle: "<button id=alternar></button>" }[kind] ?? ""}<div id="root"></div><script src="react.js"></script></body></html>` : bundle); });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   closing.push(() => { server.closeAllConnections(); server.close(); });
   if (isWasm) {
     const files = await serve(join(root, "bin/Release/net10.0/publish/wwwroot"));
     closing.push(() => { files.closeAllConnections(); files.close(); });
-    const browser = await chromium.launch();
+    const browser = await launch();
     closing.push(() => browser.close());
     return { react: `http://127.0.0.1:${server.address().port}/`, address: `http://127.0.0.1:${files.address().port}/`, browser, output: () => "" };
   }
@@ -129,7 +149,7 @@ export async function openApp(t, name, source, kind = "App") {
   closing.push(() => app.exitCode !== null || new Promise(done => { app.once("exit", done); app.kill(); }));
   let output = "";
   const address = await new Promise((done, fail) => { const read = data => { output += data; const found = output.match(/Now listening on: (\S+)/); if (found) done(found[1]); }; app.stdout.on("data", read); app.stderr.on("data", read); app.once("exit", () => fail(new Error(output))); });
-  const browser = await chromium.launch();
+  const browser = await launch();
   closing.push(() => browser.close());
   return { react: `http://127.0.0.1:${server.address().port}/`, address, browser, output: () => output };
 }

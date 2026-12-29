@@ -123,6 +123,19 @@ public abstract class JsComponent : ComponentBase, IDisposable
         }
     }
 
+    protected static void SetReference(JsObject props, Action<ElementReference>? capture)
+    {
+        if (capture is not null)
+        {
+            _ = props.P("ref", Js.Fn("ref", args =>
+            {
+                ElementReference element = JsHost.Current?.Reference(Js.Arg(args, 0) as JsRemote) ?? default;
+                JsEvents.Track(() => { capture(element); return Task.CompletedTask; });
+                return Js.Undefined;
+            }));
+        }
+    }
+
     protected static void SetEvent(JsObject props, string name, EventCallback<EventArgs> callback)
     {
         if (callback.HasDelegate)
@@ -158,6 +171,7 @@ public abstract class JsComponent : ComponentBase, IDisposable
         DateTime date => JsDate.From(date),
         DateTimeOffset date => JsDate.From(date),
         DateOnly date => JsDate.From(date.ToDateTime(TimeOnly.MinValue)),
+        ElementReference element => element.Id is null ? null : JsHost.For(services)?.Remote("b" + element.Id, JsKinds.Of("")),
         RenderFragment fragment => JsContent.Read(fragment, services),
         IConvertible number when Type.GetTypeCode(value.GetType()) is >= TypeCode.SByte and <= TypeCode.Decimal => number.ToDouble(CultureInfo.InvariantCulture),
         IDictionary map => map.Keys.Cast<object>().Aggregate(new JsObject(), (item, key) => item.P(key, From(map[key], services))),

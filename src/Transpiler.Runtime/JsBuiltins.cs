@@ -571,6 +571,7 @@ public static partial class Js
         ["TypeError"] = Typed("TypeError", args => New("TypeError", args), null),
         ["RangeError"] = Typed("RangeError", args => New("RangeError", args), null),
         ["ReferenceError"] = Typed("ReferenceError", args => New("ReferenceError", args), null),
+        ["SyntaxError"] = Typed("SyntaxError", args => New("SyntaxError", args), null),
         ["RegExp"] = Typed("RegExp", args => New("RegExp", args), null),
         ["Error"] = Typed("Error", args => New("Error", args), null)
     };

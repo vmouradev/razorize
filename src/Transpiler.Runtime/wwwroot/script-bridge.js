@@ -473,7 +473,22 @@ export function connect(host, events) {
     }
   }
 
+  // Blazor WebAssembly runs a handler inside its event unless another one is still working. Then the last decision of the same listeners is used.
+  const moments = new WeakMap(), decisions = new Map(), scrolling = /^(?:Arrow|Page|Home$|End$)/;
+  let moment = 0;
+  const decisionOf = (type, code, id) => [type, code, id].join();
   return {
+    moment: () => { const event = window.event; if (!event) return 0; if (!moments.has(event)) moments.set(event, ++moment); return moments.get(event); },
+    prevent: serial => { const event = window.event; if (event?.cancelable && moments.get(event) === serial) event.preventDefault(); },
+    decide: (type, code, id, listener, isPrevented) => {
+      if (!scrolling.test(code)) return;
+      const key = decisionOf(type, code, id), listeners = decisions.get(key) ?? new Set();
+      if (isPrevented) listeners.add(listener); else listeners.delete(listener);
+      decisions.delete(key);
+      if (listeners.size) decisions.set(key, listeners);
+      if (decisions.size > 1000) decisions.delete(decisions.keys().next().value);
+    },
+    recall: () => { const event = window.event; if (event?.cancelable && scrolling.test(event.code) && event.composedPath().some(node => decisions.has(decisionOf(event.type, event.code, idOf(node))))) event.preventDefault(); },
     frame: () => new Promise(done => {
       const late = setTimeout(done, 1000);
       requestAnimationFrame(() => { clearTimeout(late); done(); });

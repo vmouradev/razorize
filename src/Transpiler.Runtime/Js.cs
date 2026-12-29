@@ -30,20 +30,7 @@ public static partial class Js
     public static object?[] Args(object?[] values) => values.SelectMany(item => item is JsSpread spread ? Each(spread.Value) : [item]).ToArray();
     public static object? Arg(object?[] values, int index) => index < values.Length ? values[index] : Undefined;
     public static object? Rest(object? source, int index) => new JsArray((source is object?[] values ? values : Each(source)).Skip(index).ToList());
-    public static object? Omit(object? source, object?[] names)
-    {
-        HashSet<string> excluded = names.Select(Str).ToHashSet();
-        JsObject copy = new();
-        foreach (string key in Keys(source).Concat((source as JsObject)?.Symbols() ?? []))
-        {
-            if (!excluded.Contains(key))
-            {
-                copy.Fields[key] = Get(source, key);
-            }
-        }
-
-        return copy;
-    }
+    public static object? Omit(object? source, object?[] names) => new JsObject().Copy(source, names.Select(Str).ToHashSet());
 
     public static readonly object Unset = new();
     public static object? Ready(object? value, string name) => ReferenceEquals(value, Unset) ? Early(name) : value;

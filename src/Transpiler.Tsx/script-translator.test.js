@@ -64,6 +64,11 @@ class Shape {
   describe() { return \`\${this.name} \${this.area()}\`; }
   toString() { return "<" + this.name + ">"; }
 }
+class Rule { static all = {}; static add(name, type) { if (name in Rule.all) throw new Error("duplicate " + name); Rule.all[name] = type; type.prototype.id = name; } }
+class LongRule extends Rule {}
+class ShortRule extends Rule {}
+Rule.add("long", LongRule);
+Rule.add("short", ShortRule);
 class Square extends Shape {
   sides = 4;
   #size;
@@ -114,6 +119,8 @@ export const cases = {
   destructuring: () => { const { a: { b = 2, ...rest }, c: [d, ...e], ["k" + 1]: f = "?" } = { a: { x: 1, y: 2 }, c: [1, 2, 3] }; return [b, rest, d, e, f, first, third, outerPart, innerPart, lastPart]; },
   buffers: () => { const whole = new Int32Array(4).fill(-1), exact = new Float64Array([3, 20, 100]), short = new Uint16Array(2), single = new Float32Array([0.1]); whole[0] = 2.9; whole[1] = 2 ** 32 + 5; whole[9] = 7; short[0] = -1; short.set([70000], 1); whole.set(exact.subarray(1, 3), 2); const mapped = exact.map(x => x / 8);
     return [[...whole], whole.length, whole[9] === undefined, [...short], single[0] === 0.1, [...exact].length, [...exact.sort()], [...mapped], [...exact.slice(-1)], Array.isArray(whole), whole instanceof Int32Array, [...new Int32Array(whole)], [...new Uint8ClampedArray([300, -5, 1.5])], [...Int16Array.from([1, 2], x => x * 2), ...Int8Array.of(200)], new Uint8Array([300, -1]).byteLength, [...new Uint8Array([300, -1])], ArrayBuffer.isView(short), short.BYTES_PER_ELEMENT]; },
+  registered: () => [new LongRule().id, new ShortRule().id, Object.keys(Rule.all)],
+  syntax: () => { try { throw new SyntaxError("ruim"); } catch (error) { return [error.name, error.message, error instanceof SyntaxError, error instanceof RangeError]; } },
   descriptors: () => { const list = ["a", "b"], of = key => Object.getOwnPropertyDescriptor(list, key); return [Reflect.ownKeys(list), of("1"), of("length"), of("2") === undefined]; },
   watched: () => { const log = [], plain = [3, 1, 2], list = new Proxy(plain, { get: (own, key, self) => Reflect.get(own, key, self), set: (own, key, value) => { log.push(String(key)); own[key] = value; return true; } });
     const bare = new Proxy([1, 2], {}), deep = new Proxy(list, {}), item = new Proxy({ a: 1 }, { get: (own, key) => own[key] });
@@ -125,6 +132,7 @@ export const cases = {
     const own = new Own(); own.size = 5; return [own.size, own.name(), own.rename().name(), Object.keys(own), new Own().name()]; },
   weak: () => { const item = { a: 1 }, ref = new WeakRef(item), registry = new FinalizationRegistry(() => {}); registry.register(item, 1); registry.unregister(item); return [ref.deref() === item, ref instanceof WeakRef, typeof WeakRef, Function("return this")().Object === Object, new Function("return this")().Math === Math, (() => 1) instanceof Function, ref instanceof Function, typeof Function, typeof window === "undefined" ? "sem janela" : global]; },
   parameters: () => { const add = ({ a = 1, b } = {}, ...rest) => [a, b, rest]; return [add(), add({ a: null, b: 2 }, 3, 4), (function () { return arguments.length; })(1, 2)]; },
+  copies: () => { const mark = Symbol("m"), from = { b: 1, 10: "x", 2: "y", get c() { return this.b + 1; }, d: undefined, [mark]: 3 }, all = { a: 0, b: 9, ...from }, { b, 2: two, ...rest } = from; from.b = 5; const shy = Object.defineProperty({ e: 1 }, "f", { value: 2, enumerable: false }); return [Object.entries(all), all.c, all[mark], "d" in all, b, two, Object.keys(rest), rest.c, rest[mark], Object.keys({ ...shy }), { ...[7, 8] }]; },
   spread: () => [Math.max(...[1, 5, 3]), [...[1, 2], ..."ab"], [...new Set([1, 1, 2])], { ...null, ..."hi" }],
   closures: () => { const list = []; for (const item of [1, 2, 3]) list.push(() => item * 2); return list.map(run => run()); },
   hoisting: () => [outer(4), Panel.title, Panel.nested.deep, Panel.name, Source, registry],

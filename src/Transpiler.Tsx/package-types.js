@@ -72,7 +72,7 @@ export function readPackageTypes(input, contracts = defaultContracts) {
     const [{ adapter, model: { props: own, defaults, isPolymorphic, slots = [] } }] = matches;
     const parameters = [];
     // Blazor finds parameters without looking at the letter case.
-    const used = new Set(["AdditionalAttributes", "ScriptScope", "ScriptType", "ScriptServices", "WriteProps", "Set", "SetText", "SetStyle", "SetEvent", "ReadFlag", "ReadNumber", "ReadText", "ReadValue", "Js", "Dispose", "Equals", "GetType", "ToString", "GetHashCode", name].map(item => item.toLowerCase()));
+    const used = new Set(["AdditionalAttributes", "ScriptScope", "ScriptType", "ScriptServices", "WriteProps", "Set", "SetText", "SetStyle", "SetEvent", "SetReference", "ReadFlag", "ReadNumber", "ReadText", "ReadValue", "Js", "Dispose", "Equals", "GetType", "ToString", "GetHashCode", name].map(item => item.toLowerCase()));
     function add(property, kind, { isNumeric = false, isRequired = false, label = property, suffix = "Value", source = property } = {}) {
       let parameter = property === "children" && kind === "content" ? "ChildContent" : pascal(label);
       while (used.has(parameter.toLowerCase())) parameter += suffix;
@@ -94,6 +94,7 @@ export function readPackageTypes(input, contracts = defaultContracts) {
     }
     if (isPolymorphic) add("component", "text");
     if (isPolymorphic && !used.has("childcontent")) add("children", "content");
+    if (adapter.hasReference) add("elementRef", "reference", { source: "ref", suffix: "Capture" });
     for (const slot of slots) add(slot === "default" ? "children" : slot, "content", slot === "default" ? {} : { suffix: "Content", source: "#" + slot });
     for (const item of parameters.filter(own => own.source.startsWith("onUpdate:"))) {
       const bound = parameters.find(own => own.source === item.source.slice(9));

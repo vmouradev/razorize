@@ -60,9 +60,9 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
   const bindingsByModule = indexBindings(bindings);
   const globals = new Set([...browser.names, "Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "globalThis", "NaN", "Infinity", "process", "Date", "Intl", "BigInt",
     "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent"]);
-  const constructible = new Set([...browser.types, "Array", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "ArrayBuffer", "Uint8Array", "DataView", "Proxy", "Function", "WeakRef", "FinalizationRegistry", "Int8Array", "Int16Array", "Int32Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "Float32Array", "Float64Array"]);
+  const constructible = new Set([...browser.types, "Array", "Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date", "ArrayBuffer", "Uint8Array", "DataView", "Proxy", "Function", "WeakRef", "FinalizationRegistry", "Int8Array", "Int16Array", "Int32Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "Float32Array", "Float64Array"]);
   const isGlobal = name => globals.has(name) || constructible.has(name);
-  const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "ReferenceError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
+  const native = new Set(["Array", "Object", "Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "Map", "Set", "WeakMap", "WeakSet", "RegExp", "Promise", "Date"]);
   const modules = new Map();
   const entries = new Map();
   // Each entry waits its turn, so the depth of a package never reaches the limit of the stack.
@@ -972,6 +972,8 @@ ${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${err
       return [...[...hoisted(item)].map(name => `object? ${inner.add(name)} = Js.Undefined;`), ...statement(item, inner)];
     });
     if (module.declarations.has("$effects") && entry.name !== "$effects") attached.push(`_ = ${link(request(module, "$effects"))};`);
+    // A base class may register its own derived classes, so it is created before the derived one starts, as in JavaScript.
+    const base = value.match(/^Js\.Class\("[^"]*", ([\w$.]+), true/)?.[1];
     const own = temps.length ? `object? ${temps.map(item => `${item} = null`).join(", ")};` : "";
     const code = [own, `v${entry.id} = ${value};`, ...attached].join("\n        ");
     const body = value.startsWith("Js.Fn(") && !attached.length ? code : `using JsLoading loading = new(JsHost.Current);
@@ -985,7 +987,9 @@ ${own.isUsed ? `${own.label}: ;` : ""} ${nested(node.finallyBlock, scope)} ${err
     }
     void I${entry.id}()
     {
-        s${entry.id} = true;
+${base ? `        _ = ${base};
+        if (s${entry.id}) { return; }
+` : ""}        s${entry.id} = true;
         ${body}
     }`;
   }

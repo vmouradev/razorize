@@ -17,7 +17,7 @@
 
 ## What is Razorize?
 
-**Razorize** is a command-line transpiler that turns web UI components into a **Razor Class Library** for Blazor Server and Blazor WebAssembly. Give it a source directory or an installed npm package. Reference the generated .NET project, pass parameters in Razor and handle events in C#.
+**Razorize** is a command-line transpiler that turns web UI components into a **Razor Class Library** for Blazor Server and Blazor WebAssembly. Give it a source directory or an installed npm package. Reference the generated .NET project, pass parameters in Razor and handle events in C#. Complex components are converted too, such as Mantine's `Modal`, `Select` and `MultiSelect`.
 
 Source readers share a typed intermediate representation (IR). Published packages take a separate JavaScript-to-C# path. Both produce a buildable library and a report that identifies unsupported exports.
 
@@ -40,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-For a pinned install, use `npm install -g razorize@0.2.0`. To install a local archive, run `npm install -g ./razorize-0.2.0.tgz`. Remove either install with `npm uninstall -g razorize`.
+For a pinned install, use `npm install -g razorize@0.3.0`. To install a local archive, run `npm install -g ./razorize-0.3.0.tgz`. Remove either install with `npm uninstall -g razorize`.
 
 ## Quick start
 
@@ -278,9 +278,10 @@ The quick start produces this layout. Package mode generates `.cs` components, `
 
 ## Current limitations
 
-- On Blazor WebAssembly, the browser suite covers React packages in Chromium with a published .NET 10 app. AOT, WebAssembly threads and other browsers have not been checked. `razorize verify` and the generated gallery run on Blazor Server.
+- On Blazor WebAssembly, the browser suite covers React packages in Chromium with a published .NET 10 app. WebAssembly threads and other browsers have not been checked. `razorize verify` and the generated gallery run on Blazor Server.
 - Source readers implement subsets of each framework. The package translator has gaps such as decorators and classes extending browser types like `HTMLElement`. The tagline uses “web components” broadly. Custom Elements are not a supported package contract.
-- On Blazor Server, round trips affect pointer input and layout reads. A conditional `preventDefault` may arrive after the browser performs its default action.
+- On Blazor Server, round trips affect pointer input and layout reads. A conditional `preventDefault` may arrive after the browser performs its default action. On Blazor WebAssembly it arrives in time unless the runtime is still busy with an earlier event.
+- React Aria collections, such as `ComboBox` and `ListBox`, render into a DOM written in JavaScript and are not supported.
 - On Blazor Server, once eight renders are paused in a [host](src/Transpiler.Runtime/JsHost.cs), further work queues before the render body starts. This can delay display under load.
 
 ## Roadmap

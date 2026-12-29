@@ -227,10 +227,10 @@ test("a published package becomes a typed library that reads Blazor content", as
     ["Loader", "blocked", ["unsupported-script:16"]], ["Meter", "complete", []], ["Portal", "complete", []], ["Provider", "complete", []], ["Tab", "complete", []], ["Tabs", "complete", []]]);
   const tabs = readFileSync(join(root, "out/src/Demo.Ui/Components/Tabs.cs"), "utf8");
   assert.deepEqual([...tabs.matchAll(/\[Parameter\] public (\S+) (\w+) /g)].map(match => match.slice(1).join(" ")), ["string? Value", "string? Gap", "object? GapObject", "double? Size", "bool? Loop", "object? Items",
-    "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component"]);
+    "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component", "Action<ElementReference>? ElementRef"]);
   assert.match(readFileSync(join(root, "out/src/Demo.Ui/Components/Meter.cs"), "utf8"), /string\? Label [\s\S]*string\? Unit [\s\S]*EventCallback<string\?> OnRead /);
   const meter = readPackageTypes(join(input, "node_modules/@acme/ui/index.d.ts")).describe("Meter");
-  assert.deepEqual(meter.parameters.map(item => [item.name, item.isRequired]), [["From", false], ["SetValue", false], ["Label", true], ["Unit", false], ["OnRead", false]]);
+  assert.deepEqual(meter.parameters.map(item => [item.name, item.isRequired]), [["From", false], ["SetValue", false], ["Label", true], ["Unit", false], ["OnRead", false], ["ElementRef", false]]);
   const notices = readFileSync(join(root, "out/THIRD-PARTY-NOTICES.txt"), "utf8");
   const license = readFileSync(new URL("../../LICENSE", import.meta.url), "utf8").replaceAll("\r\n", "\n").trim();
   assert.match(notices, /@acme\/ui@2\.1\.0[\s\S]*MIT License[\s\S]*Razorize/);

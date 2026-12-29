@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
@@ -53,6 +54,7 @@ public sealed class JsHost
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
     int requested;
+    int handled;
     int redrawVersion;
     TaskCompletionSource rendered = new();
     readonly List<(double Order, TaskCompletionSource Turn)> waiting = [];
@@ -192,13 +194,10 @@ public sealed class JsHost
 
     bool IsReady => bridge is not null && Loading == 0 && tail.IsCompleted;
 
+    internal bool IsBusy => Volatile.Read(ref paused) >= pausedLimit || (IsDirect && !IsReady);
+
     internal JsWorker? Compute(Action body)
     {
-        if (Volatile.Read(ref paused) >= pausedLimit || (IsDirect && !IsReady))
-        {
-            throw new JsPending();
-        }
-
         JsWorker own = null!;
         own = JsWorker.Start(() =>
         {
@@ -357,16 +356,24 @@ public sealed class JsHost
         body();
     }, failed, true);
 
-    public Task RunAsync(Action body) => RunAsync(() => JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(() => { RunLoads(); body(); }); } finally { current = null; } }));
+    public Task RunAsync(Action body) => RunAsync(Script(body));
 
-    internal async Task RunAsync(Func<JsWorker> start)
+    Func<JsWorker> Script(Action body) => () => JsWorker.Start(() => { current = this; reads.Forget(); try { JsTasks.Run(() => { RunLoads(); body(); }); } finally { current = null; } });
+
+    IJSInProcessObjectReference? Direct => IsDirect ? bridge as IJSInProcessObjectReference : null;
+    internal void Prevent() => Direct?.InvokeVoid("prevent", handled);
+    void Decide(string type, string code, JsRemote target, string listener, bool isPrevented) => Direct?.InvokeVoid("decide", type, code, target.Id, listener, isPrevented);
+    internal ElementReference Reference(JsRemote? element) => element?.Id is ['b', .. string id] ? new(id, new WebElementReferenceContext(runtime)) : default;
+
+    internal async Task RunAsync(Func<JsWorker> start, bool isEvent = false)
     {
+        bool isPrompt = isEvent && IsDirect && IsReady && current is null;
         List<Func<Task>> callbacks;
         Task previous = tail;
         TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
         tail = turn.Task;
         await previous;
-        if (IsDirect)
+        if (IsDirect && !isPrompt)
         {
             await Task.Yield();
         }
@@ -421,8 +428,30 @@ public sealed class JsHost
 
     public async Task HandleAsync(Action body, object? moment = null, double order = double.PositiveInfinity, bool isAhead = false)
     {
+        int serial = moment is null ? 0 : Direct?.Invoke<int>("moment") ?? 0;
+        if (isHandling && serial != 0 && serial == handled && IsReady && current is null)
+        {
+            object? outer = since;
+            since = moment;
+            try
+            {
+                await RunAsync(Script(() => Guard(body)), true);
+            }
+            finally
+            {
+                since = outer;
+            }
+
+            return;
+        }
+
         if (isHandling)
         {
+            if (serial != 0)
+            {
+                Direct?.InvokeVoid("recall");
+            }
+
             TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
             int index = isAhead ? waiting.FindIndex(item => item.Order > order) : -1;
             waiting.Insert(index < 0 ? waiting.Count : index, (order, turn));
@@ -430,22 +459,13 @@ public sealed class JsHost
         }
 
         isHandling = true;
+        handled = serial;
         turns++;
         since = moment;
         isFocusMoved = false;
         try
         {
-            await RunAsync(() =>
-            {
-                try
-                {
-                    body();
-                }
-                catch (JsException error)
-                {
-                    Report("Uncaught " + Js.Describe(error.Value));
-                }
-            });
+            await RunAsync(Script(() => Guard(body)), moment is not null);
             await SettleAsync();
         }
         finally
@@ -865,6 +885,11 @@ public sealed class JsHost
         }
 
         _ = handler.Body([item]);
+        if (item.Args is KeyboardEventArgs key && item.Read("currentTarget") is JsRemote target)
+        {
+            Decide(type, key.Code, target, path, item.Read("defaultPrevented") is true);
+        }
+
         bool isStopped = item.Fields.ContainsKey("cancelBubble");
         settled = !handler.IsStopping && (isStopped || item.Read("defaultPrevented") is true) ? (type, path, args, isStopped) : null;
     }
@@ -883,6 +908,7 @@ public sealed class JsHost
             if (name == "preventDefault" && target.Cache.GetValueOrDefault("cancelable") is true)
             {
                 target.Cache["defaultPrevented"] = true;
+                Prevent();
             }
             else if (name.StartsWith("stop", StringComparison.Ordinal) && target.Fields.GetValueOrDefault("currentTarget") is JsRemote stop)
             {
@@ -1244,6 +1270,11 @@ public sealed class JsHost
                     foreach (JsFunction receiver in Receivers(id, function, source!, owner))
                     {
                         _ = receiver.Run(owner, values);
+                    }
+
+                    if (source!.Cache.GetValueOrDefault("code") is string code)
+                    {
+                        Decide(Js.Str(source.Cache.GetValueOrDefault("type")), code, owner, Js.Str((double)id), source.Cache.GetValueOrDefault("defaultPrevented") is true);
                     }
                 }, source, source?.Cache.GetValueOrDefault("arrival") as double? ?? double.PositiveInfinity, source?.Cache.GetValueOrDefault("isLate") is true);
                 done.SetResult();
