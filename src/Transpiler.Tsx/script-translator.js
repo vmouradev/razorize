@@ -55,7 +55,8 @@ function withRanges(pattern) {
   });
 }
 
-export function createTranslator({ bindings = defaultBindings, places = new Map() } = {}) {
+// "prepare" turns a source file into JavaScript, and "locate" finds the files that Node does not resolve.
+export function createTranslator({ bindings = defaultBindings, places = new Map(), prepare = (_, code) => code, locate = () => null } = {}) {
   const K = ts.SyntaxKind;
   const bindingsByModule = indexBindings(bindings);
   const globals = new Set([...browser.names, "Object", "Reflect", "Array", "Math", "Number", "String", "Boolean", "JSON", "Symbol", "Function", "parseInt", "parseFloat", "isNaN", "isFinite", "globalThis", "NaN", "Infinity", "process", "Date", "Intl", "BigInt",
@@ -100,7 +101,7 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
 
   // CommonJS files become one lazy value: the body runs once, and every require is an import of the enclosing module.
   function parse(file) {
-    const written = readFileSync(file, "utf8");
+    const written = prepare(file, readFileSync(file, "utf8"));
     // import("x") becomes a promise of the module, or a rejected one when it is not installed. The import goes at the end to keep the line numbers.
     const loads = file.endsWith(".json") || !/\bimport\s*\(/.test(written) ? [] : dynamicImports(ts.createSourceFile(file, written, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
     const isInstalled = node => { const { file: found, binding } = resolve(file, node.arguments[0].text); return Boolean(found || binding); };
@@ -127,6 +128,8 @@ export function createTranslator({ bindings = defaultBindings, places = new Map(
 
   function resolve(from, spec) {
     if (bindingsByModule.has(spec)) return { binding: bindingsByModule.get(spec) };
+    const own = locate(from, spec);
+    if (own) return { file: own };
     if (spec.startsWith(".")) {
       const base = join(dirname(from), spec);
       return { file: candidates(base) };

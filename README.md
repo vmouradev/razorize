@@ -263,7 +263,7 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `--no-cache` | Disable local cache reads and writes. Previews with `--dry-run` already bypass the cache. |
 | `--no-js` | Disable JavaScript emission in source mode. |
 
-With `--strategy auto`, folders only accept React constructs covered by native equivalence tests. Packages still use the runtime. The `hybrid` option uses the available backend for each input and does not yet mix backends within a library. See `strategy` and `strategyReasons` in `reports/conversion.json`. Run `verify` to evaluate your component.
+With `--strategy auto`, folders only accept React constructs covered by native equivalence tests. Anything without that coverage goes to the runtime. `hybrid` uses native Razor for everything it can emit and the runtime for the rest, in the same library. Each exported component belongs entirely to one of them. In folders, the runtime reads React only, requires `@types/react`, and blocks Tailwind, CSS Modules, code from installed packages, and elements that cannot receive the style scope. Packages still use the runtime. See `strategy` and `strategyReasons` in `reports/conversion.json`. Run `verify` to evaluate your component.
 
 **Conversion exit codes** — `0` complete, `1` error, `2` incomplete. A partial conversion can write supported components. Check `isPromoted` to see whether the destination holds the requested result.
 

@@ -463,7 +463,7 @@ test("conversion strategies respect the selected backend and do not promote prev
   const blocked = await preview("runtime");
   assert.equal(blocked.status, 2);
   assert.equal(blocked.exports[0].strategy, null);
-  assert.ok(blocked.exports[0].strategyReasons.some(item => item.code === "runtime-unavailable"));
+  assert.ok(blocked.exports[0].strategyReasons.some(item => item.code === "missing-types"));
   assert.equal((await preview("unknown")).code, "option");
   assert.deepEqual(readdirSync(output), []);
 });

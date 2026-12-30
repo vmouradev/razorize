@@ -1,7 +1,11 @@
 export const reasons = {
   "invalid-contract": "Verifique o arquivo local .mjs, a versão da API e a função do contrato",
   "native-unavailable": "A conversão de pacotes requer o runtime",
-  "runtime-unavailable": "A tradução pelo runtime requer um pacote instalado",
+  "runtime-unavailable": "O runtime atende apenas pacotes e fontes React, e precisa de JavaScript",
+  "unscoped-element": "O runtime não consegue aplicar o escopo de estilos a este elemento",
+  "unscoped-style": "O runtime não consegue aplicar os nomes de estilo renomeados",
+  "css-module": "O runtime ainda não lê classes de CSS Modules",
+  "external-script": "O componente usa código de um pacote instalado",
   "reader-not-proven": "Este leitor ainda não tem equivalência comprovada para a estratégia automática",
   "parameter-not-proven": "Equivalência nativa ainda sem comprovação para parâmetro",
   "identifier-not-proven": "Equivalência nativa ainda sem comprovação para identificador",

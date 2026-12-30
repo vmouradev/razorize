@@ -7,7 +7,7 @@ const isForeign = declaration => /[\\/]node_modules[\\/]@types[\\/]|[\\/]typescr
 // Each entry is a declaration file, or { file, spec } for a package that publishes its components in separate paths.
 export function readPackageTypes(input, contracts = defaultContracts) {
   const entries = [input].flat().map(item => typeof item === "string" ? { file: item, spec: "" } : item);
-  const program = ts.createProgram(entries.map(item => item.file), { noEmit: true, strict: true, skipLibCheck: true, types: [], jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest,
+  const program = ts.createProgram(entries.map(item => item.file), { noEmit: true, strict: true, skipLibCheck: true, types: [], jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.Latest,
     module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler });
   const checker = program.getTypeChecker();
   const modules = entries.map(({ file, spec }) => { const source = program.getSourceFile(file); return { spec, module: source && checker.getSymbolAtLocation(source) }; }).filter(item => item.module);
