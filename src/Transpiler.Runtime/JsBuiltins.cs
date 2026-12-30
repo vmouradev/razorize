@@ -83,7 +83,7 @@ public static partial class Js
             string text => TextMethod(text, name, args),
             JsMap map => MapMethod(map, name, args),
             JsRegex regex => name == "test" ? regex.Exec(Str(Arg(args, 0))) is not null : MatchResult(regex, regex.Exec(Str(Arg(args, 0))), Str(Arg(args, 0))),
-            double value => name is "toPrecision" or "toExponential" ? Digits(value, name, Arg(args, 0)) : name == "toFixed" ? Fixed(value, (int)ToNumber(args.Length > 0 ? args[0] : 0d)) : Invoke(JsIntl.Create("NumberFormat", args), "format", [value]),
+            double value => name is "toPrecision" or "toExponential" ? Digits(value, name, Arg(args, 0)) : name == "toFixed" ? Fixed(value, ToNumber(Arg(args, 0))) : Invoke(JsIntl.Create("NumberFormat", args), "format", [value]),
             JsGenerator generator => generator.Step(name, Arg(args, 0)),
             JsAsyncGenerator stream => stream.Step(name, Arg(args, 0)),
             JsPromise promise => name == "then" ? promise.Then(Arg(args, 0), Arg(args, 1)) : name == "catch" ? promise.Then(null, Arg(args, 0)) : promise.Finally(Arg(args, 0)),
@@ -134,7 +134,38 @@ public static partial class Js
         return name == "toExponential" || power < -6 || power > size ? string.Join('e', parts) : decimal.Parse(value.ToString("e" + size, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture).ToString("F" + Math.Max(0, size - power), CultureInfo.InvariantCulture);
     }
 
-    static string Fixed(double value, int digits) => Math.Abs(value) >= 1e21 ? Str(value) : ((decimal)value == 0 ? 0m : Math.Round(new decimal(value), digits, MidpointRounding.AwayFromZero)).ToString("F" + digits, CultureInfo.InvariantCulture);
+    static string Fixed(double value, double precision)
+    {
+        double count = double.IsNaN(precision) ? 0 : Math.Truncate(precision);
+        if (count is < 0 or > 100)
+        {
+            throw Thrown(NewError("RangeError", "toFixed() digits argument must be between 0 and 100"));
+        }
+
+        if (!double.IsFinite(value) || Math.Abs(value) >= 1e21)
+        {
+            return Str(value);
+        }
+
+        int digits = (int)count;
+        int shift = value == 0 ? 0 : Math.Max(0, 52 - Math.ILogB(Math.Abs(value)));
+        BigInteger scaled = new BigInteger(Math.ScaleB(Math.Abs(value), shift)) * BigInteger.Pow(10, digits);
+        BigInteger rounded = shift == 0 ? scaled : (scaled + (BigInteger.One << (shift - 1))) >> shift;
+        string result = rounded.ToString(CultureInfo.InvariantCulture).PadLeft(digits + 1, '0');
+        return (value < 0 ? "-" : "") + (digits == 0 ? result : result.Insert(result.Length - digits, "."));
+    }
+
+    static int TextPosition(object?[] args, int length, int missing, bool useEndForNaN = false)
+    {
+        if (Arg(args, 1) is JsUndefined)
+        {
+            return missing;
+        }
+
+        double position = ToNumber(args[1]);
+        return double.IsNaN(position) ? (useEndForNaN ? length : 0) : (int)Math.Clamp(position, 0, length);
+    }
+
     static JsRegex Pattern(object? value) => value as JsRegex ?? new JsRegex(value is JsUndefined ? "" : Str(value), "");
     static object? GroupValue(Group group) => group.Success ? group.Value : Undefined;
     static JsObject? MatchResult(JsRegex regex, Match? match, string text)
@@ -247,14 +278,20 @@ public static partial class Js
                 string Swap(Match match) => other is JsFunction ? Str(Call(other, [.. match.Groups.Cast<Group>().Select(group => group.Success ? group.Value : Undefined), (double)match.Index, text])) : System.Text.RegularExpressions.Regex.Replace(Str(other), @"\$(\$|&|\d{1,2})", token => token.Groups[1].Value switch { "$" => "$", "&" => match.Value, string digit => match.Groups[int.Parse(digit, CultureInfo.InvariantCulture)].Value });
                 Regex search = first is JsRegex own ? own.Value : new(System.Text.RegularExpressions.Regex.Escape(Str(first)));
                 return search.Replace(text, Swap, first is JsRegex { IsGlobal: true } || name == "replaceAll" ? -1 : 1);
-            case "includes": return text.Contains(Str(first), StringComparison.Ordinal);
-            case "startsWith": return text.AsSpan(Clamp(args, 1, text.Length, 0)).StartsWith(Str(first), StringComparison.Ordinal);
+            case "includes": return text.AsSpan(TextPosition(args, text.Length, 0)).Contains(Str(first), StringComparison.Ordinal);
+            case "startsWith": return text.AsSpan(TextPosition(args, text.Length, 0)).StartsWith(Str(first), StringComparison.Ordinal);
             case "substr": { int start = Clamp(args, 0, text.Length, 0); double size = Arg(args, 1) is JsUndefined ? text.Length : ToNumber(args[1]); return size > 0 ? text.Substring(start, (int)Math.Min(size, text.Length - start)) : ""; }
             case "isWellFormed": return !System.Text.RegularExpressions.Regex.IsMatch(text, lone);
             case "toWellFormed": return System.Text.RegularExpressions.Regex.Replace(text, lone, "\ufffd");
-            case "endsWith": return text[..Clamp(args, 1, text.Length, text.Length)].EndsWith(Str(first), StringComparison.Ordinal);
-            case "indexOf": return (double)text.IndexOf(Str(first), Clamp(args, 1, text.Length, 0), StringComparison.Ordinal);
-            case "lastIndexOf": return (double)(args.Length > 1 && ToNumber(args[1]) is >= 0 and double limit && limit + Str(first).Length < text.Length ? text[..((int)limit + Str(first).Length)] : text).LastIndexOf(Str(first), StringComparison.Ordinal);
+            case "endsWith": return text[..TextPosition(args, text.Length, text.Length)].EndsWith(Str(first), StringComparison.Ordinal);
+            case "indexOf": return (double)text.IndexOf(Str(first), TextPosition(args, text.Length, 0), StringComparison.Ordinal);
+            case "lastIndexOf":
+                {
+                    string needle = Str(first);
+                    int position = TextPosition(args, text.Length, text.Length, true);
+                    int end = position + Math.Min(needle.Length, text.Length - position);
+                    return (double)text.AsSpan(0, end).LastIndexOf(needle, StringComparison.Ordinal);
+                }
             case "slice": { int start = Clamp(args, 0, text.Length, 0), end = Clamp(args, 1, text.Length, text.Length); return end > start ? text[start..end] : ""; }
             case "substring": { int start = (int)Math.Clamp(ToNumber(first), 0, text.Length), end = args.Length > 1 && args[1] is not JsUndefined ? (int)Math.Clamp(ToNumber(args[1]), 0, text.Length) : text.Length; return text[Math.Min(start, end)..Math.Max(start, end)]; }
             case "trim": return text.Trim();
