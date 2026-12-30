@@ -1,15 +1,16 @@
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describeChanges } from "./changes.js";
-import { build, dotnet, json, lockFile, outputFolder, rulesHash } from "./library.js";
+import { build, dotnet, json, licenseCodes, lockFile, outputFolder, rulesHash } from "./library.js";
 import { gallery, notices, project } from "./library-files.js";
 import { readPackageTypes } from "./package-types.js";
 import { progress } from "./progress.js";
 import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
 import { allows } from "./resources.js";
 import { createTranslator } from "./script-translator.js";
+import { inspectCssResources } from "./styles.js";
 
 const runtime = fileURLToPath(new URL("../Transpiler.Runtime/", import.meta.url));
 const types = { text: "string?", style: "string?", "text-value": "string?", flag: "bool?", number: "double?", content: "RenderFragment?", value: "object?", reference: "Action<ElementReference>?", event: "EventCallback<EventArgs>",
@@ -18,6 +19,12 @@ const types = { text: "string?", style: "string?", "text-value": "string?", flag
 const eventType = ({ kind, binds }) => binds ? `EventCallback<${types[binds]}>` : types[kind];
 const boundReader = kind => kind === "flag" ? "value => Js.Nullish(value) ? null : ReadFlag(value)" : kind === "number" ? "value => Js.Nullish(value) ? null : ReadNumber(value)" : kind.startsWith("text") ? "ReadText" : "ReadValue";
 const readers = { "flag-event": "ReadFlag", "number-event": "ReadNumber", "text-event": "ReadText", "value-event": "ReadValue" };
+
+function resolveStylePath(value) {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return null;
+  return resolveStylePath(value.style ?? value.import ?? value.default);
+}
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
@@ -275,10 +282,26 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
     packages.get(owner).files.push(id);
   }
   const diagnostics = [];
-  const styles = manifest.exports?.["./styles.css"] ?? manifest.style;
-  const stylePath = typeof styles === "string" ? styles : styles?.default;
-  const css = stylePath && existsSync(join(home, stylePath)) ? readFileSync(join(home, stylePath), "utf8") : null;
-  if (css && /@import|url\(\s*["']?(?!data:|#)/i.test(css)) diagnostics.push({ code: "unresolved-resource", source: inside(join(home, stylePath)), line: 1, column: 1, message: "The style sheet uses files that were not copied." });
+  const declaredStyles = manifest.exports?.["./styles.css"] ?? manifest.style;
+  const stylePath = resolveStylePath(declaredStyles);
+  let css = null;
+  if (declaredStyles !== undefined && declaredStyles !== null) {
+    if (!stylePath) {
+      diagnostics.push({ code: "unresolved-resource", source: inside(join(home, "package.json")), line: 1, column: 1, message: "Declared style sheet path is not valid." });
+    } else {
+      const resolvedStyle = resolve(home, stylePath);
+      const relToHome = relative(home, resolvedStyle);
+      if (relToHome.startsWith("..") || isAbsolute(relToHome)) {
+        diagnostics.push({ code: "outside-root", source: inside(join(home, "package.json")), line: 1, column: 1, message: `Declared style sheet '${stylePath}' is outside the package.` });
+      } else if (!existsSync(resolvedStyle) || !statSync(resolvedStyle).isFile()) {
+        diagnostics.push({ code: "unresolved-resource", source: inside(join(home, "package.json")), line: 1, column: 1, message: `Declared style sheet '${stylePath}' was not found.` });
+      } else {
+        const styleSource = inside(resolvedStyle);
+        css = readFileSync(resolvedStyle, "utf8");
+        diagnostics.push(...inspectCssResources(css, { source: styleSource }).diagnostics);
+      }
+    }
+  }
   const sources = [];
   const texts = [];
   for (const [owner, { name: label, version, license, author, files }] of packages) {
@@ -294,7 +317,7 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
     totals: { exports: results.length, complete, blocked: results.length - complete }, omitted: [...components.keys()].filter(item => !wanted.includes(item)),
     isDistributable: !diagnostics.length, exports: results, diagnostics };
   const summary = { ...(isRecovered ? { isRecovered } : {}), totals: conversion.totals, omitted: conversion.omitted, isDistributable: conversion.isDistributable, exports: results };
-  const isPartial = complete < results.length || diagnostics.some(item => item.code === "unresolved-resource");
+  const isPartial = complete < results.length || diagnostics.some(item => !licenseCodes.has(item.code));
   const exitCode = isPartial ? 2 : 0;
   if (!converted.length || isStrict && isPartial) return { exitCode: 2, isPromoted: false, ...summary, diagnostics };
 

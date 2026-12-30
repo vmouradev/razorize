@@ -24,8 +24,13 @@ const cases = {
   reentry: { config: magnet, isHover: true, path: [...hold([50, 10]), ...hold([300, 200], 3), ...hold([-40, -10]), [300, 200]] },
   overdamped: { config: { ...magnet, values: { ...magnet.values, sx: { initial: 0, source: "x", options: { stiffness: 80, damping: 60, mass: 1 } } } },
     isHover: true, path: [...hold([50, 5], 30), [300, 200]] },
+  underdamped: { config: { ...magnet, values: { ...magnet.values, sx: { initial: 0, source: "x", options: { stiffness: 200, damping: 10, mass: 1 } } } },
+    isHover: true, path: [...hold([50, 5], 30), [300, 200]] },
+  critical: { config: { ...magnet, values: { ...magnet.values, sx: { initial: 0, source: "x", options: { stiffness: 100, damping: 20, mass: 1 } } } },
+    isHover: true, path: [...hold([50, 5], 30), [300, 200]] },
   free: { config: { ...still, drag: base }, props: {}, path: flick },
   axis: { config: { ...still, drag: { ...base, axis: "x", constraints: { left: -40, right: 120 } } }, props: { drag: "x", dragConstraints: { left: -40, right: 120 } }, path: flick },
+  axisY: { config: { ...still, drag: { ...base, axis: "y", constraints: { top: -30, bottom: 90 } } }, props: { drag: "y", dragConstraints: { top: -30, bottom: 90 } }, path: [[2, 10], [6, 30], [10, 60], [14, 100]] },
   elastic: { config: { ...still, drag: { ...base, elastic: 0.2, momentum: false, constraints: { left: 0, right: 40, top: 0, bottom: 0 } } },
     props: { dragElastic: 0.2, dragMomentum: false, dragConstraints: { left: 0, right: 40, top: 0, bottom: 0 } }, path: [[50, 50], [150, 90]] },
   rigid: { config: { ...still, drag: { ...base, elastic: 0, constraints: { left: 0, right: 40, top: 0, bottom: 20 } } },
@@ -137,7 +142,7 @@ test("springs, magnetic return and drag follow Motion frame by frame", async t =
       const errors = expected.map((point, i) => Math.max(...point.map((value, axis) => Math.abs(value - actual[i][axis]))));
       const worst = errors.indexOf(Math.max(...errors));
       report[name] = { error: errors[worst], frame: worst, expected: expected[worst], actual: actual[worst],
-        travel: Math.max(...expected.map(([left]) => Math.abs(left - expected[0][0]))) };
+        travel: Math.max(...expected.map(([left, top]) => Math.hypot(left - expected[0][0], top - expected[0][1]))) };
     }
   }));
   if (process.env.REPORT) console.log(report);
@@ -194,4 +199,27 @@ test("fifty mounts leave no listener, observer or frame behind", async t => {
   }, [cases.magnet, cases.container, cases.snap]);
   assert.ok(result.peak > 0);
   assert.deepEqual({ ...result, peak: 0 }, { listeners: 0, observers: 0, frames: 0, peak: 0 });
+});
+
+test("animate honors prefers-reduced-motion when reducible and runs otherwise", async t => {
+  const script = await bundle(`import { animate } from "../../src/Transpiler.Tsx/motion.js"; window.runAnimate = animate;`);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [reducedMotion, isMotionReducible, expectedCount] of [
+    ["reduce", true, 0],
+    ["reduce", false, 1],
+    ["no-preference", true, 1]
+  ]) {
+    const context = await browser.newContext({ reducedMotion });
+    const page = await context.newPage();
+    await page.setContent(`<div class="item"></div>`);
+    await page.addScriptTag({ content: script });
+    const count = await page.evaluate(reducible => {
+      const target = document.querySelector(".item");
+      window.runAnimate(target, JSON.stringify([{ opacity: 0 }, { opacity: 1 }]), JSON.stringify({ duration: 400, iterations: null }), reducible);
+      return target.getAnimations().length;
+    }, isMotionReducible);
+    assert.equal(count, expectedCount, `${reducedMotion} reducible=${isMotionReducible}`);
+    await context.close();
+  }
 });

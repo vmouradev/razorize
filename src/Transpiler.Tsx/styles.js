@@ -27,6 +27,200 @@ const isKeyframes = node => /^(?:-\w+-)?keyframes$/i.test(node.name);
 const isAlternative = node => node.type === "pseudo" && /^:(?:is|where)$/i.test(node.value);
 const isShadowOrGlobal = node => node.type === "pseudo" &&
   /^(?::host|:deep|::v-deep|:global|:slotted|::slotted|::part|::view-transition)/i.test(node.value);
+const isInlineCssUrl = reference => !reference || /^(?:data:|#)/i.test(reference);
+const isRemoteCssUrl = reference => /^(?:https?:)?\/\//i.test(reference);
+const isIdentChar = ch => ch !== undefined && /[a-zA-Z0-9_-]/.test(ch);
+
+function readQuotedString(text, start) {
+  const quote = text[start];
+  let index = start + 1;
+  let value = "";
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === "\\") {
+      if (index + 1 < text.length) {
+        value += text[index + 1];
+        index += 2;
+      } else {
+        index += 1;
+      }
+      continue;
+    }
+    if (ch === quote) return { value, end: index + 1 };
+    value += ch;
+    index += 1;
+  }
+  return { value, end: text.length };
+}
+
+function skipComment(text, start) {
+  const end = text.indexOf("*/", start + 2);
+  return end < 0 ? text.length : end + 2;
+}
+
+function readUrlCall(text, start) {
+  let index = start;
+  while (index < text.length && /\s/.test(text[index])) index++;
+  if (index >= text.length) return { reference: "", end: index };
+  if (text[index] === '"' || text[index] === "'") {
+    const { value, end } = readQuotedString(text, index);
+    let close = end;
+    while (close < text.length && text[close] !== ")") {
+      if (text[close] === "/" && text[close + 1] === "*") close = skipComment(text, close);
+      else close++;
+    }
+    return { reference: value.trim(), end: close < text.length ? close + 1 : close };
+  }
+  let value = "";
+  while (index < text.length && text[index] !== ")") {
+    if (text[index] === "\\" && index + 1 < text.length) {
+      value += text[index + 1];
+      index += 2;
+      continue;
+    }
+    if (text[index] === "/" && text[index + 1] === "*") {
+      index = skipComment(text, index);
+      continue;
+    }
+    value += text[index++];
+  }
+  return { reference: value.trim(), end: index < text.length ? index + 1 : index };
+}
+
+function scanCssValue(text, { onUrl, onImageSetString }) {
+  let out = "";
+  let index = 0;
+  let imageSetDepth = 0;
+  const stack = [];
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === "/" && text[index + 1] === "*") {
+      const end = skipComment(text, index);
+      out += text.slice(index, end);
+      index = end;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const { value, end } = readQuotedString(text, index);
+      const raw = text.slice(index, end);
+      if (imageSetDepth > 0 && stack.at(-1) === "image-set") onImageSetString?.(value.trim());
+      out += raw;
+      index = end;
+      continue;
+    }
+    if (!isIdentChar(text[index - 1])) {
+      const rest = text.slice(index);
+      const urlMatch = rest.match(/^url\(/i);
+      if (urlMatch) {
+        const { reference, end } = readUrlCall(text, index + urlMatch[0].length);
+        const raw = text.slice(index, end);
+        const replacement = onUrl?.(reference, raw);
+        out += replacement ?? raw;
+        index = end;
+        continue;
+      }
+      const imageSetMatch = rest.match(/^(?:-webkit-)?image-set\(/i);
+      if (imageSetMatch) {
+        stack.push("image-set");
+        imageSetDepth++;
+        out += imageSetMatch[0];
+        index += imageSetMatch[0].length;
+        continue;
+      }
+      const fnMatch = rest.match(/^[a-zA-Z_-][a-zA-Z0-9_-]*\(/);
+      if (fnMatch) {
+        stack.push("fn");
+        out += fnMatch[0];
+        index += fnMatch[0].length;
+        continue;
+      }
+    }
+    if (ch === "(") stack.push("group");
+    else if (ch === ")" && stack.length) {
+      if (stack.pop() === "image-set") imageSetDepth--;
+    }
+    out += ch;
+    index++;
+  }
+  return out;
+}
+
+function readImportReference(params) {
+  let index = 0;
+  while (index < params.length) {
+    if (/\s/.test(params[index])) { index++; continue; }
+    if (params[index] === "/" && params[index + 1] === "*") { index = skipComment(params, index); continue; }
+    break;
+  }
+  if (index >= params.length) return "";
+  if (params[index] === '"' || params[index] === "'") return readQuotedString(params, index).value.trim();
+  const urlMatch = params.slice(index).match(/^url\(/i);
+  if (urlMatch) return readUrlCall(params, index + urlMatch[0].length).reference;
+  return params.slice(index).trim();
+}
+
+function inspectDeclResources(decl, { source, resolveUrl, resources, resolvedUrls, report }) {
+  const references = [];
+  decl.value = scanCssValue(decl.value, {
+    onUrl(reference) {
+      if (isInlineCssUrl(reference)) return null;
+      if (!isRemoteCssUrl(reference) && resolveUrl) {
+        const resolved = resolveUrl(reference, source);
+        if (resolved) {
+          resources.add(reference);
+          resolvedUrls.add(resolved);
+          return `url("${resolved}")`;
+        }
+      }
+      references.push(reference);
+      return null;
+    },
+    onImageSetString(reference) {
+      if (!isInlineCssUrl(reference)) references.push(reference);
+    }
+  });
+  for (const reference of references) {
+    if (resolvedUrls.has(reference)) continue;
+    resources.add(reference);
+    if (isRemoteCssUrl(reference)) report("external-url", `Address '${reference}' is remote.`, decl);
+    else report("unresolved-resource", `Resource '${reference}' must be resolved before distribution.`, decl);
+  }
+}
+
+export function inspectCssResources(css, { source = null, resolveUrl } = {}) {
+  const diagnostics = [];
+  const resources = new Set();
+  const resolvedUrls = new Set();
+  const report = (code, message, node) => {
+    const start = node?.source?.start;
+    diagnostics.push({
+      code, ...(source ? { source } : {}), line: start?.line ?? 1, column: start?.column ?? 1, message
+    });
+  };
+  let root;
+  try {
+    root = postcss.parse(css);
+  } catch (error) {
+    if (error.name === "CssSyntaxError") {
+      diagnostics.push({
+        code: "invalid-css", ...(source ? { source } : {}), line: error.line ?? 1, column: error.column ?? 1, message: "Invalid CSS."
+      });
+      return { resources: [], diagnostics };
+    }
+    throw error;
+  }
+  root.walkAtRules(/^import$/i, rule => {
+    const reference = readImportReference(rule.params);
+    if (/^data:/i.test(reference)) return;
+    if (reference) resources.add(reference);
+    if (isRemoteCssUrl(reference)) report("external-url", `Address '${reference}' is remote.`, rule);
+    else report("unresolved-resource", `Style sheet import '${reference || rule.params.trim()}' was not copied.`, rule);
+  });
+  root.walkDecls(decl => {
+    inspectDeclResources(decl, { source, resolveUrl, resources, resolvedUrls, report });
+  });
+  return { resources: [...resources], diagnostics };
+}
 
 function subject(selector) {
   const last = selector.nodes.findLastIndex(node => node.type === "combinator");
@@ -243,22 +437,13 @@ export async function convertStyles(input, { scope, classes = [], resolveUrl } =
       decl.value = isFace(decl) ? `"${scope}-${familyName(decl.value)}"`
         : scopeFonts(decl.value, property === "font" || (property !== "font-family" && fontSize.test(decl.value)));
     }
-    decl.value = decl.value.replace(/url\(\s*(["']?)(.*?)\1\s*\)/gi, (match, quote, reference) => {
-      const resolved = /^(?:data:|#|(?:https?:)?\/\/)/i.test(reference) ? null : resolveUrl?.(reference, origins.get(decl.source.input)?.source);
-      if (!resolved) return match;
-      resources.add(reference);
-      resolvedUrls.add(resolved);
-      return `url("${resolved}")`;
+    inspectDeclResources(decl, {
+      source: origins.get(decl.source.input)?.source,
+      resolveUrl,
+      resources,
+      resolvedUrls,
+      report
     });
-    for (const [, , reference] of [
-      ...decl.value.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi),
-      ...(/image-set\(/i.test(decl.value) ? decl.value.replace(/(?:url|type)\(.*?\)/gi, "").matchAll(/(["'])(.*?)\1/g) : [])
-    ]) {
-      if (/^(?:data:|#)/i.test(reference) || resolvedUrls.has(reference)) continue;
-      resources.add(reference);
-      if (/^(?:https?:)?\/\//i.test(reference)) report("external-url", `Address '${reference}' is remote.`, decl);
-      else report("unresolved-resource", `Resource '${reference}' must be resolved before distribution.`, decl);
-    }
     if (decl.prop.startsWith(`--${scope}-`) || new RegExp(`var\\(\\s*--${scope}-`).test(decl.value)) {
       report("token-collision", `Custom properties starting with '--${scope}-' are reserved for consumer overrides.`, decl);
     }
