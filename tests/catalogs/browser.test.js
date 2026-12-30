@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { openApp } from "./script-app.js";
+import { isWasm, openApp } from "./script-app.js";
 
 const source = `
 import { createContext, createElement, forwardRef, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -809,4 +809,98 @@ export const App = () => {
   };
   const expected = await run(react);
   assert.deepEqual(await run(address), expected, output().slice(-1000));
+});
+
+test("animation state arrives with getAnimations without caching past mutations or turns", { timeout: 180000 }, async t => {
+  const source = `import { useEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [step, setStep] = useState("idle");
+  const [shortRun, setShortRun] = useState(false);
+  const [seen, setSeen] = useState("");
+  const box = useRef(null), shortBox = useRef(null), anim = useRef(null), shortAnim = useRef(null);
+  useEffect(() => document.body.setAttribute("data-ready", "yes"), []);
+  const read = () => {
+    const item = box.current.getAnimations()[0];
+    anim.current = item;
+    setSeen(["read", item.playState, typeof item.pending, typeof item.startTime, typeof item.currentTime, item.playbackRate].join(","));
+  };
+  const mutate = () => {
+    const item = anim.current;
+    const states = [];
+    item.pause(); states.push(item.playState);
+    item.play(); states.push(item.playState);
+    item.playbackRate = 2; states.push(item.playbackRate);
+    item.currentTime = 500; states.push(item.currentTime >= 500 && item.currentTime < 1500);
+    item.pause(); item.reverse(); states.push(item.playState);
+    item.finish(); states.push(item.playState);
+    item.cancel(); states.push(item.playState);
+    setSeen("mutate:" + states.join(","));
+  };
+  const grabShort = () => {
+    const item = shortBox.current.getAnimations()[0];
+    shortAnim.current = item;
+    setSeen("short:" + item.playState);
+  };
+  const recheckShort = () => setSeen("after:" + shortAnim.current.playState);
+  return jsxs("main", { children: [
+    jsx("style", { children: "@keyframes fade { from { opacity: 1 } to { opacity: 0.2 } }" }),
+    jsx("button", { id: "start", onClick: () => setStep("running"), children: "Start" }),
+    jsx("button", { id: "read", onClick: read, children: "Read" }),
+    jsx("button", { id: "mutate", onClick: mutate, children: "Mutate" }),
+    jsx("button", { id: "short", onClick: () => setShortRun(true), children: "Short" }),
+    jsx("button", { id: "grab", onClick: grabShort, children: "Grab" }),
+    jsx("button", { id: "recheck", onClick: recheckShort, children: "Recheck" }),
+    jsx("div", { id: "box", ref: box, style: step === "running" ? { animation: "fade 2s linear forwards" } : {}, children: "Box" }),
+    jsx("div", { id: "short-box", ref: shortBox, style: shortRun ? { animation: "fade 2s linear forwards" } : {}, children: "Short" }),
+    jsx("output", { children: seen })
+  ] });
+}`;
+  const { react, address, browser, output } = await openApp(t, "animation-fresh", source);
+  const run = async (url, checkScans) => {
+    const page = await browser.newPage();
+    let watching = false;
+    const scans = [];
+    if (checkScans) {
+      page.on("websocket", socket => socket.on("framereceived", ({ payload }) => {
+        if (!watching) return;
+        const text = typeof payload === "string" ? payload : Buffer.from(payload).toString("utf8");
+        for (const prop of ["playState", "pending", "startTime", "currentTime", "playbackRate"]) {
+          if (text.includes(`get\\u0000${prop}`) || text.includes(`get\0${prop}`)) scans.push(prop);
+        }
+      }));
+    }
+    await page.goto(url);
+    await page.locator("body[data-ready]").waitFor();
+    await page.click("#start");
+    await page.waitForFunction(() => document.getElementById("box").getAnimations().some(item => item.playState === "running"));
+    watching = true;
+    await page.click("#read");
+    await page.waitForFunction(() => document.querySelector("output").textContent.startsWith("read,"));
+    watching = false;
+    const readOut = await page.locator("output").textContent();
+    await page.click("#mutate");
+    await page.waitForFunction(() => document.querySelector("output").textContent.startsWith("mutate:"));
+    const mutateOut = await page.locator("output").textContent();
+    await page.click("#short");
+    await page.waitForFunction(() => document.getElementById("short-box").getAnimations().some(item => item.playState === "running"));
+    await page.click("#grab");
+    await page.waitForFunction(() => document.querySelector("output").textContent.startsWith("short:"));
+    const shortOut = await page.locator("output").textContent();
+    await page.evaluate(() => document.getElementById("short-box").getAnimations()[0].finish());
+    await page.click("#recheck");
+    await page.waitForFunction(() => document.querySelector("output").textContent.startsWith("after:"));
+    const afterOut = await page.locator("output").textContent();
+    await page.close();
+    return { readOut, mutateOut, shortOut, afterOut, scans };
+  };
+  const expected = await run(react, false);
+  assert.equal(expected.readOut, "read,running,boolean,number,number,1");
+  assert.equal(expected.mutateOut, "mutate:paused,running,2,true,running,finished,idle");
+  assert.equal(expected.shortOut, "short:running");
+  assert.equal(expected.afterOut, "after:finished");
+  const actual = await run(address, !isWasm);
+  assert.deepEqual({ readOut: actual.readOut, mutateOut: actual.mutateOut, shortOut: actual.shortOut, afterOut: actual.afterOut },
+    { readOut: expected.readOut, mutateOut: expected.mutateOut, shortOut: expected.shortOut, afterOut: expected.afterOut }, output().slice(-1000));
+  if (!isWasm) assert.deepEqual(actual.scans, [], `Extra browser scans after getAnimations(): ${actual.scans.join(", ")}`);
 });

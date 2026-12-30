@@ -337,6 +337,7 @@ function pack(value) {
   if (value instanceof Event) return packEvent(value);
   if (value instanceof Date) return { d: Number.isNaN(value.getTime()) ? null : value.getTime() };
   if (value instanceof Node) return { h: idOf(value), k: kinds(value), c: { nodeType: value.nodeType, nodeName: value.nodeName, ...(value.tagName ? { tagName: value.tagName, ...(value.shadowRoot ? {} : { shadowRoot: null }) } : {}) } };
+  if (window.Animation && value instanceof Animation) return { h: idOf(value), k: kinds(value), f: { playState: value.playState, pending: value.pending, startTime: pack(value.startTime), currentTime: pack(value.currentTime), playbackRate: pack(value.playbackRate) } };
   const prototype = Object.getPrototypeOf(value);
   return prototype === null || prototype === Object.prototype ? plain(value, Object.keys(value)) : { h: idOf(value), k: kinds(value) };
 }
