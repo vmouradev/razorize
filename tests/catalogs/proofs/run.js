@@ -8,7 +8,7 @@ const cli = resolve(import.meta.dirname, "../../../src/Transpiler.Tsx/cli.js");
 export function command(...args) {
   return new Promise((done, reject) => {
     execFile(process.execPath, [cli, ...args], { timeout: 900000, maxBuffer: 1 << 26 }, (error, stdout, stderr) => {
-      if (!stdout) return reject(new Error(stderr || error?.message));
+      if (!stdout) return reject(new Error(`${stderr || error?.message} (code ${error?.code}, signal ${error?.signal})`));
       return done({ status: error ? error.code : 0, ...JSON.parse(stdout) });
     });
   });
