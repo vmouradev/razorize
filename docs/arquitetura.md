@@ -53,6 +53,16 @@ O comando retorna JSON com os arquivos em memória, o mapa de parâmetros e os d
 
 O emissor trata texto, atributos booleanos, referências tipadas, condicionais e alguns eventos com `EventCallback`. Valores de texto passam pela codificação do Blazor. A geração não sanitiza URLs ou CSS. Scripts e expressões opacas ficam bloqueados. A suíte de integração compila os arquivos em um consumidor independente e verifica o HTML com `HtmlRenderer`.
 
+O markup aninhado é montado como texto antes de ter uma posição no arquivo. Por isso o emissor insere marcas de controle no início de cada elemento, atributo, evento e expressão e as retira na escrita final, quando registra a origem em `Locations`. Os valores passam por JSON, que escapa esses caracteres, então uma marca nunca vem da fonte.
+
+## Escolher entre Razor nativo e runtime
+
+`strategy.js` decide por exportação. `library.js` e `package-library.js` fornecem o resultado do emissor nativo e o do tradutor, e o mesmo `runtime-files.js` grava os componentes que ficam no runtime.
+
+- Em pastas, `source-runtime.js` transpila cada módulo com as linhas de origem, aplica o escopo de estilos aos elementos e recusa o que não consegue marcar.
+- Em pacotes, `package-native.js` reescreve as chamadas `jsx()` como JSX tipado pela declaração e usa o leitor React. O componente só fica nativo se os parâmetros forem os mesmos da versão do runtime.
+- Um componente do runtime vê um componente Razor como conteúdo fechado. Se algum deles usa `Children`, `cloneElement`, `isValidElement` ou as propriedades dos filhos, os nativos da biblioteca também vão para o runtime quando a tradução permite.
+
 ## Inspeção de conteúdo TSX
 
 O leitor em Node usa o parser do TypeScript para extrair uma expressão sem executar o módulo. O utilitário `Transpiler.Inspect` lê o documento JSON pela entrada padrão, valida os tipos em C# e escreve as referências como uma lista JSON.

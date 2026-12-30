@@ -508,6 +508,41 @@ test("maps original TSX lines to emitted markup and the public parameter", async
   assert.ok(content[parameter.generated.line - 1].slice(parameter.generated.column - 1).startsWith("Title {"));
 });
 
+test("maps nested elements, attributes, events and expressions without changing the output", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"ui","main":"index.tsx","license":"MIT"}',
+    "index.tsx": `import { useState } from "react";
+export function Greeting({ title }: { title: string }) {
+  const [open, setOpen] = useState(false);
+  return <section>
+    <h2
+      title={title}>{title}</h2>
+    {open ? <p>one</p> : <Mark/>}
+    <button
+      onClick={() => setOpen(!open)}>go</button>
+  </section>;
+}
+function Mark() { return <i>mark</i>; }`
+  });
+  const output = folder(t);
+  const result = await convertLibrary(source, { output, name: "Demo", compile: approve });
+  assert.equal(result.exitCode, 0, JSON.stringify(result));
+  const content = readFileSync(join(output, "src/Demo/Components/Greeting.razor"), "utf8");
+  assert.doesNotMatch(content, /[\u0000-\u0008\u000b-\u001f]/);
+  const rows = content.split("\n");
+  const { locations } = JSON.parse(readFileSync(join(output, "reports/mapping.json"), "utf8"));
+  const found = locations.filter(item => item.component === "Greeting").map(({ kind, original, generated }) => [kind, original.startLine, rows[generated.line - 1].slice(generated.column - 1)]);
+  const at = (kind, line, start) => assert.ok(found.some(item => item[0] === kind && item[1] === line && item[2].startsWith(start)), `${kind} ${line} ${start}\n${JSON.stringify(found)}`);
+  at("element", 5, "<h2");
+  at("attribute", 6, "title=");
+  at("expression", 6, "@(Title)");
+  at("element", 7, "<p");
+  at("element", 7, "<Mark");
+  at("element", 8, "<button");
+  at("event", 9, "@onclick=");
+  assert.equal(found.filter(([kind, line]) => line === 4 && ["markup", "element"].includes(kind)).length, 1);
+});
+
 test("analyze reports blocked source exports without a destination or build", t => {
   const source = folder(t, {
     "package.json": '{"name":"sample","main":"index.tsx","license":"MIT"}',
