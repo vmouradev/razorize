@@ -448,3 +448,14 @@ test("CLI package contracts are explicit, versioned and preserve built-in contra
   assert.equal(invoke("--contract", "https://example.invalid/plugin.mjs").diagnostics[0].code, "invalid-contract");
   assert.equal(existsSync(join(root, "output")), false);
 });
+
+test("analyze reports selected package exports without promoting files", t => {
+  const { input, options } = workspace(t);
+  const run = spawnSync(process.execPath, [join(import.meta.dirname, "cli.js"), "analyze", input, "--package", "@acme/ui", "--select", "Tab", "--json"], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.coverage, 1);
+  assert.deepEqual(report.strategies, { native: 0, runtime: 1 });
+  assert.deepEqual(report.exports.map(item => item.export), ["Tab"]);
+  assert.equal(existsSync(options.output), false);
+});

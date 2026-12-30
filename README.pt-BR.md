@@ -230,11 +230,16 @@ Execute `razorize` sem argumentos para abrir o terminal interativo. Use `--json`
 | Comando | Função |
 | --- | --- |
 | `razorize inspect <pasta>` | Inventaria módulos e exportações. |
+| `razorize analyze <pasta>` | Mostra quais componentes podem ser convertidos e por que os demais foram bloqueados. |
 | `razorize convert <pasta> --out <destino> --name <Nome>` | Gera uma biblioteca com nome em PascalCase. Separe as pastas de origem e destino. |
 | `razorize verify <biblioteca> --plan <arquivo> --out <destino>` | Compara a biblioteca com a referência. Adicione `--strict` para sinalizar reprovações no código de saída. |
 | `razorize fetch` | Obtém um commit Git, uma versão npm ou um arquivo offline. Consulte `razorize help fetch`. |
 | `razorize resources <pasta> --scope <nome>` | Inspeciona estilos, imagens, fontes e licenças. |
 | `razorize help [comando]` · `razorize version` | Exibe a ajuda ou a versão instalada. |
+
+### Análise de compatibilidade
+
+Use `razorize analyze ./app --package @mantine/core --select Badge --json` para verificar uma exportação ou `razorize analyze ./ui` para analisar código-fonte. A análise não gera nem compila a biblioteca. O campo `coverage` mede a fração das exportações analisadas que o transpilador aceita e vale `null` quando não há exportações avaliadas. A equivalência visual continua pendente. O código de saída é 0 para análise completa sem bloqueios de conversão, 2 para conversão parcial e 1 para erro.
 
 ### Conversão de pacotes
 

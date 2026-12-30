@@ -230,11 +230,16 @@ Run `razorize` without arguments for the interactive terminal. Help text is in P
 | Command | Purpose |
 | --- | --- |
 | `razorize inspect <folder>` | Inventory source modules and exports. |
+| `razorize analyze <folder>` | Report which components can be converted and why others were blocked. |
 | `razorize convert <folder> --out <dir> --name <Name>` | Build a library with a PascalCase project name. Keep input and output directories separate. |
 | `razorize verify <library> --plan <file> --out <dir>` | Compare the library against a reference. Add `--strict` to propagate verification failures to the exit code. |
 | `razorize fetch` | Retrieve a pinned Git commit, npm version or offline archive. See `razorize help fetch`. |
 | `razorize resources <folder> --scope <name>` | Inspect styles, images, fonts and licenses. |
 | `razorize help [command]` · `razorize version` | Show usage or the installed version. |
+
+### Compatibility analysis
+
+Use `razorize analyze ./app --package @mantine/core --select Badge --json` to check one export or `razorize analyze ./ui` for source code. Analysis skips library generation and compilation. The `coverage` field is the fraction of analyzed exports accepted by the transpiler, or `null` when no exports were assessed. Visual equivalence remains unverified. Exit codes are 0 for complete analysis without conversion blockers, 2 for incomplete conversion and 1 for errors.
 
 ### Package conversion
 

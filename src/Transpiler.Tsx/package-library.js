@@ -224,15 +224,15 @@ ${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ?
 `;
 }
 
-export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], strategy = "runtime", useCache = false, compile = build, contracts }) {
+export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], strategy = "runtime", useCache = false, analyzeOnly = false, compile = build, contracts }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) fail("invalid-package", "The package name is not valid.");
   // "Name:property=export" gives the provider a value that the package exports.
   const [provider = null, settings = ""] = wrapper?.split(":") ?? [];
   const root = realpathSync.native(folder);
-  const target = outputFolder(root, output);
-  if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
-  const isRecovered = !isPreview && recover(target);
+  const target = analyzeOnly ? null : outputFolder(root, output);
+  if (!analyzeOnly && isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
+  const isRecovered = !analyzeOnly && !isPreview && recover(target);
   const options = { name, selection, strategy, isStrict, packageName, provider: wrapper, plugin };
   return runConversion({ root, target, options, compile, useCache: useCache && !isPreview && !isRecovered && !contracts },
     context => generatePackage({ ...context, root, target, name, isStrict, isPreview, selection, strategy, isRecovered, packageName, plugin, provider, settings, contracts }));
@@ -376,6 +376,7 @@ async function generatePackage({ compile, rules, tools, root, target, name, isSt
   const exitCode = isPartial ? 2 : 0;
   if (!converted.length || isStrict && isPartial) return { exitCode: 2, isPromoted: false, ...summary, diagnostics };
 
+  if (target === null) return { exitCode: isPartial ? 2 : 0, ...summary, diagnostics };
   const files = new Map();
   const write = (path, content) => files.set(path, Buffer.from(content.replaceAll("\r\n", "\n")));
   const library = `src/${name}/`;

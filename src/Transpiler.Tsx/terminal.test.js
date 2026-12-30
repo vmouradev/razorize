@@ -93,3 +93,13 @@ test("a command reports its progress and its errors from another process", async
   assert.match(stripVTControlCharacters(progress), /Traduzindo.*█{10}░{10}.* 5 de 10 .*3s/);
   await assert.rejects(runCommand(["inspect", import.meta.dirname], { output, signal: AbortSignal.abort() }), /cancelado/);
 });
+
+test("analysis shows counts and blockers without claiming visual equivalence", () => {
+  const text = stripVTControlCharacters(show(["analyze", "ui"], {
+    totals: { exports: 2, complete: 1, blocked: 1 }, strategies: { native: 1, runtime: 0 },
+    diagnostics: [{ exportName: "Card", code: "unsupported-script", message: "WithStatement" }]
+  }));
+  assert.match(text, /1 de 2/);
+  assert.match(text, /Card.*unsupported-script/);
+  assert.match(text, /ainda não verificada/);
+});

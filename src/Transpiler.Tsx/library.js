@@ -321,6 +321,7 @@ function withMarkup(report, converted) {
 }
 
 export async function runConversion({ root, target, options, compile, useCache }, run) {
+  if (target === null) return run({});
   const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
   const tools = { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies };
   const rules = rulesHash();
@@ -329,16 +330,16 @@ export async function runConversion({ root, target, options, compile, useCache }
   return cache.convert(() => run({ compile: cache.compile(compile), rules, tools }));
 }
 
-export async function convertLibrary(folder, { output, name, isScriptAllowed = true, isStrict = false, isPreview = false, selection = [], strategy = "native", useCache = false, compile = build }) {
+export async function convertLibrary(folder, { output, name, isScriptAllowed = true, isStrict = false, isPreview = false, selection = [], strategy = "native", useCache = false, analyzeOnly = false, compile = build }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) {
     fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   }
   const scope = name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-").replaceAll(".", "-").toLowerCase();
   const namespace = name + ".Components";
   const root = realpathSync.native(folder);
-  const target = outputFolder(root, output);
-  if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
-  const isRecovered = !isPreview && recover(target);
+  const target = analyzeOnly ? null : outputFolder(root, output);
+  if (!analyzeOnly && isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
+  const isRecovered = !analyzeOnly && !isPreview && recover(target);
   const options = { name, selection, strategy, isStrict, isScriptAllowed };
   return runConversion({ root, target, options, compile, useCache: useCache && !isPreview && !isRecovered },
     context => generateLibrary({ ...context, folder, root, target, name, isStrict, isPreview, selection, strategy, isRecovered, scope, namespace, isScriptAllowed }));
@@ -437,6 +438,7 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
   const summary = { ...(isRecovered ? { isRecovered } : {}), totals, omitted, included: conversion.included, input, isDistributable, exports: results };
   if (!complete || (isStrict && isPartial)) return { exitCode: 2, isPromoted: false, ...summary, diagnostics: allDiagnostics };
 
+  if (target === null) return { exitCode: isPartial ? 2 : 0, ...summary, diagnostics: allDiagnostics };
   const files = new Map();
   const write = (path, content) => files.set(path, Buffer.isBuffer(content) ? content : Buffer.from(content.replaceAll("\r\n", "\n")));
   const library = `src/${name}/`;

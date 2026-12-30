@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -506,4 +506,21 @@ test("maps original TSX lines to emitted markup and the public parameter", async
   assert.ok(content[state.generated.line - 1].slice(state.generated.column - 1).startsWith("__state0;"));
   assert.equal(parameter.generated.file, "src/Demo/Components/Greeting.razor");
   assert.ok(content[parameter.generated.line - 1].slice(parameter.generated.column - 1).startsWith("Title {"));
+});
+
+test("analyze reports blocked source exports without a destination or build", t => {
+  const source = folder(t, {
+    "package.json": '{"name":"sample","main":"index.tsx","license":"MIT"}',
+    "index.tsx": 'export function Good(){return <p>ok</p>} export function Missing(){return <Other/>}'
+  });
+  const before = tree(source);
+  const run = spawnSync(process.execPath, [cli, "analyze", source, "--json"], { encoding: "utf8" });
+  assert.equal(run.status, 2, run.stdout + run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.deepEqual(report.totals, { exports: 2, complete: 1, blocked: 1 });
+  assert.deepEqual(report.strategies, { native: 1, runtime: 0 });
+  assert.equal(report.coverage, 0.5);
+  assert.ok(report.diagnostics.some(item => item.exportName === "Missing"));
+  assert.equal(report.verification, "not-run");
+  assert.deepEqual(tree(source), before);
 });
