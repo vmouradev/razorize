@@ -225,6 +225,10 @@ test("a published package becomes a typed library that reads Blazor content", as
   assert.deepEqual(result.totals, { exports: 6, complete: 5, blocked: 1 });
   assert.deepEqual(result.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code, line }) => `${code}:${line}`)]), [
     ["Loader", "blocked", ["unsupported-script:16"]], ["Meter", "complete", []], ["Portal", "complete", []], ["Provider", "complete", []], ["Tab", "complete", []], ["Tabs", "complete", []]]);
+  const mapping = JSON.parse(readFileSync(join(root, "out/reports/mapping.json"), "utf8"));
+  assert.ok(mapping.components.find(item => item.exportName === "Tabs").parameters.some(item => item.source === "gap" && item.target === "Gap"));
+  const sarif = JSON.parse(readFileSync(join(root, "out/reports/diagnostics.sarif"), "utf8"));
+  assert.ok(sarif.runs[0].results.some(item => item.ruleId === "unsupported-script"));
   const tabs = readFileSync(join(root, "out/src/Demo.Ui/Components/Tabs.cs"), "utf8");
   assert.deepEqual([...tabs.matchAll(/\[Parameter\] public (\S+) (\w+) /g)].map(match => match.slice(1).join(" ")), ["string? Value", "string? Gap", "object? GapObject", "double? Size", "bool? Loop", "object? Items",
     "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component", "Action<ElementReference>? ElementRef"]);

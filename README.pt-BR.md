@@ -268,11 +268,15 @@ generated/
 ├── samples/Gallery/
 ├── reports/
 │   ├── conversion.json
+│   ├── diagnostics.sarif
+│   ├── mapping.json
 │   └── verification.json
 ├── source.lock.json
 ├── THIRD-PARTY-NOTICES.txt
 └── README.md
 ```
+
+O arquivo `reports/mapping.json` relaciona as exportações e propriedades originais aos componentes, arquivos e parâmetros gerados. O arquivo `reports/diagnostics.sarif` reúne os diagnósticos da conversão em SARIF 2.1.0.
 
 O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe componentes `.cs`, `Scripts/Library.cs`, `Runtime/` e `wwwroot/script-bridge.js`. Para estilos e recursos estáticos, consulte o README gerado. O arquivo de controle registra informações sobre origem, ferramentas e saída para conversões posteriores.
 

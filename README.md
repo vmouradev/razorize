@@ -268,11 +268,15 @@ generated/
 ├── samples/Gallery/
 ├── reports/
 │   ├── conversion.json
+│   ├── diagnostics.sarif
+│   ├── mapping.json
 │   └── verification.json
 ├── source.lock.json
 ├── THIRD-PARTY-NOTICES.txt
 └── README.md
 ```
+
+`reports/mapping.json` maps original exports and properties to generated components, files and parameters. `reports/diagnostics.sarif` lists conversion diagnostics in SARIF 2.1.0 format.
 
 The quick start produces this layout. Package mode generates `.cs` components, `Scripts/Library.cs`, `Runtime/` and `wwwroot/script-bridge.js`. For styles and static assets, follow the generated README. The lock file records source, tooling and output information for subsequent conversions.
 

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describeChanges } from "./changes.js";
-import { build, dotnet, json, licenseCodes, lockFile, outputFolder, rulesHash } from "./library.js";
+import { build, dotnet, licenseCodes, lockFile, outputFolder, rulesHash, writeReportsAndLock } from "./library.js";
 import { gallery, notices, project } from "./library-files.js";
 import { readPackageTypes } from "./package-types.js";
 import { progress } from "./progress.js";
@@ -337,19 +337,15 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, converted.map(item => item.model), provider)]]) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
   write("THIRD-PARTY-NOTICES.txt", notices(context, ["Runtime/*.cs", "wwwroot/script-bridge.js"]));
-  write("reports/conversion.json", json(conversion));
-  write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
   const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
-  const lock = {
+  const lock = writeReportsAndLock(write, files, conversion, {
     schemaVersion: 1,
     source: { name: manifest.name, version: manifest.version, revision: digest(modules.map(({ file, id }) => `${id}\0${digest(readFileSync(file))}\n`).join("")),
       modules: modules.map(({ file, id }) => ({ path: id, sha256: digest(readFileSync(file)) })) },
     tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies },
     rules: rulesHash(),
-    files: [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1),
     contract: { components: Object.fromEntries(converted.map(({ model }) => [model.name, model.parameters.map(item => ({ name: item.name, kind: item.kind, isRequired: item.isRequired, default: null }))])), tokens: {} }
-  };
-  write(lockFile, json(lock));
+  });
 
   const plan = planPromotion(target, files, lockFile);
   const everything = modules.map(({ id }) => id);
