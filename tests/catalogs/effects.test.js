@@ -250,7 +250,10 @@ test("translated effects, refs and events act on the browser like the original",
   const other = await browser.newPage();
   await other.goto(address);
   await other.waitForSelector("#loja");
-  await other.waitForTimeout(400);
+  await other.waitForFunction(() => {
+    const store = document.getElementById("loja");
+    return store && store.textContent !== "servidor";
+  }, null, { timeout: 10000 });
   assert.equal(await other.textContent("#loja"), "a", "Module state must not reach another user");
   const slow = await browser.newPage();
   await slow.addInitScript(() => {
@@ -296,7 +299,9 @@ test("translated effects, refs and events act on the browser like the original",
     await distant.click("#maiuscula");
     await distant.keyboard.press("Control+A");
     await distant.keyboard.type("abcdefghijkl", { delay });
-    await distant.waitForTimeout(1500);
+    await distant.waitForFunction(() => document.getElementById("maiuscula").value === "ABCDEFGHIJKL",
+      null, { timeout: 8000 });
+    await distant.waitForTimeout(500);
     assert.equal(await distant.inputValue("#maiuscula"), "ABCDEFGHIJKL", `A slow connection must not drop text typed every ${delay} ms`);
   }
 });
@@ -311,7 +316,10 @@ const Region = ({ name, close, leave }) => {
     setSize(document.body.offsetWidth);
     queueMicrotask(() => { const node = document.createElement("i"); node.className = "sobra-" + name; document.body.append(node); made.current = node; });
     leave(close);
-    return () => made.current?.remove();
+    return () => {
+      made.current?.remove();
+      document.body.setAttribute("data-closed", name);
+    };
   }, []);
   return size > 0 && "aqui";
 };
@@ -324,8 +332,12 @@ export const App = () => jsx("main", { children: Object.keys(leaves).map(name =>
     const page = await browser.newPage();
     await page.goto(url);
     await page.waitForSelector("#abrir-clique");
-    await page.waitForTimeout(500);
-    for (const name of names) for (let turn = 0; turn < 4; turn++) { await page.click("#abrir-" + name); await page.waitForTimeout(250); }
+    for (const name of names) for (let turn = 0; turn < 4; turn++) {
+      await page.evaluate(() => document.body.removeAttribute("data-closed"));
+      await page.click("#abrir-" + name);
+      await page.waitForFunction(key => document.body.getAttribute("data-closed") === key &&
+        document.getElementById("breve-" + key).textContent === "", name, { timeout: 10000 });
+    }
     const seen = await page.evaluate(names => names.map(name => [name, document.querySelectorAll(".sobra-" + name).length, document.getElementById("breve-" + name).textContent]), names);
     await page.close();
     return seen;
@@ -430,6 +442,10 @@ export const App = () => {
     for (const wait of waits) {
       await page.evaluate(wait => new Promise(done => { document.getElementById("alternar").click(); setTimeout(() => { document.getElementById("alternar").click(); done(); }, wait); }), wait);
       await page.waitForTimeout(400);
+      if (await page.locator("body > li").count()) {
+        await page.waitForFunction(() => [...document.querySelectorAll("body > li")].some(item =>
+          item.textContent.endsWith("filho:desliga")), null, { timeout: 10000 });
+      }
       seen.push(await page.evaluate(() => { const items = [...document.querySelectorAll("body > li")]; items.forEach(item => item.remove()); return items.map(item => item.textContent.replace(/^\d+/, "")); }));
     }
     await page.close();
