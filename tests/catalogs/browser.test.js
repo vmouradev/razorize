@@ -775,3 +775,38 @@ export function App() {
   assert.ok(expected.scriptScroll.docTop < 1500 && expected.scriptScroll.listTop > 0, JSON.stringify(expected.scriptScroll));
   assert.deepEqual(await run(address, true), expected, output().slice(-1000));
 });
+
+test("an attribute that disappears does not take the others of the element with it", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "attributes", `import { useState } from "react"; import { jsx, jsxs } from "react/jsx-runtime";
+export const App = () => {
+  const [step, setStep] = useState(0), [clicks, setClicks] = useState(0), mark = step % 2 ? "yes" : undefined, count = () => setClicks(value => value + 1);
+  return jsxs("main", { children: [jsx("button", { id: "go", onClick: () => setStep(step + 1), children: "go" + step }), jsx("output", { children: clicks }), jsxs("section", { children: [
+    jsx("p", { "data-mark": mark, style: { height: "32px" } }),
+    jsx("p", { style: { height: "32px" }, "data-mark": mark }),
+    jsx("p", { hidden: Boolean(mark), "aria-label": mark, style: { width: "40px", height: mark ? undefined : "9px" } }),
+    jsx("p", { style: mark ? undefined : { height: "32px" }, title: "kept", className: mark }),
+    jsx("p", { onClick: count, "data-mark": mark, style: { height: "32px" }, title: "kept" }),
+    jsx("p", { "data-mark": mark, onClick: mark ? undefined : count, style: { height: "32px" }, title: mark }),
+    jsx("p", { "data-mark": mark, onMouseDown: mark ? count : undefined, onClick: count, style: { height: "32px" } })] })] });
+};`);
+  const run = async url => {
+    const page = await browser.newPage(), states = [];
+    await page.goto(url);
+    await page.waitForSelector("#go");
+    const rows = page.locator("section p");
+    let clicks = 0;
+    for (let step = 0; step < 4; step++) {
+      await page.waitForFunction(text => document.getElementById("go").textContent === text, "go" + step);
+      const shown = await rows.evaluateAll(items => items.map(item => [item.style.cssText, ...[...item.attributes].filter(({ name }) => name !== "style" && !name.startsWith("_bl_")).map(({ name, value }) => name + "=" + value).sort()]));
+      for (const index of [4, 5, 6]) await rows.nth(index).click();
+      clicks += 3;
+      await page.waitForFunction(count => document.querySelector("output").textContent === String(count), clicks);
+      states.push(shown);
+      await page.click("#go");
+    }
+    await page.close();
+    return states;
+  };
+  const expected = await run(react);
+  assert.deepEqual(await run(address), expected, output().slice(-1000));
+});
