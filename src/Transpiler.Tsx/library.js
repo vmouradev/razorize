@@ -1,7 +1,7 @@
 import { planStrategies } from "./strategy.js";
 import { openCache } from "./cache.js";
 import { collectDiagnostics, toSarif } from "./diagnostics.js";
-import { buildMapping, generatedLocations } from "./mapping.js";
+import { buildMapping, generatedLocations, scopeFromName } from "./mapping.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -320,6 +320,14 @@ function withMarkup(report, converted) {
   return { ...report, exports: [...names].sort(), origins };
 }
 
+export function prepareConversion(folder, output, { analyzeOnly, isPreview }) {
+  const root = realpathSync.native(folder);
+  const target = analyzeOnly ? null : outputFolder(root, output);
+  if (!analyzeOnly && isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
+  const isRecovered = !analyzeOnly && !isPreview && recover(target);
+  return { root, target, isRecovered };
+}
+
 export async function runConversion({ root, target, options, compile, useCache }, run) {
   if (target === null) return run({});
   const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
@@ -330,16 +338,48 @@ export async function runConversion({ root, target, options, compile, useCache }
   return cache.convert(() => run({ compile: cache.compile(compile), rules, tools }));
 }
 
-export async function convertLibrary(folder, { output, name, isScriptAllowed = true, isStrict = false, isPreview = false, selection = [], strategy = "native", useCache = false, analyzeOnly = false, compile = build }) {
-  if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) {
-    fail("invalid-name", "The name must use PascalCase parts separated by dots.");
+export function conversionPlan(conversion, { isRecovered, isStrict, target }) {
+  const { totals, omitted, included, input, isDistributable, exports, diagnostics } = conversion;
+  const isPartial = !totals.complete || totals.blocked > 0 || diagnostics.some(item => !licenseCodes.has(item.code));
+  const summary = { ...(isRecovered ? { isRecovered } : {}), totals, omitted,
+    ...(included ? { included } : {}), ...(input ? { input } : {}), isDistributable, exports };
+  const exitCode = isPartial ? 2 : 0;
+  const stop = !totals.complete || (isStrict && isPartial) || target === null;
+  const result = stop ? { exitCode, isPromoted: false, ...summary, diagnostics } : null;
+  return { exitCode, summary, diagnostics, result };
+}
+
+export function finishConversion({ target, files, manifest, exportSources, styles, isPreview, compile, componentFile }, conversion) {
+  const { summary, exitCode, diagnostics } = conversion;
+  const plan = planPromotion(target, files, lockFile);
+  summary.changes = {
+    ...describeChanges(readManifest(target, lockFile), manifest, exportSources, styles),
+    files: { added: plan.added, changed: plan.changed.map(item => isPreview ? item : item.path), removed: plan.stale }
+  };
+  if (plan.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: plan.conflicts };
+  const lost = summary.exports.filter(item => item.conversion !== "complete" && plan.stale.includes(componentFile(item)));
+  if (lost.length) {
+    return { exitCode: 2, isPromoted: false, ...summary, diagnostics: [...diagnostics, ...lost.map(item => ({
+      code: "previous-version-kept", source: item.export,
+      message: "The current library has this component and the new conversion does not. Fix it, or select the exports to keep."
+    }))] };
   }
-  const scope = name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-").replaceAll(".", "-").toLowerCase();
+  if (isPreview) return { exitCode, isPromoted: false, ...summary, diagnostics };
+  if (plan.isUnchanged) return { exitCode, isPromoted: true, ...summary, removed: [], diagnostics };
+  progress("compile");
+  const failures = compile(files);
+  progress("save");
+  if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
+  const again = planPromotion(target, files, lockFile);
+  if (again.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: again.conflicts };
+  promote(target, files, again.stale, lockFile);
+  return { exitCode, isPromoted: true, ...summary, removed: again.stale, diagnostics };
+}
+
+export async function convertLibrary(folder, { output, name, isScriptAllowed = true, isStrict = false, isPreview = false, selection = [], strategy = "native", useCache = false, analyzeOnly = false, compile = build }) {
+  const scope = scopeFromName(name);
   const namespace = name + ".Components";
-  const root = realpathSync.native(folder);
-  const target = analyzeOnly ? null : outputFolder(root, output);
-  if (!analyzeOnly && isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
-  const isRecovered = !analyzeOnly && !isPreview && recover(target);
+  const { root, target, isRecovered } = prepareConversion(folder, output, { analyzeOnly, isPreview });
   const options = { name, selection, strategy, isStrict, isScriptAllowed };
   return runConversion({ root, target, options, compile, useCache: useCache && !isPreview && !isRecovered },
     context => generateLibrary({ ...context, folder, root, target, name, isStrict, isPreview, selection, strategy, isRecovered, scope, namespace, isScriptAllowed }));
@@ -433,12 +473,9 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
     input: { files: report.modules.length, bytes: report.bytes },
     isDistributable: allDiagnostics.length === 0, exports: results, diagnostics: allDiagnostics
   };
-  const isPartial = complete < results.length || diagnostics.some(item => !licenseCodes.has(item.code));
-  const { totals, omitted, input, isDistributable } = conversion;
-  const summary = { ...(isRecovered ? { isRecovered } : {}), totals, omitted, included: conversion.included, input, isDistributable, exports: results };
-  if (!complete || (isStrict && isPartial)) return { exitCode: 2, isPromoted: false, ...summary, diagnostics: allDiagnostics };
+  const plan = conversionPlan(conversion, { isRecovered, isStrict, target });
+  if (plan.result) return plan.result;
 
-  if (target === null) return { exitCode: isPartial ? 2 : 0, ...summary, diagnostics: allDiagnostics };
   const files = new Map();
   const write = (path, content) => files.set(path, Buffer.isBuffer(content) ? content : Buffer.from(content.replaceAll("\r\n", "\n")));
   const library = `src/${name}/`;
@@ -484,29 +521,8 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
     }), context.tokens)
   }, locations);
 
-  const plan = planPromotion(target, files, lockFile);
   const exportSources = new Map(exported.map(({ name: exportName, source, id }, index) => [exportName, sourcesOf(report,
     [source, ...(id ? results[index].dependencies.map(item => components.find(({ exportName: other }) => other === item).span.source) : [])])]));
-  summary.changes = {
-    ...describeChanges(readManifest(target, lockFile), manifest, exportSources, globalStyles(report)),
-    files: { added: plan.added, changed: plan.changed.map(item => isPreview ? item : item.path), removed: plan.stale }
-  };
-  if (plan.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: plan.conflicts };
-  const lost = results.filter(item => item.conversion !== "complete" && plan.stale.includes(`${library}Components/${item.component ?? item.export}.razor`));
-  if (lost.length) {
-    return { exitCode: 2, isPromoted: false, ...summary, diagnostics: [...allDiagnostics, ...lost.map(item => ({
-      code: "previous-version-kept", source: item.export,
-      message: "The current library has this component and the new conversion does not. Fix it, or select the exports to keep."
-    }))] };
-  }
-  if (isPreview) return { exitCode: isPartial ? 2 : 0, isPromoted: false, ...summary, diagnostics: allDiagnostics };
-  if (plan.isUnchanged) return { exitCode: isPartial ? 2 : 0, isPromoted: true, ...summary, removed: [], diagnostics: allDiagnostics };
-  progress("compile");
-  const failures = compile(files);
-  progress("save");
-  if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
-  const again = planPromotion(target, files, lockFile);
-  if (again.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: again.conflicts };
-  promote(target, files, again.stale, lockFile);
-  return { exitCode: isPartial ? 2 : 0, isPromoted: true, ...summary, removed: again.stale, diagnostics: allDiagnostics };
+  return finishConversion({ target, files, manifest, exportSources, styles: globalStyles(report), isPreview, compile,
+    componentFile: item => `${library}Components/${item.component ?? item.export}.razor` }, plan);
 }
