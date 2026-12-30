@@ -145,7 +145,7 @@ async function waitForStableState(page, id, target, timeoutMs = 6000) {
   return readState(page, id);
 }
 
-test("early Space before mount effects finish is queued rather than lost and reaches React state", { timeout: 180000 }, async t => {
+test("Space as soon as the combobox appears opens it without scrolling the page", { timeout: 180000 }, async t => {
   const { react, address, browser, output } = await openApp(t, "space-early", source);
 
   async function runEarly(url, target) {
