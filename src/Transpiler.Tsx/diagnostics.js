@@ -129,6 +129,7 @@ const CATEGORY_MAP = new Map([
 ]);
 
 const COMPONENT_CODES = new Set([
+  "invalid-contract",
   "native-unavailable",
   "runtime-unavailable",
   "reader-not-proven",

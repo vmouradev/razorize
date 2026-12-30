@@ -248,6 +248,7 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `convert` | Efeito |
 | --- | --- |
 | `--package <nome>` | Localiza o pacote instalado na pasta de entrada. |
+| `--contract <arquivo.mjs>` | Acrescenta um contrato local de componentes aos contratos padrão de `--package`. |
 | `--provider` · `--plugin` | Informa um provedor React ou plugin Vue, como `ChakraProvider:value=defaultSystem` ou `primevue#Config`. |
 | `--select` | Repita uma vez por componente. Omita para considerar todos os candidatos. |
 | `--strict` | Impede a gravação de uma conversão parcial. |
@@ -260,6 +261,28 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 Com `--strategy auto`, pastas só aceitam construções React cobertas pelos testes de equivalência nativa. Pacotes continuam no runtime. A opção `hybrid` usa o emissor disponível em cada fluxo e ainda não mistura os dois na mesma biblioteca. Consulte `strategy` e `strategyReasons` em `reports/conversion.json`. Execute `verify` para avaliar o seu componente.
 
 **Códigos de saída da conversão** — `0` completa, `1` erro, `2` incompleta. Uma conversão parcial pode gravar os componentes aceitos. Confira `isPromoted` para saber se o destino contém o resultado solicitado.
+
+#### Contratos locais de pacotes
+
+Use apenas arquivos de confiança. `--contract` executa o módulo no processo Node com as permissões do usuário, inclusive em `--dry-run`. O caminho é relativo ao diretório de trabalho. O cache de conversão fica desativado e alterações no módulo exigem reiniciar `--watch`. A opção `--plugin` continua destinada aos plugins Vue.
+
+Para reconhecer uma função `Score(props)` que retorna um número, salve o exemplo em `numeric.mjs`. Retorne `null` para ignorar uma exportação. Se dois contratos reconhecerem a mesma exportação, a conversão falha com `ambiguous-component`.
+
+```js
+export const apiVersion = 1;
+export default ({ checker }) => ({
+  match(name, type) {
+    const [signature] = type.getCallSignatures();
+    if (name !== "Score" || !signature || checker.typeToString(signature.getReturnType()) !== "number") return null;
+    const [props] = signature.getParameters();
+    return props ? { props: checker.getTypeOfSymbol(props) } : null;
+  }
+});
+```
+
+```sh
+razorize convert ./app --package scores --contract ./numeric.mjs --out ./scores --name ScoreUI
+```
 
 **A verificação tem códigos próprios.** Com `verify --strict`, um roteiro aprovado retorna `0`, um roteiro sem aprovação e sem itens com falha retorna `2` e um item com falha leva ao retorno `3`. Consulte as medições em `verification.json` na pasta indicada em `verify --out`.
 

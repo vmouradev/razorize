@@ -420,3 +420,31 @@ test("maps original package declarations to generated C# properties", async t =>
   assert.ok(readFileSync(join(input, original.source), "utf8").split("\n")[original.startLine - 1].slice(original.startColumn - 1).startsWith("gap"));
   assert.ok(readFileSync(join(options.output, generated.file), "utf8").split("\n")[generated.line - 1].slice(generated.column - 1).startsWith("Gap {"));
 });
+
+test("CLI package contracts are explicit, versioned and preserve built-in contracts", t => {
+  const root = mkdtempSync(join(tmpdir(), "contract-extension-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const home = join(root, "input/node_modules/scores");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "package.json"), JSON.stringify({ name: "scores", version: "1.0.0", license: "MIT", types: "index.d.ts", module: "index.mjs" }));
+  writeFileSync(join(home, "index.d.ts"), "export declare function Score(props: { points: number }): number; export interface LabelProps { text: string } export declare function Label(props: LabelProps): string;");
+  writeFileSync(join(home, "index.mjs"), "export function Score({points}) { return points; } export function Label({text}) { return text; }");
+  const extension = join(root, "numeric contract.mjs");
+  const invoke = (...args) => {
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, "cli.js"), "convert", join(root, "input"),
+      "--package", "scores", "--out", join(root, "output"), "--name", "ScoreUI", "--json", "--dry-run", ...args], { encoding: "utf8" });
+    return { status: result.status, ...JSON.parse(result.stdout || result.stderr) };
+  };
+  writeFileSync(extension, "export const apiVersion = 1; export default ({checker}) => ({ match(name,type) { if(name !== 'Score') return null; return {props: checker.getTypeOfSymbol(type.getCallSignatures()[0].getParameters()[0])}; } });");
+  assert.deepEqual(invoke().exports.map(item => item.export), ["Label"]);
+  const result = invoke("--contract", extension);
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.deepEqual(result.exports.map(item => item.export), ["Label", "Score"]);
+  assert.deepEqual(result.exports[1].parameters, { points: "Points" });
+  writeFileSync(extension, "export const apiVersion = 2; export default () => null;");
+  assert.equal(invoke("--contract", extension).diagnostics[0].code, "invalid-contract");
+  writeFileSync(extension, "export const apiVersion = 1; export default () => ({match: () => ({})});");
+  assert.equal(invoke("--contract", extension).diagnostics[0].code, "ambiguous-component");
+  assert.equal(invoke("--contract", "https://example.invalid/plugin.mjs").diagnostics[0].code, "invalid-contract");
+  assert.equal(existsSync(join(root, "output")), false);
+});

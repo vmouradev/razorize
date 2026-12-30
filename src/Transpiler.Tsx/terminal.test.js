@@ -17,7 +17,7 @@ test("help lists every command and explains one of them", () => {
   for (const name of Object.keys(commands)) assert.match(visible, new RegExp(`^ +${name} `, "m"));
   assert.equal(cli("--help").stdout, list.stdout);
   const convert = cli("help", "convert").stdout;
-  for (const flag of ["--out", "--name", "--package", "--provider", "--select", "--strict", "--dry-run", "--no-js", "--watch", "--no-cache", "--strategy"]) assert.ok(convert.includes(flag), flag);
+  for (const flag of ["--out", "--name", "--package", "--provider", "--select", "--strict", "--dry-run", "--no-js", "--watch", "--no-cache", "--strategy", "--contract"]) assert.ok(convert.includes(flag), flag);
   const unknown = cli("help", "converter");
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /converter/);
