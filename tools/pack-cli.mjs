@@ -7,7 +7,8 @@ import { rulesHash } from "../src/Transpiler.Tsx/library.js";
 const root = resolve(import.meta.dirname, "..");
 const cli = "src/Transpiler.Tsx";
 const destination = resolve(process.env.INIT_CWD ?? process.cwd(), process.argv[2] ?? ".");
-const stage = mkdtempSync(join(tmpdir(), "razorize-pack-"));
+const work = mkdtempSync(join(tmpdir(), "razorize-pack-"));
+const stage = join(work, "package");
 const run = (command, args) => execFileSync(command, args, { cwd: root, stdio: "inherit" });
 
 try {
@@ -38,10 +39,10 @@ try {
   copyFileSync(join(root, "tools/npm-readme.md"), join(stage, "README.md"));
   const inspector = "tools/Transpiler.Inspect";
   run("dotnet", ["publish", inspector, "-c", "Release", "--no-self-contained",
-    "-p:UseAppHost=false", "-p:DebugType=None",
+    "--artifacts-path", join(work, "artifacts"), "-p:UseAppHost=false", "-p:DebugType=None",
     "-o", join(stage, inspector, "bin/Release/net11.0")]);
   mkdirSync(destination, { recursive: true });
   run(process.execPath, [process.env.npm_execpath, "pack", stage, "--ignore-scripts", "--pack-destination", destination]);
 } finally {
-  rmSync(stage, { recursive: true, force: true });
+  rmSync(work, { recursive: true, force: true });
 }
