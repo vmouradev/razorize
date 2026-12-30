@@ -238,7 +238,8 @@ public sealed class JsMap(bool isSet) : JsObject
     {
         if (index < 0)
         {
-            Entries.Add((key, value, ++last));
+            key = key is 0d ? 0d : key;
+            Entries.Add((key, IsSet ? key : value, ++last));
             return;
         }
 
@@ -264,7 +265,7 @@ public sealed class JsMap(bool isSet) : JsObject
             yield return (key, value);
         }
     }
-    public int Find(object? key) => Entries.FindIndex(item => Js.IsSame(item.Key, key));
+    public int Find(object? key) => Entries.FindIndex(key is double.NaN ? item => item.Key is double.NaN : item => Js.IsSame(item.Key, key));
     public override object? Read(string key) => key == "size" ? (double)Entries.Count : base.Read(key);
 }
 

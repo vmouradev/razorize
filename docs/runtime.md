@@ -29,6 +29,14 @@ Um arquivo CommonJS é carregado inteiro, na primeira vez em que é usado. Templ
 
 Ainda não há tradução para decorators nem para classes que estendem uma classe do navegador, como `HTMLElement`. Um recurso do React que o runtime não oferece, como `lazy`, aparece em `issues`. `startTransition` e `useDeferredValue` aplicam a mudança na hora, sem adiar a renderização.
 
+Os operadores, os textos, os números, as listas, o `JSON` e as expressões regulares seguem o JavaScript nos casos comparados com o Node em `script-translator.test.js`. Diferenças conhecidas:
+
+- Uma posição vazia de lista, como em `[, 1]` ou depois de `delete lista[0]`, vale `undefined` e é percorrida por `map`, `filter` e `Object.keys`.
+- `Object.freeze`, `Object.seal` e `Object.preventExtensions` devolvem o objeto sem bloquear mudanças, e `Object.isFrozen` responde `false`.
+- `Map.groupBy` e as operações entre conjuntos, como `union` e `intersection`, não existem e lançam `TypeError`.
+- `Math.cbrt`, `Math.expm1` e `Math.log1p` podem divergir nas últimas casas. Perto de zero, a diferença de `expm1` e `log1p` começa na nona casa significativa.
+- Em expressões regulares, um grupo repetido mantém a última captura feita, mesmo quando a repetição seguinte não passa por ele.
+
 Instruções soltas no topo de um módulo são executadas junto com a variável local que aparece primeiro nelas. As que não citam nenhuma variável do módulo são executadas quando a biblioteca é carregada na página.
 
 Os nomes do navegador aceitos vêm das definições que acompanham o TypeScript. Um nome global criado durante a execução é procurado em `window`.
