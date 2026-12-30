@@ -19,7 +19,7 @@ O componente fica em `Library.For(services).<entry.id>`, com o `IServiceProvider
 
 Funções assíncronas, `Promise`, `this`, acessores, `BigInt`, datas e `Intl.NumberFormat` em inglês são traduzidos. Classes também, com herança, campos privados, membros estáticos e `super`, assim como geradores, inclusive assíncronos, `for await`, iteradores próprios e expressões regulares.
 
-Componentes React escritos como classe (`Component` e `PureComponent`) seguem o ciclo de vida do original: estado, `defaultProps`, `contextType`, `ref` para a instância, `shouldComponentUpdate`, `getSnapshotBeforeUpdate` e barreiras de erro. Sem uma barreira na biblioteca, um erro de renderização ou de efeito segue para o `ErrorBoundary` do Blazor. Erros em eventos vão para o console do navegador.
+Componentes React escritos como classe (`Component` e `PureComponent`) seguem o ciclo de vida do original: estado, `defaultProps`, `contextType`, `ref` para a instância, `shouldComponentUpdate`, `getSnapshotBeforeUpdate` e barreiras de erro. Sem uma barreira na biblioteca, um erro de renderização ou de efeito segue para o `ErrorBoundary` do Blazor. Erros em eventos vão para o console do navegador. Um componente criado com `memo` só é renderizado de novo quando suas propriedades mudam, ou quando a função de comparação informada indica mudança.
 
 Classes compiladas para ES5 pelo Babel também são lidas. Trechos reservados ao modo de desenvolvimento (`process.env.NODE_ENV`) ficam de fora do resultado.
 
