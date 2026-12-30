@@ -252,7 +252,12 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `--select` | Repeat once per export. Omit to consider all candidates. |
 | `--strict` | Prevent a partial conversion from being written. |
 | `--dry-run` | Preview changes without building or writing the destination. |
+| `--strategy` | Folders default to `native` and packages to `runtime`. Forcing an incompatible backend blocks the export. |
+| `--watch` | Convert immediately and again after changes. Stop with Ctrl+C. With `--json`, each attempt emits one line including `exitCode`. |
+| `--no-cache` | Disable local cache reads and writes. Previews with `--dry-run` already bypass the cache. |
 | `--no-js` | Disable JavaScript emission in source mode. |
+
+With `--strategy auto`, folders only accept React constructs covered by native equivalence tests. Packages still use the runtime. The `hybrid` option uses the available backend for each input and does not yet mix backends within a library. See `strategy` and `strategyReasons` in `reports/conversion.json`. Run `verify` to evaluate your component.
 
 **Conversion exit codes** — `0` complete, `1` error, `2` incomplete. A partial conversion can write supported components. Check `isPromoted` to see whether the destination holds the requested result.
 

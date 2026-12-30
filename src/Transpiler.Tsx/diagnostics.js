@@ -129,6 +129,20 @@ const CATEGORY_MAP = new Map([
 ]);
 
 const COMPONENT_CODES = new Set([
+  "native-unavailable",
+  "runtime-unavailable",
+  "reader-not-proven",
+  "parameter-not-proven",
+  "identifier-not-proven",
+  "slot-not-proven",
+  "element-not-proven",
+  "attribute-not-proven",
+  "event-not-proven",
+  "gesture-not-proven",
+  "animation-not-proven",
+  "list-not-proven",
+  "child-not-proven",
+  "construct-not-proven",
   "ambiguous-component", "ambiguous-export", "ambiguous-module", "blocked-component", "component",
   "component-cycle", "component-tag", "conditional-return", "content", "cycle", "data-ui",
   "duplicate", "duplicate-attribute", "duplicate-key", "duplicate-name", "duplicate-template",

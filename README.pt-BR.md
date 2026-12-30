@@ -252,7 +252,12 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `--select` | Repita uma vez por componente. Omita para considerar todos os candidatos. |
 | `--strict` | Impede a gravação de uma conversão parcial. |
 | `--dry-run` | Antecipa as mudanças sem compilar nem gravar no destino. |
+| `--strategy` | Por padrão, pastas usam `native` e pacotes usam `runtime`. Uma estratégia forçada incompatível bloqueia a exportação. |
+| `--watch` | Converte imediatamente e repete após alterações. Use Ctrl+C para parar. Com `--json`, cada tentativa emite uma linha com `exitCode`. |
+| `--no-cache` | Desativa a leitura e a gravação do cache local. Simulações com `--dry-run` já ignoram o cache. |
 | `--no-js` | Desativa a emissão de JavaScript no modo de código-fonte. |
+
+Com `--strategy auto`, pastas só aceitam construções React cobertas pelos testes de equivalência nativa. Pacotes continuam no runtime. A opção `hybrid` usa o emissor disponível em cada fluxo e ainda não mistura os dois na mesma biblioteca. Consulte `strategy` e `strategyReasons` em `reports/conversion.json`. Execute `verify` para avaliar o seu componente.
 
 **Códigos de saída da conversão** — `0` completa, `1` erro, `2` incompleta. Uma conversão parcial pode gravar os componentes aceitos. Confira `isPromoted` para saber se o destino contém o resultado solicitado.
 

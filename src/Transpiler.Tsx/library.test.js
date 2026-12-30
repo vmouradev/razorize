@@ -449,3 +449,38 @@ const open = ref(false);
   assert.ok(css.includes(`.card[${marker}]`));
   assert.ok(css.indexOf(".tag[") < css.indexOf(".card["));
 });
+test("conversion strategies respect the selected backend and do not promote previews", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"ui","main":"index.tsx","license":"MIT"}',
+    "index.tsx": 'export function Hello() { return <p>Hello</p>; }'
+  });
+  const output = folder(t);
+  const preview = strategy => convert(source, output, "MinhaUI", "--no-cache", "--strategy", strategy, "--dry-run");
+  const result = await preview("auto");
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.equal(result.exports[0].strategy, "native");
+  assert.equal(result.exports[0].verification, "not-run");
+  const blocked = await preview("runtime");
+  assert.equal(blocked.status, 2);
+  assert.equal(blocked.exports[0].strategy, null);
+  assert.ok(blocked.exports[0].strategyReasons.some(item => item.code === "runtime-unavailable"));
+  assert.equal((await preview("unknown")).code, "option");
+  assert.deepEqual(readdirSync(output), []);
+});
+
+test("watch streams every conversion and recovers after an invalid input", { timeout: 60000 }, async t => {
+  const source = folder(t, { "package.json": "{" });
+  const output = folder(t);
+  const child = spawn(process.execPath, [cli, "convert", source, "--out", output, "--name", "MinhaUI", "--watch", "--dry-run", "--json"]);
+  t.after(() => child.kill());
+  const { createInterface } = await import("node:readline");
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const first = await lines.next();
+  assert.equal(first.done, false);
+  assert.equal(JSON.parse(first.value).exitCode, 1);
+  writeFileSync(join(source, "index.tsx"), "export function Hello() { return <p>Hello</p>; }");
+  writeFileSync(join(source, "package.json"), '{"name":"ui","main":"index.tsx","license":"MIT"}');
+  const second = JSON.parse((await lines.next()).value);
+  assert.equal(second.exitCode, 0, JSON.stringify(second));
+  assert.deepEqual(readdirSync(output), []);
+});
