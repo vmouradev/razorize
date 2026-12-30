@@ -621,3 +621,36 @@ test("only the text fields of the component keep what was typed, and only while 
   assert.equal(await page.locator("#first").inputValue(), "sample");
   assert.equal(await page.evaluate(() => globalThis.isKept("first")), false);
 });
+
+test("a React field without a value keeps the letters typed while its handler writes", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "free", `
+    import { jsx, jsxs } from "react/jsx-runtime";
+    const upper = event => { event.target.value = event.target.value.toUpperCase(); };
+    export function App() {
+      return jsxs("div", { children: [
+        jsx("input", { id: "changed", defaultValue: "", onChange: upper }), jsx("input", { id: "inputted", onInput: upper }), jsx("textarea", { id: "area", defaultValue: "x", onChange: upper }),
+        jsx("input", { id: "digits", onChange: event => { event.target.value = event.target.value.replace(/[0-9]/g, ""); } }),
+        jsx("input", { id: "cleared", onChange: event => { if (event.target.value.endsWith(";")) event.target.value = ""; } })] });
+    }`);
+  const run = async (url, expected) => {
+    const page = await browser.newPage(), values = {};
+    if (expected) await page.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), 100)); });
+    await page.goto(url);
+    await page.locator("#cleared").waitFor();
+    await page.waitForTimeout(800);
+    for (const [id, text] of [["changed", "digitado"], ["inputted", "digitado"], ["area", "aabbab"], ["digits", "a1b22c3d"], ["cleared", "one;two"]]) {
+      const field = page.locator("#" + id);
+      await field.focus();
+      await page.keyboard.press("End");
+      await page.keyboard.type(text, { delay: 25 });
+      for (const limit = Date.now() + 10000; expected && Date.now() < limit && await field.inputValue() !== expected[id];) await page.waitForTimeout(50);
+      // A late write would undo a text that is already right.
+      await page.waitForTimeout(expected ? 500 : 50);
+      values[id] = await field.inputValue();
+    }
+    return values;
+  };
+  const expected = await run(react);
+  assert.deepEqual(expected, { changed: "DIGITADO", inputted: "DIGITADO", area: "XAABBAB", digits: "abcd", cleared: "two" });
+  assert.deepEqual(await run(address, expected), expected, output().slice(-1000));
+});

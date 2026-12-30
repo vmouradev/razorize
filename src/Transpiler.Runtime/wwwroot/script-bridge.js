@@ -77,7 +77,7 @@ window.addEventListener("input", event => {
   let known = edits.get(element) ?? [];
   if (before && known.at(-1)?.value !== before.value) known = [before];
   unedited.delete(element);
-  edits.set(element, [...known.slice(-editLimit), { event, ...textOf(element) }]);
+  edits.set(element, [...known.slice(-editLimit), { event, typed: element.value, ...textOf(element) }]);
   forgetEditsLater(element);
 }, true);
 
@@ -360,16 +360,24 @@ export function connect(host, events) {
 
   let current = 0;
   let opened = 0;
-  let source, isTextGiven = false;
+  let source, given = null;
 
   // A handler works on the text of its own event, as it does in the browser, even when more was typed before its turn.
   function editSeen(element) {
-    // A Blazor input event brings its own text, so nothing here tells which text the handler worked on.
-    if (isTextGiven || !isField(element) || !isManaged(element) || element.selectionStart === null) return null;
+    if (!isField(element) || !isManaged(element) || element.selectionStart === null) return null;
     const known = edits.get(element) ?? [];
     if (known.length && known.at(-1).value !== element.value) edits.delete(element);
     const list = edits.get(element) ?? [];
     let own = seen.get(element);
+    // A Blazor input event brings the text that the browser had then, and the events come in order.
+    if (given !== null && !own) {
+      const index = list.findIndex(item => item.typed === given);
+      if (index < 0) return null;
+      list.splice(0, index);
+      own = { edit: list[0] };
+      source = arrivals.get(own.edit.event);
+      seen.set(element, own);
+    }
     if (!own || own.edit && !list.includes(own.edit)) {
       own = { edit: (source === undefined ? list.at(-1) : list.findLast(item => (arrivals.get(item.event) ?? 0) <= source) ?? list[0]) ?? null };
       seen.set(element, own);
@@ -389,7 +397,7 @@ export function connect(host, events) {
   function writeBehind(element, kind, name, args) {
     const behind = editSeen(element);
     if (!behind) {
-      const last = !isTextGiven && kind === "set" && name === "value" && edits.get(element)?.at(-1);
+      const last = kind === "set" && name === "value" && edits.get(element)?.at(-1);
       if (!last || element.selectionStart === null) return false;
       element.value = args[0];
       Object.assign(last, textOf(element));
@@ -563,6 +571,7 @@ export function connect(host, events) {
     }
     if (kind === "open") return openPortal(name, find("b" + name), find(id));
     if (kind === "close") return closePortal(name);
+    if (kind === "manage") { const field = find(id); if (field) managed.add(field); return undefined; }
     if (kind === "track") return trackTyping(find(id));
     if (kind === "enter") return enterTyping(find(id), name);
     if (kind === "settle") return settleTyping(find(id), args[0]);
@@ -615,14 +624,17 @@ export function connect(host, events) {
       const late = setTimeout(done, 1000);
       requestAnimationFrame(() => { clearTimeout(late); done(); });
     }),
-    run: (operations, turn, isDirect, since) => {
+    run: (operations, turn, isDirect, since, text) => {
       if (turn !== current) {
         [current, opened] = [turn, arrival];
         seen.clear();
+        given = null;
         // The handler of the last edit is over.
         for (const [element, list] of edits) if ((arrivals.get(list.at(-1).event) ?? Infinity) <= source) edits.delete(element);
+        source = undefined;
       }
-      [source, isTextGiven] = [since ? arrivals.get(find(since)) : undefined, since === "change" || since === "input"];
+      if (text === null || text === undefined) source = since ? arrivals.get(find(since)) : undefined;
+      else given ??= text;
       return isDirect ? run(operations) ?? null : carry(run(operations));
     }
   };

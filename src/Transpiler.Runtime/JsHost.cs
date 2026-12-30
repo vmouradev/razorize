@@ -52,6 +52,7 @@ public sealed class JsHost
     readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
     object? since;
     int turns;
+    (int Turn, string Text) given;
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
     int requested;
@@ -148,7 +149,7 @@ public sealed class JsHost
         {
             moved = Environment.TickCount64;
             (operations, deferred) = ([], []);
-            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true, (since as JsRemote)?.Id ?? since as string);
+            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null);
             Between();
             return response;
         }
@@ -444,7 +445,7 @@ public sealed class JsHost
     internal Task SendAsync(string type, EventArgs args, Action body)
     {
         bool isOwn = isClicking && isHandling && type == "click" && args is MouseEventArgs { Detail: 0 };
-        return HandleAsync(body, type, isOwn ? double.NegativeInfinity : double.PositiveInfinity, isOwn);
+        return HandleAsync(args is not ChangeEventArgs { Value: string text } ? body : () => { given = (turns, text); body(); }, type, isOwn ? double.NegativeInfinity : double.PositiveInfinity, isOwn);
     }
 
     static double Clock => Stopwatch.GetElapsedTime(0).TotalMilliseconds;
@@ -624,7 +625,7 @@ public sealed class JsHost
         operations = [];
         try
         {
-            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns, false, (since as JsRemote)?.Id ?? since as string));
+            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns, false, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null));
         }
         catch (JSDisconnectedException error)
         {
@@ -864,6 +865,7 @@ public sealed class JsHost
     }
 
     public void Open(string slot, JsRemote target) => Queue(new("open", target.Id, slot, [], false));
+    public void ManageText(JsRemote field) => Queue(new("manage", field.Id, "", [], false));
     public void TrackTyping(JsRemote field) => Queue(new("track", field.Id, "", [], false));
     public void EnterTyping(JsRemote field, string type) => Queue(new("enter", field.Id, type, [], false));
     public void SettleTyping(JsRemote field, string value) => Queue(new("settle", field.Id, "", [value], false));
