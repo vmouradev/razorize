@@ -64,6 +64,38 @@ function sharedParameters(models) {
   return bases;
 }
 
+function packageLocations(files, library, converted, bases) {
+  const indexed = new Map();
+  function declarations(name) {
+    if (indexed.has(name)) return indexed.get(name);
+    const file = library + "Components/" + name + ".cs";
+    const positions = new Map();
+    for (const [index, line] of files.get(file).toString("utf8").split("\n").entries()) {
+      const match = /^(?:public sealed class |    \[Parameter\] public \S+ )(\w+)\s/.exec(line);
+      if (match) positions.set(match[1], { file, line: index + 1, column: match[0].length - match[1].length });
+    }
+    indexed.set(name, positions);
+    return positions;
+  }
+
+  const locations = [];
+  for (const { model } of converted) {
+    const component = model.name;
+    const base = bases.get(component);
+    const own = declarations(component);
+    if (model.span && own.has(component)) {
+      locations.push({ component, kind: "component", parameter: null, original: model.span, generated: own.get(component) });
+    }
+    for (const parameter of model.parameters) {
+      if (!parameter.span) continue;
+      const owner = base?.keys.has(signature(parameter)) ? declarations(base.name) : own;
+      const generated = owner.get(parameter.name);
+      if (generated) locations.push({ component, kind: "parameter", parameter: parameter.name, original: parameter.span, generated });
+    }
+  }
+  return locations;
+}
+
 function component(namespace, { name, parameters }, { script, defaults = [], base }) {
   const { declared, writes } = memberOf(base ? parameters.filter(item => !base.keys.has(signature(item))) : parameters);
   return `#nullable enable
@@ -227,7 +259,16 @@ async function generatePackage({ compile, rules, tools, root, target, name, isSt
   if (!declarations && !paths.length) fail("missing-types", "The package does not publish type declarations.");
   progress("read");
   const hasMain = declarations && existsSync(join(home, declarations));
-  const describeAll = entries => { const found = readPackageTypes(entries, contracts); return { ...found, components: new Map(found.exports.map(item => [item, found.describe(item)]).filter(([, item]) => item)) }; };
+  function locate(declaration) {
+    const node = declaration.name ?? declaration;
+    const file = node.getSourceFile();
+    const source = relative(root, file.fileName).split(sep).join("/");
+    if (source.startsWith("../") || isAbsolute(source)) return null;
+    const start = file.getLineAndCharacterOfPosition(node.getStart(file));
+    const end = file.getLineAndCharacterOfPosition(node.getEnd());
+    return { source, startLine: start.line + 1, startColumn: start.character + 1, endLine: end.line + 1, endColumn: end.character + 1 };
+  }
+  const describeAll = entries => { const found = readPackageTypes(entries, contracts); return { ...found, components: new Map(found.exports.map(item => [item, found.describe(item, locate)]).filter(([, item]) => item)) }; };
   let described = hasMain || !paths.length ? describeAll([{ file: join(home, declarations), spec: packageName }]) : null;
   if (!described?.components.size && paths.length) described = describeAll(paths);
   const { components } = described;
@@ -357,7 +398,7 @@ async function generatePackage({ compile, rules, tools, root, target, name, isSt
       modules: modules.map(({ file, id }) => ({ path: id, sha256: digest(readFileSync(file)) })) },
     tools, rules,
     contract: { components: Object.fromEntries(converted.map(({ model }) => [model.name, model.parameters.map(item => ({ name: item.name, kind: item.kind, isRequired: item.isRequired, default: null }))])), tokens: {} }
-  });
+  }, packageLocations(files, library, converted, bases));
 
   const plan = planPromotion(target, files, lockFile);
   const everything = modules.map(({ id }) => id);

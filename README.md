@@ -283,6 +283,8 @@ generated/
 
 `reports/mapping.json` maps original exports and properties to generated components, files and parameters. `reports/diagnostics.sarif` lists conversion diagnostics in SARIF 2.1.0 format.
 
+In `reports/mapping.json`, each `locations` entry links an `original` span to a `generated` position. Lines and columns start at 1. Columns count UTF-16 code units. Razor mappings cover top-level markup nodes, parameters, boolean states and instance identifiers. Package mappings cover classes and properties with identifiable TypeScript declarations, including properties inherited from a shared generated class. Nested expressions and runtime instructions do not have individual mappings.
+
 The quick start produces this layout. Package mode generates `.cs` components, `Scripts/Library.cs`, `Runtime/` and `wwwroot/script-bridge.js`. For styles and static assets, follow the generated README. The lock file records source, tooling and output information for subsequent conversions.
 
 ## Current limitations

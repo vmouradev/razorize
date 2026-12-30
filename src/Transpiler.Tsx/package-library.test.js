@@ -407,3 +407,16 @@ test("package strategies only promote exports supported by the package backend",
   assert.equal(automatic.exports[0].strategy, "runtime");
   assert.equal(automatic.exports[0].verification, "not-run");
 });
+
+test("maps original package declarations to generated C# properties", async t => {
+  const { input, options } = workspace(t);
+  const result = await convertPackage(input, { ...options, selection: ["Tabs"], compile: () => [] });
+  assert.equal(result.exitCode, 0);
+  const { locations } = JSON.parse(readFileSync(join(options.output, "reports/mapping.json"), "utf8"));
+  const component = locations.find(item => item.component === "Tabs" && item.kind === "component");
+  assert.ok(readFileSync(join(options.output, component.generated.file), "utf8").split("\n")[component.generated.line - 1].slice(component.generated.column - 1).startsWith("Tabs :"));
+  const { original, generated } = locations.find(item => item.component === "Tabs" && item.parameter === "Gap");
+  assert.equal(original.source, "node_modules/@acme/ui/index.d.ts");
+  assert.ok(readFileSync(join(input, original.source), "utf8").split("\n")[original.startLine - 1].slice(original.startColumn - 1).startsWith("gap"));
+  assert.ok(readFileSync(join(options.output, generated.file), "utf8").split("\n")[generated.line - 1].slice(generated.column - 1).startsWith("Gap {"));
+});

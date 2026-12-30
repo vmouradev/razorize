@@ -43,6 +43,8 @@ internal sealed class ComponentWriter(
     private int branchCount;
     public bool HasSlot { get; private set; }
 
+    public List<RazorLocation> Locations { get; } = [];
+
     public string Write(ComponentModel component, string ns)
     {
         var output = new StringBuilder("@namespace ").Append(ns)
@@ -84,7 +86,12 @@ internal sealed class ComponentWriter(
 
         foreach (var node in component.Content)
         {
-            output.Append(node.Accept(this));
+            var content = node.Accept(this);
+            if (content.Length > 0)
+            {
+                Locations.Add(new RazorLocation("markup", null, node.Span, output.Length));
+            }
+            output.Append(content);
         }
         if (component.Parameters.Count > 0 || component.States.Count > 0
             || component.Identifiers.Count > 0 || HasSlot || animated.Count > 0)
@@ -109,7 +116,9 @@ internal sealed class ComponentWriter(
             }
             foreach (var identifier in component.Identifiers)
             {
-                output.Append("    private readonly string ").Append(references[identifier.Name])
+                output.Append("    private readonly string ");
+                Locations.Add(new RazorLocation("identifier", null, identifier.Span, output.Length));
+                output.Append(references[identifier.Name])
                     .Append(" = \"id-\" + global::System.Guid.NewGuid().ToString(\"n\");\n");
             }
             if (component.States.Count > 0)
@@ -147,7 +156,9 @@ internal sealed class ComponentWriter(
     {
         foreach (var state in states)
         {
-            output.Append("    private bool ").Append(references[state.Name]).Append(";\n");
+            output.Append("    private bool ");
+            Locations.Add(new RazorLocation("state", null, state.Span, output.Length));
+            output.Append(references[state.Name]).Append(";\n");
         }
         output.Append("    protected override void OnInitialized()\n    {\n");
         foreach (var state in states)
@@ -350,7 +361,9 @@ internal sealed class ComponentWriter(
         {
             output.Append('?');
         }
-        output.Append(' ').Append(name).Append(" { get; set; }");
+        output.Append(' ');
+        Locations.Add(new RazorLocation("parameter", name, parameter.Span, output.Length));
+        output.Append(name).Append(" { get; set; }");
         if (HasDefault(parameter))
         {
             output.Append("\n    private ").Append(type == "string" ? "string?" : type)

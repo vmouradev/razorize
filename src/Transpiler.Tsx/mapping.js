@@ -166,7 +166,19 @@ export function mapParameterNames(parameters, { owner = null, mode = "razor" } =
   return { sourceToTarget, targetToSource, entries };
 }
 
-export function buildMapping(conversion, { lock = null, tokens = [] } = {}) {
+export function generatedLocations(component, file, text, entries) {
+  let line = 1, start = 0, next = text.indexOf("\n");
+  return entries.map(({ kind, parameter, original, offset }) => {
+    while (next !== -1 && next < offset) {
+      line++;
+      start = next + 1;
+      next = text.indexOf("\n", start);
+    }
+    return { component, kind, parameter, original, generated: { file, line, column: offset - start + 1 } };
+  });
+}
+
+export function buildMapping(conversion, { lock = null, tokens = [], locations = [] } = {}) {
   const lib = conversion?.library ?? {};
   const contractComponents = lock?.contract?.components ?? {};
   const contractTokens = lock?.contract?.tokens ?? {};
@@ -219,6 +231,7 @@ export function buildMapping(conversion, { lock = null, tokens = [] } = {}) {
     },
     components,
     tokens: normalizedTokens,
+    locations,
     files: { byComponent, sources }
   };
 }
