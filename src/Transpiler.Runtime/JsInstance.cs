@@ -228,7 +228,7 @@ public sealed class JsInstance(JsNode node) : JsObject
         return merged;
     }
 
-    static bool IsAlike(object? before, object? after) => Js.IsSame(before, after) || (before is JsObject old && after is JsObject next && old.Names().Count() == next.Names().Count()
+    internal static bool IsAlike(object? before, object? after) => Js.IsSame(before, after) || (before is JsObject old && after is JsObject next && old.Names().Count() == next.Names().Count()
         && old.Names().All(name => next.Fields.ContainsKey(name) && Js.IsSame(old.Read(name), next.Read(name))));
     static bool Has(JsObject owner, string name) => owner.Read(name) is JsFunction;
 
@@ -274,7 +274,7 @@ public sealed class JsInstance(JsNode node) : JsObject
     internal void Catch(object? error)
     {
         JsObject own = self!;
-        JsFunction type = (JsFunction)node.Type!;
+        JsFunction type = (JsFunction)JsMemo.Unwrap(node.Type)!;
         bool isDerived = Has(type, "getDerivedStateFromError");
         lock (changes)
         {

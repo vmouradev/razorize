@@ -19,6 +19,7 @@ public sealed class JsNode : ComponentBase, IDisposable
     object? ready;
     int version;
     int readyVersion = -1;
+    int drawnVersion = -1;
     bool isComputing;
     bool isIncomplete;
     internal JsHost? Host => IsConnected ? host : null;
@@ -73,8 +74,26 @@ public sealed class JsNode : ComponentBase, IDisposable
         }
     }));
 
-    public override Task SetParametersAsync(ParameterView parameters) => host is not null && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Type)), Type) && ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Props)), Props)
-        && Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope) && parameters.GetValueOrDefault<string>(nameof(Path)) == Path ? JsCell.Spread(Scope, Path) : base.SetParametersAsync(parameters);
+    public override Task SetParametersAsync(ParameterView parameters)
+    {
+        if (host is null || !ReferenceEquals(parameters.GetValueOrDefault<object>(nameof(Type)), Type) || !Equals(parameters.GetValueOrDefault<JsScope>(nameof(Scope)), Scope)
+            || !IsKept(parameters.GetValueOrDefault<object>(nameof(Props))))
+        {
+            return base.SetParametersAsync(parameters);
+        }
+
+        Task spreading = JsCell.Spread(Scope, Path);
+        string next = parameters.GetValueOrDefault<string>(nameof(Path))!;
+        if (next != Path)
+        {
+            Path = next;
+            StateHasChanged();
+        }
+
+        return spreading;
+    }
+
+    bool IsKept(object? next) => ReferenceEquals(next, Props) || (Type is JsMemo memo && memo.IsAlike(Props, next));
 
     protected override void OnParametersSet() => version++;
 
@@ -90,7 +109,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         try
         {
             isIncomplete = isComputing;
-            if (!isComputing)
+            if (!isComputing && drawnVersion != version)
             {
                 if (readyVersion != version && IsConnected && host!.IsBusy)
                 {
@@ -102,7 +121,12 @@ public sealed class JsNode : ComponentBase, IDisposable
                 }
                 else
                 {
-                    output = IsConnected || readyVersion == version ? ready : Compute();
+                    if (!IsConnected && readyVersion != version)
+                    {
+                        Prepare();
+                    }
+
+                    (output, drawnVersion) = (ready, readyVersion);
                     (ready, readyVersion) = (null, -1);
                 }
             }
@@ -138,7 +162,7 @@ public sealed class JsNode : ComponentBase, IDisposable
         int count = slots.Count;
         try
         {
-            return JsReact.Run(this, () => JsInstance.IsClass(Type) ? JsInstance.Render(this, (JsFunction)Type!, Props) : Js.Call(Type, [Props]));
+            return JsReact.Run(this, () => JsMemo.Unwrap(Type) is var type && JsInstance.IsClass(type) ? JsInstance.Render(this, (JsFunction)type!, Props) : Js.Call(type, [Props]));
         }
         catch (JsPending)
         {

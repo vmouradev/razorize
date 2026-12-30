@@ -9,6 +9,23 @@ public sealed class JsElement : JsObject
     public JsObject Props => (JsObject)Fields["props"]!;
 }
 
+public sealed class JsMemo(object? type, JsFunction? compare) : JsFunction("memo", args => Js.Call(type, args))
+{
+    internal static object? Unwrap(object? type) => type is JsMemo memo ? Unwrap(memo.Inner) : type;
+    internal object? Inner { get; } = type;
+    internal bool IsAlike(object? before, object? after)
+    {
+        try
+        {
+            return compare is null ? JsInstance.IsAlike(before, after) : Js.True(compare.Body([before, after]));
+        }
+        catch (JsPending)
+        {
+            return false;
+        }
+    }
+}
+
 public sealed class JsContext(object? initial) : JsObject { public object? Initial { get; } = initial; }
 public sealed record JsScope(JsContext Context, object? Value, JsScope? Parent)
 {
@@ -316,7 +333,7 @@ public static class JsReact
         Add("useEffectEvent", Latest);
         Add("useSyncExternalStore", Store);
         Add("forwardRef", args => Js.Fn("forwardRef", input => Js.Call(args[0], [Js.In("ref", input[0]) is true ? Js.Omit(input[0], ["ref"]) : input[0], Js.Get(input[0], "ref") is JsUndefined ? null : Js.Get(input[0], "ref")])));
-        Add("memo", args => args[0]);
+        Add("memo", args => new JsMemo(args[0], Js.Arg(args, 1) as JsFunction));
         Add("isValidElement", args => args[0] is JsElement);
         Add("cloneElement", args =>
         {
