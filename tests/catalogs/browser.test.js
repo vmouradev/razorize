@@ -904,3 +904,24 @@ export function App() {
     { readOut: expected.readOut, mutateOut: expected.mutateOut, shortOut: expected.shortOut, afterOut: expected.afterOut }, output().slice(-1000));
   if (!isWasm) assert.deepEqual(actual.scans, [], `Extra browser scans after getAnimations(): ${actual.scans.join(", ")}`);
 });
+
+test("a page works in a browser without touch types, like Firefox on a computer", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "no-touch", `import { useEffect, useRef, useState } from "react"; import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [count, setCount] = useState(0), box = useRef(null);
+  useEffect(() => { box.current.focus(); document.body.dataset.ready = box.current.tagName; }, []);
+  return jsxs("main", { children: [jsx("button", { ref: box, onClick: event => setCount(count + event.detail), children: "n" + count })] });
+}`);
+  const seen = [];
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.addInitScript(() => { delete window.Touch; delete window.TouchList; delete window.TouchEvent; });
+    await page.goto(url);
+    await page.waitForSelector("body[data-ready=BUTTON]", { timeout: 10000 }).catch(() => assert.fail(output().slice(-1500)));
+    await page.click("button");
+    await page.waitForFunction(() => document.querySelector("button").textContent === "n1");
+    seen.push(await page.evaluate(() => document.activeElement.textContent));
+    await page.close();
+  }
+  assert.deepEqual(seen, ["n1", "n1"]);
+});

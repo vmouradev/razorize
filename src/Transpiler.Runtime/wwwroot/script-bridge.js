@@ -329,7 +329,7 @@ function pack(value) {
   if (Array.isArray(value)) return { a: value.map(pack) };
   if ([NodeList, HTMLCollection, window.TouchList, DOMRectList].some(type => type && value instanceof type)) return { a: [...value].map(pack), l: 1 };
   if (value instanceof DOMRectReadOnly) return plain(value, ["x", "y", "width", "height", "top", "right", "bottom", "left"]);
-  if (value instanceof Touch) return plain(value, ["identifier", "clientX", "clientY", "pageX", "pageY", "screenX", "screenY"]);
+  if (window.Touch && value instanceof Touch) return plain(value, ["identifier", "clientX", "clientY", "pageX", "pageY", "screenX", "screenY"]);
   if (value instanceof ResizeObserverEntry) return plain(value, ["target", "contentRect", "borderBoxSize", "contentBoxSize"]);
   if (value instanceof ResizeObserverSize) return plain(value, ["blockSize", "inlineSize"]);
   if (value instanceof IntersectionObserverEntry) return plain(value, ["target", "isIntersecting", "intersectionRatio", "boundingClientRect"]);
