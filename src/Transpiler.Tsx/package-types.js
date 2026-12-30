@@ -91,6 +91,7 @@ export function readPackageTypes(input, contracts = defaultContracts) {
       const kind = isOpenContent ? "content" : adapter.hasStyle && property.name === "style" ? "style" : (/^on[A-Z]/.test(property.name) && eventKind(value, adapter)) || kindOf(value, adapter);
       const isNumeric = kind === "text-number" || kind === "text-value" && parts(value).some(item => has(item, ts.TypeFlags.NumberLike));
       add(property.name, kind === "text-number" ? "text" : kind, { isNumeric, label: adapter.rename?.(property.name), isRequired: !(property.flags & ts.SymbolFlags.Optional) && !defaults?.getProperty(property.name) });
+      if (kind === "event" && parts(value).every(item => item.getCallSignatures().every(own => !own.getParameters().length))) parameters.at(-1).isBare = true;
       if (locate && declarations.length === 1) parameters.at(-1).span = locate(declarations[0]);
     }
     if (isPolymorphic) add("component", "text");

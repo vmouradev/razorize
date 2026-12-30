@@ -131,6 +131,8 @@ const CATEGORY_MAP = new Map([
 const COMPONENT_CODES = new Set([
   "invalid-contract",
   "native-unavailable",
+  "content-inspected",
+  "different-parameters",
   "runtime-unavailable",
   "unscoped-element",
   "unscoped-style",

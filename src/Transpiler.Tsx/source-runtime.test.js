@@ -14,7 +14,7 @@ export namespace JSX { interface Element extends ReactElement {} interface Intri
 export function useState<T>(value: T): [T, (next: T | ((value: T) => T)) => void];
 export function useRef<T>(value: T): { current: T };
 export function useEffect(run: () => void, deps?: any[]): void;
-export function createElement(...args: any[]): ReactElement;`
+export function createElement(...args: any[]): ReactElement; export function cloneElement(...args: any[]): ReactElement; export function isValidElement(value: any): boolean; export const Children: any;`
 };
 const base = {
   "package.json": '{"name":"mixed","version":"1.0.0","main":"index.ts","license":"MIT"}',
@@ -90,6 +90,16 @@ test("a library without JavaScript does not receive the runtime", async t => {
   assert.deepEqual(["Card", "Timer"].map(name => of(name).strategy), ["native", null]);
   assert.ok(codes("Timer").includes("runtime-unavailable"), codes("Timer").join());
   assert.equal(existsSync(join(output, "src/MinhaUI/wwwroot/script-bridge.js")), false);
+});
+
+test("components go to the runtime when another one reads the properties of its content", async t => {
+  const { result, of } = await convert(t, {
+    "timer.tsx": `import { Children, cloneElement, type ReactNode } from "react";
+export function Timer({ label, children }: { label: string; children?: ReactNode }) { return <div title={label}>{Children.map(children, (child: any) => cloneElement(child, { title: label }))}</div>; }`,
+    "page.tsx": "export function Page({ name }: { name: string }) { return <main>{name}</main>; }"
+  });
+  assert.deepEqual(result.exports.map(item => item.strategy), ["runtime", "runtime", "runtime"]);
+  assert.ok(of("Card").strategyReasons.some(item => item.code === "content-inspected" && item.reason.includes("Timer")));
 });
 
 const refusals = {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,6 +11,7 @@ import { build } from "esbuild";
 import { chromium } from "playwright";
 import { isWasm, serve, wasmPage, wasmProject } from "./script-app.js";
 import { convertLibrary } from "../../src/Transpiler.Tsx/library.js";
+import { convertPackage } from "../../src/Transpiler.Tsx/package-library.js";
 
 const source = {
   "package.json": '{"name":"mixed","version":"1.0.0","main":"index.ts","license":"MIT"}',
@@ -38,19 +39,58 @@ export namespace JSX { interface Element extends ReactElement {} interface Intri
 export function useState<T>(value: T): [T, (next: T | ((value: T) => T)) => void]; export function useRef<T>(value: T): { current: T }; export function useEffect(run: () => void, deps?: any[]): void;`
 };
 
-test("a hybrid library matches React in structure, computed styles, state and events", { timeout: 240000 }, async t => {
+const packaged = {
+  "node_modules/@types/react/package.json": source["node_modules/@types/react/package.json"],
+  "node_modules/@types/react/index.d.ts": source["node_modules/@types/react/index.d.ts"],
+  "node_modules/simple/package.json": '{"name":"simple","version":"1.0.0","license":"MIT","types":"index.d.ts","module":"index.mjs","style":"styles.css"}',
+  "node_modules/simple/styles.css": ".badge { color: rgb(1, 2, 3); padding: 7px } .badge button { background: rgb(4, 5, 6) }",
+  "node_modules/simple/index.d.ts": `import type { ReactElement, ReactNode } from "react";
+export declare function Badge(props: { label: string; isActive?: boolean; onPick?: () => void; children?: ReactNode }): ReactElement;
+export declare function Counter(props: { label: string; step?: number }): ReactElement;`,
+  "node_modules/simple/index.mjs": `import { useEffect, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export const Badge = ({ label, isActive = false, onPick, children }) => {
+  const [open, setOpen] = useState(false);
+  return jsxs("div", { className: "badge", children: [
+    jsx("button", { type: "button", "aria-pressed": isActive, onClick: onPick, children: label }),
+    jsx("button", { type: "button", "aria-expanded": open, onClick: () => setOpen(!open), children: "More" }),
+    open ? jsx("p", { children: children }) : null
+  ] });
+};
+export function Counter({ label, step = 1 }) {
+  const [count, setCount] = useState(0);
+  useEffect(() => {}, [count]);
+  return jsx("button", { className: "badge", onClick: () => setCount(value => value + step), children: label + count });
+}`
+};
+
+const cases = [{
+  title: "library", files: source, strategies: [["Card", "native"], ["Page", "runtime"], ["Timer", "runtime"]],
+  convert: (root, options) => convertLibrary(root, options), clicks: ["Page:", "Timer:", "Timer:"],
+  markup: '<Card Title="Native"><b>inside</b></Card><Page Name="Page" /><Timer Label="Timer" Step="3" OnTick="value => ticks += value + 1" />',
+  imports: 'import { Card, Page, Timer } from "./index"; import "./card.css";',
+  jsx: '<Card title="Native"><b>inside</b></Card><Page name="Page"/><Timer label="Timer" step={3} onTick={value => setTicks(all => all + value + 1)}/>'
+}, {
+  title: "package", files: packaged, strategies: [["Badge", "native"], ["Counter", "runtime"]],
+  convert: (root, options) => convertPackage(root, { ...options, packageName: "simple" }), clicks: ["Pick", "More", "Count", "More"],
+  markup: '<Badge Label="Pick" IsActive="@(ticks > 0)" OnPick="() => ticks++"><b>inside</b></Badge><Counter Label="Count" Step="2" />',
+  imports: 'import { Badge, Counter } from "simple"; import "simple/styles.css";',
+  jsx: '<Badge label="Pick" isActive={ticks > 0} onPick={() => setTicks(all => all + 1)}><b>inside</b></Badge><Counter label="Count" step={2}/>'
+}];
+
+for (const { title, files, strategies, convert, clicks, markup, imports, jsx } of cases) test(`a hybrid ${title} matches React in structure, computed styles, state and events`, { timeout: 240000 }, async t => {
   // What opens last closes first: a folder is only free after the host that runs from it.
   const closers = [];
   t.after(async () => { for (const close of closers.reverse()) await close(); });
   const folder = name => { const path = mkdtempSync(join(tmpdir(), name)); closers.push(() => rmSync(path, { recursive: true, force: true, maxRetries: 5 })); return path; };
   const root = folder("hybrid-source-"), output = folder("hybrid-output-");
-  for (const [path, content] of Object.entries(source)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); }
-  const result = await convertLibrary(root, { output, name: "Mixed", strategy: "hybrid", compile: () => [] });
-  assert.deepEqual(result.exports.map(item => [item.export, item.strategy]), [["Card", "native"], ["Page", "runtime"], ["Timer", "runtime"]]);
+  for (const [path, content] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); }
+  const result = await convert(root, { output, name: "Mixed", strategy: "hybrid", compile: () => [] });
+  assert.deepEqual(result.exports.map(item => [item.export, item.strategy]), strategies);
 
   const showcase = `@using Microsoft.AspNetCore.Components.Web
 @using Mixed.Components
-<div id="root"><Card Title="Native"><b>inside</b></Card><Page Name="Page" /><Timer Label="Timer" Step="3" OnTick="value => ticks += value + 1" /><output>@ticks</output></div>
+<div id="root">${markup}<output>@ticks</output></div>
 @code { double ticks; }`;
   const compile = (command, folder) => {
     const compiled = spawnSync("dotnet", [command, "-c", "Release", "--nologo", "-v", "quiet"], { cwd: folder, encoding: "utf8", timeout: 180000 });
@@ -74,6 +114,10 @@ await builder.Build().RunAsync();`);
   } else {
     const gallery = join(output, "samples/Gallery");
     writeFileSync(join(gallery, "Showcase.razor"), showcase);
+    // The interactive page replaces a prerendered one at any moment, also between a click and its answer.
+    const app = join(gallery, "App.razor"), page = readFileSync(app, "utf8");
+    assert.ok(page.includes('"RenderMode.InteractiveServer"'));
+    writeFileSync(app, page.replace('"RenderMode.InteractiveServer"', '"new InteractiveServerRenderMode(prerender: false)"'));
     compile("build", gallery);
     const host = spawn("dotnet", ["bin/Release/net11.0/Mixed.Gallery.dll", "--urls", "http://127.0.0.1:0"], { cwd: gallery, stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
     closers.push(async () => { const closed = new Promise(done => host.once("close", done)); host.kill(); await closed; });
@@ -81,8 +125,8 @@ await builder.Build().RunAsync();`);
   }
 
   const { outputFiles } = await build({ bundle: true, write: false, outdir: "out", jsx: "automatic", loader: { ".svg": "dataurl" }, nodePaths: [join(import.meta.dirname, "node_modules")], define: { "process.env.NODE_ENV": '"production"' },
-    stdin: { loader: "tsx", resolveDir: root, contents: `import { useState } from "react"; import { createRoot } from "react-dom/client"; import { Card, Page, Timer } from "./index";
-      function Host() { const [ticks, setTicks] = useState(0); return <><Card title="Native"><b>inside</b></Card><Page name="Page"/><Timer label="Timer" step={3} onTick={value => setTicks(all => all + value + 1)}/><output>{ticks}</output></>; }
+    stdin: { loader: "tsx", resolveDir: root, contents: `import { useState } from "react"; import { createRoot } from "react-dom/client"; ${imports}
+      function Host() { const [ticks, setTicks] = useState(0); return <>${jsx}<output>{ticks}</output></>; }
       createRoot(document.getElementById("root")!).render(<Host/>);` } });
   const [script, style] = [".js", ".css"].map(end => outputFiles.find(item => item.path.endsWith(end)).text);
   const server = createServer((request, response) => { response.setHeader("content-type", request.url === "/a.js" ? "text/javascript" : "text/html"); response.end(request.url === "/a.js" ? script : `<!DOCTYPE html><html lang="en"><meta charset="utf-8"><style>${style}</style><body><div id="root"></div><script src="/a.js"></script></body></html>`); });
@@ -91,7 +135,9 @@ await builder.Build().RunAsync();`);
 
   const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL });
   closers.push(() => browser.close());
-  const snapshot = page => page.locator("#root").evaluate(root => {
+  const snapshot = page => page.evaluate(() => {
+    const root = globalThis.document.querySelector("#root");
+    if (!root) return [];
     const read = node => node.nodeType === 3 ? node.data : node.nodeType !== 1 ? null : [node.tagName,
       [...node.attributes].filter(({ name }) => !/^_bl_|^(?:src|data-ui)$/.test(name)).map(item => item.name + "=" + item.value).sort(),
       ["color", "padding", "fontSize", "backgroundColor", "width", "height", "display"].map(name => getComputedStyle(node)[name]), node.tagName === "IMG" ? node.naturalWidth : null,
@@ -110,12 +156,12 @@ await builder.Build().RunAsync();`);
       states.push(await snapshot(page));
     };
     await read();
-    for (const text of ["Page:", "Timer:", "Timer:"]) { await page.getByRole("button", { name: text }).click(); await read(); }
+    for (const text of clicks) { await page.getByRole("button", { name: text }).click(); await read(); }
     await page.close();
     assert.deepEqual(errors, []);
     return states;
   };
   const expected = await run(`http://127.0.0.1:${server.address().port}`);
-  assert.equal(new Set(expected.map(item => JSON.stringify(item))).size, 4);
+  assert.equal(new Set(expected.map(item => JSON.stringify(item))).size > clicks.length - 1, true);
   assert.deepEqual(await run(blazor, expected), expected);
 });

@@ -109,6 +109,17 @@ export function withObjects(item) {
   }) };
 }
 
+// The names of the components that read or change the elements they receive. Razor components reach them as closed content.
+export function inspectorsOf(items) {
+  return items.filter(({ reached }) => reached.some(({ module, name }) => {
+    const code = module.source.text;
+    const names = ["Children", "cloneElement", "isValidElement", ...[...code.matchAll(/\b(?:Children|cloneElement|isValidElement)\s+as\s+([\w$]+)/g)].map(item => item[1])];
+    const text = module.declarations.get(name)?.node?.getText(module.source) ?? code;
+    return names.some(item => new RegExp(`(?<![\\w$])${item.replaceAll("$", "\\$")}(?![\\w$])`).test(text)) || /\bchild(?:ren)?(?:\[\d+\])?\??\.(?:props|type)\b/.test(text);
+  })).map(({ name }) => name);
+}
+export const inspectedReason = names => ({ code: "content-inspected", reason: `A native component would be closed content for ${names.map(item => `'${item}'`).join(", ")}, which reads the elements it receives.` });
+
 // The scripts and the runtime that every component of the library shares.
 export function writeRuntime(write, { name, scope, library, code }) {
   write(`${library}Scripts/Library.cs`, code.replace("using Transpiler.Runtime;", `using ${name}.Runtime;`).replace("public sealed class Library", "internal sealed class Library"));

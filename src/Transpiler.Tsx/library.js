@@ -13,7 +13,7 @@ import { isComponentReader, readers as registry } from "./reader-registry.js";
 import { inventory } from "./inventory.js";
 import { gallery, hasSlot, notices, project, readme } from "./library-files.js";
 import { progress } from "./progress.js";
-import { component as runtimeComponent, packageLocations, runtimeProject, writeRuntime } from "./runtime-files.js";
+import { component as runtimeComponent, inspectedReason, inspectorsOf, packageLocations, runtimeProject, writeRuntime } from "./runtime-files.js";
 import { createSourceRuntime } from "./source-runtime.js";
 import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
 import { allows, convertResources } from "./resources.js";
@@ -90,7 +90,7 @@ export function rulesHash() {
 
 const motionFile = "motion.js";
 
-function rewriteIds(value, prefix, target) {
+export function rewriteIds(value, prefix, target) {
   if (Array.isArray(value)) return value.map(item => rewriteIds(item, prefix, target));
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
@@ -98,7 +98,7 @@ function rewriteIds(value, prefix, target) {
       : ["id", "targetElementId", "containerElementId"].includes(key) ? prefix + item : key === "targetComponentId" ? target(item) : item]));
 }
 
-function childIds(value) {
+export function childIds(value) {
   if (!value || typeof value !== "object") return [];
   const own = typeof value.targetComponentId === "string" ? [value.targetComponentId] : [];
   return own.concat(Object.values(value).flatMap(childIds));
@@ -229,12 +229,13 @@ function blockBrokenResources(components, diagnostics) {
   }
 }
 
-function emit(components, scope, namespace, isScriptAllowed) {
+// Without a scope, the elements do not receive the mark of the styles.
+export function emit(components, scope, namespace, isScriptAllowed) {
   if (!existsSync(inspector)) {
     fail("tool-unavailable", "Build the emitter first: dotnet build tools/Transpiler.Inspect -c Release");
   }
   const input = { componentSchemaVersion: 1, expressionSchemaVersion: 1, imports: [], components, diagnostics: [] };
-  const result = dotnet([inspector, "--razor", "--scope", scope, "--namespace", namespace,
+  const result = dotnet([inspector, "--razor", "--scope", scope ?? "", "--namespace", namespace,
     ...(isScriptAllowed ? ["--motion", `./_content/${scope}/${motionFile}`] : [])], { input: JSON.stringify(input) });
   if (!result.stdout) fail("emitter-failed", `The Razor emitter rejected the library: ${result.stderr.trim()}`);
   return JSON.parse(result.stdout);
@@ -414,8 +415,22 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
   });
   const proofs = new Map(inspected.eligibility.map(item => [item.componentId, item]));
   const runtime = strategy === "native" ? null : createSourceRuntime({ folder, root, report, converted, scope, isScriptAllowed });
+  const choices = !runtime ? [] : exported.map(({ name: exportName, source, id }) => {
+    const proof = proofs.get(id), reader = readers.get(source);
+    const native = { isEmittable: byId.get(id)?.status === "complete", isProven: Boolean(proof?.isEligible), reasons: (proof?.reasons ?? []).map(describe) };
+    const plan = script => planStrategies(strategy, [{ export: exportName, reader, native, runtime: { isTranslatable: Boolean(script && !script.issues.length), reasons: script?.issues ?? [] } }])[0];
+    const first = plan(null);
+    if (first.strategy) return { ...first, script: null };
+    const script = runtime.read(exportName);
+    return { ...plan(script), script };
+  });
+  const inspectors = inspectorsOf(exported.map(({ name }, index) => ({ name, choice: choices[index] })).filter(({ choice }) => choice?.strategy === "runtime").map(({ name, choice }) => ({ name, reached: choice.script.reached })));
+  if (inspectors.length) for (const [index, choice] of choices.entries()) {
+    const script = choice.strategy === "native" ? runtime.read(exported[index].name) : null;
+    if (script) choices[index] = { ...choice, strategy: script.issues.length ? "native" : "runtime", reasons: [inspectedReason(inspectors), ...script.issues], script };
+  }
   const translated = [];
-  const results = exported.map(({ name: exportName, source, id }) => {
+  const results = exported.map(({ name: exportName, source, id }, index) => {
     const item = byId.get(id);
     let issues = item?.diagnostics.map(describe);
     if (!item) {
@@ -430,16 +445,11 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
       });
     }
     const { dependencies, blockedBy } = item ? dependencyPaths(id, componentsById, issuesOf) : { dependencies: [], blockedBy: [] };
-    const isEmittable = item?.status === "complete";
-    const proof = proofs.get(id);
-    const isProven = Boolean(proof?.isEligible);
-    const needsRuntime = runtime && (strategy === "runtime" || !isEmittable || (strategy === "auto" && !planStrategies(strategy, [{ export: exportName, reader: readers.get(source),
-      native: { isEmittable, isProven, reasons: [] }, runtime: { isTranslatable: false, reasons: [] } }])[0].strategy));
-    const script = needsRuntime ? runtime.read(exportName) : null;
-    const [decision] = planStrategies(strategy, [{ export: exportName, reader: readers.get(source),
-      native: { isEmittable, isProven, reasons: isEmittable ? (proof?.reasons ?? []).map(describe) : issues },
-      runtime: { isTranslatable: Boolean(script && !script.issues.length), reasons: script?.issues ?? [] } }]);
-    const reasons = decision.reasons.map(reason => reason.origin ? reason : { ...reason, origin: source, line: 1, column: 1 });
+    const decision = choices[index] ?? { strategy: item?.status === "complete" ? "native" : null, reasons: issues };
+    const { script } = decision;
+    const locate = reason => reason.origin ? reason : { ...reason, origin: source, line: 1, column: 1 };
+    // The issues say what stops the emitter, and the other reasons say what lacks a proof or leaves the runtime out.
+    const reasons = [...(item?.status === "complete" ? [] : issues), ...decision.reasons].map(locate);
     if (decision.strategy === "runtime") {
       script.reached.forEach(entry => runtime.kept.add(entry));
       translated.push({ model: script.model, id: script.entry.id, source });
@@ -451,7 +461,7 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
         parameters: item?.parameterMap ?? {}, dependencies: [], blockedBy, diagnostics: [...new Map(reasons.map(issue => [JSON.stringify(issue), issue])).values()] };
     }
     return {
-      strategy: decision.strategy, strategyReasons: issues,
+      strategy: decision.strategy, strategyReasons: runtime ? reasons : issues,
       export: exportName, component: item?.razorTypeName ?? null,
       file: item?.filePath ? `src/${name}/Components/${item.filePath}` : null,
       conversion: item?.status ?? "blocked", verification: "not-run",

@@ -1,6 +1,8 @@
 export const reasons = {
   "invalid-contract": "Verifique o arquivo local .mjs, a versão da API e a função do contrato",
-  "native-unavailable": "A conversão de pacotes requer o runtime",
+  "native-unavailable": "Este componente do pacote requer o runtime",
+  "content-inspected": "Outro componente lê os elementos que recebe como conteúdo",
+  "different-parameters": "A versão nativa não teria os mesmos parâmetros",
   "runtime-unavailable": "O runtime atende apenas pacotes e fontes React, e precisa de JavaScript",
   "unscoped-element": "O runtime não consegue aplicar o escopo de estilos a este elemento",
   "unscoped-style": "O runtime não consegue aplicar os nomes de estilo renomeados",
