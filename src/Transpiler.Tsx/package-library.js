@@ -240,7 +240,7 @@ async function generatePackage({ compile, rules, tools, root, target, name, scop
     const found = entry ? translator.add(entry, ...path) : null;
     const { mount } = components.get(exportName);
     const reached = found ? [found, ...(mount ? [mountOf(mount), ...(pluginEntry ? [pluginEntry] : [])] : []), ...(exportName === provider ? defaults.map(item => item.found) : [])].flatMap(item => translator.reach(item)) : [];
-    const place = ({ file, line }) => ({ origin: mounts.has(file) ? "razorize" : inside(file), line, column: 1 });
+    const place = ({ file, line }) => ({ origin: !mounts.has(file) ? inside(file) : dirname(file) === join(import.meta.dirname, "adapters") ? "razorize" : basename(file), line, column: 1 });
     const issues = reached.flatMap(item => item.issues.map(issue => ({ code: "unsupported-script", ...place(issue), reason: issue.message })));
     if (!found) issues.push({ code: "not-a-component", origin: inside(entry ?? join(home, "package.json")), line: 1, column: 1, reason: "The export is not declared in the package." });
     return { exportName, found, mount, reached, issues, origin: inside(entry ?? join(home, "package.json")) };

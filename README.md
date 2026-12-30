@@ -289,6 +289,8 @@ export default ({ checker }) => ({
 razorize convert ./app --package scores --contract ./numeric.mjs --out ./scores --name ScoreUI
 ```
 
+A contract can also teach a new component format. Return `mount` with the path of a local module that exports `adapt(original)` and returns a React component, and `bindings: [bindings.react]` using the `bindings` the factory receives. The adapter is translated together with the package. See [`hybrid.test.js`](tests/catalogs/hybrid.test.js) for a complete example with a widget that uses no framework. The original JavaScript does not run in the browser, so the translator limits still apply.
+
 **Verification has its own exit codes.** With `verify --strict`, an approved plan returns `0`, an unapproved plan without failed items returns `2`, and a failed item returns `3`. Check `verification.json` in the directory passed to `verify --out` for the measured results.
 
 ## Generated project structure

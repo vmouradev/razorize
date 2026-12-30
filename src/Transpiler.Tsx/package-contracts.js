@@ -91,7 +91,7 @@ export async function loadContracts(path) {
     throw invalid("A contract must export apiVersion = 1 and a default factory.");
   }
   return [...defaultContracts, context => {
-    const adapter = extension.default(context);
+    const adapter = extension.default({ ...context, bindings: { react: reactBinding, content: contentBinding } });
     if (adapter !== null && typeof adapter?.match !== "function") {
       throw invalid("The contract factory must return null or an adapter with match(name, type).");
     }

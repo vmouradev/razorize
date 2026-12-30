@@ -11,6 +11,7 @@ import { build } from "esbuild";
 import { chromium } from "playwright";
 import { isWasm, serve, wasmPage, wasmProject } from "./script-app.js";
 import { convertLibrary } from "../../src/Transpiler.Tsx/library.js";
+import { loadContracts } from "../../src/Transpiler.Tsx/package-contracts.js";
 import { convertPackage } from "../../src/Transpiler.Tsx/package-library.js";
 
 const source = {
@@ -64,6 +65,52 @@ export function Counter({ label, step = 1 }) {
 }`
 };
 
+// A widget without a framework. Only the two local files teach razorize how to use it.
+const extended = {
+  "node_modules/stars/package.json": '{"name":"stars","version":"1.0.0","license":"MIT","types":"index.d.ts","module":"index.mjs","style":"styles.css"}',
+  "node_modules/stars/styles.css": ".stars button { color: rgb(1, 2, 3); padding: 5px } .stars [aria-pressed=true] { background: rgb(4, 5, 6) }",
+  "node_modules/stars/index.d.ts": `export interface RatingOptions { value?: number; label: string; onRate?: (value: number) => void }
+export declare class Rating { constructor(element: Element, options: RatingOptions); update(options: RatingOptions): void; destroy(): void }`,
+  "node_modules/stars/index.mjs": `export class Rating {
+  constructor(element, options) {
+    this.element = element;
+    this.buttons = [1, 2, 3].map(value => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.addEventListener("click", () => this.options.onRate?.(value));
+      element.appendChild(button);
+      return button;
+    });
+    this.update(options);
+  }
+  update(options) {
+    this.options = options;
+    this.buttons.forEach((button, index) => { button.textContent = options.label + " " + (index + 1); button.setAttribute("aria-pressed", String(index < (options.value ?? 0))); });
+  }
+  destroy() { this.buttons.forEach(button => button.remove()); }
+}`,
+  "contract.mjs": `import { fileURLToPath } from "node:url";
+export const apiVersion = 1;
+export default ({ checker, bindings }) => ({
+  match(name, type) {
+    const [signature] = type.getConstructSignatures();
+    if (!signature?.getReturnType().getProperty("destroy")) return null;
+    return { props: checker.getTypeOfSymbol(signature.getParameters()[1]) };
+  },
+  mount: fileURLToPath(new URL("adapter.mjs", import.meta.url)),
+  bindings: [bindings.react]
+});`,
+  "adapter.mjs": `import { createElement, useEffect, useRef } from "react";
+export function adapt(Widget) {
+  return function Mounted(props) {
+    const place = useRef(null), widget = useRef(null);
+    useEffect(() => { widget.current = new Widget(place.current, props); return () => widget.current.destroy(); }, []);
+    useEffect(() => { widget.current.update(props); });
+    return createElement("div", { className: "stars", ref: place });
+  };
+}`
+};
+
 const cases = [{
   title: "library", files: source, strategies: [["Card", "native"], ["Page", "runtime"], ["Timer", "runtime"]],
   convert: (root, options) => convertLibrary(root, options), clicks: ["Page:", "Timer:", "Timer:"],
@@ -76,6 +123,12 @@ const cases = [{
   markup: '<Badge Label="Pick" IsActive="@(ticks > 0)" OnPick="() => ticks++"><b>inside</b></Badge><Counter Label="Count" Step="2" />',
   imports: 'import { Badge, Counter } from "simple"; import "simple/styles.css";',
   jsx: '<Badge label="Pick" isActive={ticks > 0} onPick={() => setTicks(all => all + 1)}><b>inside</b></Badge><Counter label="Count" step={2}/>'
+}, {
+  title: "package with a local adapter", files: extended, strategies: [["Rating", "runtime"]],
+  convert: async (root, options) => convertPackage(root, { ...options, packageName: "stars", contracts: await loadContracts(join(root, "contract.mjs")) }), clicks: ["Star 2", "Star 3", "Star 1"],
+  markup: '<Rating Label="Star" Value="@ticks" OnRate="value => ticks = value" />',
+  imports: 'import { Rating as Widget } from "stars"; import "stars/styles.css"; import { adapt } from "./adapter.mjs"; const Rating = adapt(Widget);',
+  jsx: '<Rating label="Star" value={ticks} onRate={setTicks}/>'
 }];
 
 for (const { title, files, strategies, convert, clicks, markup, imports, jsx } of cases) test(`a hybrid ${title} matches React in structure, computed styles, state and events`, { timeout: 240000 }, async t => {

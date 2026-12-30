@@ -289,6 +289,8 @@ export default ({ checker }) => ({
 razorize convert ./app --package scores --contract ./numeric.mjs --out ./scores --name ScoreUI
 ```
 
+O contrato também pode ensinar um formato novo de componente. Devolva `mount` com o caminho de um módulo local que exporte `adapt(original)` e retorne um componente React, e `bindings: [bindings.react]` com o `bindings` recebido pela função. O adaptador é traduzido junto com o pacote. Há um exemplo completo, com um widget sem framework, em [`hybrid.test.js`](tests/catalogs/hybrid.test.js). O recurso não executa JavaScript original no navegador e está sujeito aos limites do tradutor.
+
 **A verificação tem códigos próprios.** Com `verify --strict`, um roteiro aprovado retorna `0`, um roteiro sem aprovação e sem itens com falha retorna `2` e um item com falha leva ao retorno `3`. Consulte as medições em `verification.json` na pasta indicada em `verify --out`.
 
 ## Estrutura do projeto gerado
