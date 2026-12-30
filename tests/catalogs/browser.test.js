@@ -178,6 +178,94 @@ export function App() {
   assert.equal(await read(address), expected);
 });
 
+test("a handler keeps seeing the page from before its own state change", { timeout: 180000 }, async t => {
+  const source = `
+import { useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [open, setOpen] = useState(false), [seen, setSeen] = useState("");
+  const box = useRef(null);
+  const run = () => {
+    setOpen(true);
+    const heights = [];
+    for (let step = 0; step < 6; step++) { box.current.setAttribute("data-step", step); heights.push(box.current.offsetHeight); }
+    box.current.scrollIntoView({ block: "nearest" });
+    setSeen(heights.join());
+  };
+  return jsxs("main", { style: { height: "3000px" }, children: [
+    jsx("div", { ref: box, style: { display: open ? "block" : "none", height: "40px" } }),
+    jsx("button", { onClick: run, style: { marginTop: "900px" }, children: "Open" }),
+    jsx("output", { children: seen })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "batch", source);
+  async function read(url) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.locator("button").waitFor();
+    await page.evaluate(() => scrollTo(0, 600));
+    await page.locator("button").click();
+    await page.waitForFunction(() => document.querySelector("output").textContent);
+    const state = await page.evaluate(() => ({ seen: document.querySelector("output").textContent, top: scrollY, height: document.querySelector("[data-step]").offsetHeight }));
+    await page.close();
+    return state;
+  }
+  const expected = await read(react);
+  assert.deepEqual(expected, { seen: "0,0,0,0,0,0", top: 600, height: 40 });
+  for (let pass = 0; pass < 3; pass++) assert.deepEqual(await read(address), expected);
+  // On a slow connection the render follows the last operation of the handler without waiting for its answer.
+  const slow = await browser.newPage();
+  await slow.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), 400)); });
+  await slow.goto(address);
+  await slow.locator("button").waitFor();
+  await slow.evaluate(() => {
+    const scroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (...args) { window.scrolled = performance.now(); return scroll.apply(this, args); };
+    new MutationObserver(() => { window.gap ??= performance.now() - window.scrolled; }).observe(document.querySelector("output"), { childList: true, characterData: true, subtree: true });
+  });
+  await slow.locator("button").click();
+  await slow.waitForFunction(() => window.gap !== undefined);
+  const gap = await slow.evaluate(() => window.gap);
+  assert.ok(gap < 300, `The render waited ${gap} ms after the last operation`);
+});
+
+test("the space key keeps the page still in a read-only field that opens a list", { timeout: 180000 }, async t => {
+  const source = `
+import { useEffect, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [count, setCount] = useState(0);
+  useEffect(() => document.body.setAttribute("data-ready", "yes"), []);
+  const toggle = event => { if (event.key === " ") { event.preventDefault(); setCount(value => value + 1); } };
+  const field = (id, extra) => jsx("input", { id, "aria-haspopup": "listbox", onKeyDown: toggle, ...extra }, id);
+  return jsxs("main", { style: { padding: "900px 0 3000px" }, children: [
+    field("closed", { readOnly: true }),
+    jsx("input", { id: "typed", "aria-haspopup": "listbox" }),
+    jsx("button", { id: "button", "aria-haspopup": "listbox", onClick: () => setCount(value => value + 1), children: "Button" }),
+    jsx("output", { children: count })
+  ] });
+}`;
+  const { react, address, browser } = await openApp(t, "space", source);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.locator("[data-ready] #closed").waitFor();
+    const press = async (id, count) => {
+      await page.evaluate(name => { document.getElementById(name).focus({ preventScroll: true }); scrollTo(0, 600); }, id);
+      await page.keyboard.press("Space");
+      await page.waitForFunction(value => document.querySelector("output").textContent === value, String(count));
+      await page.waitForTimeout(300);
+      assert.equal(await page.evaluate(() => scrollY), 600, `${id} at ${url}`);
+    };
+    await press("closed", 1);
+    await press("closed", 2);
+    await press("typed", 2);
+    assert.equal(await page.inputValue("#typed"), " ");
+    await press("button", 3);
+    await page.close();
+  }
+});
+
 test("short animations deliver start and end when the listener arrives late", { timeout: 180000 }, async t => {
   const source = `import { useLayoutEffect, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";

@@ -105,13 +105,21 @@ public sealed class JsHost
 
     internal static void Outside(Action action)
     {
-        if (IsDirect && current is { } own)
+        if (current is { } own)
         {
             own.later.Add(action);
         }
         else
         {
             action();
+        }
+    }
+
+    internal static void Flush()
+    {
+        if (!IsDirect)
+        {
+            current?.Between();
         }
     }
 
@@ -404,11 +412,13 @@ public sealed class JsHost
                 own.Response = await SendAsync();
             }
 
-            if (operations.Count > 0)
+            Task sending = operations.Count > 0 ? SendAsync() : Task.CompletedTask;
+            if (!IsDirect)
             {
-                _ = await SendAsync();
+                Between();
             }
 
+            await sending;
             own.Error?.Throw();
         }
         catch (Exception error) when (isClosed || error is ObjectDisposedException)

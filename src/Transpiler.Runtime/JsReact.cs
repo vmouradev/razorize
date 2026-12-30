@@ -362,7 +362,7 @@ public static class JsReact
 
             return new JsElement(source.Type, key, props);
         });
-        Add("createPortal", args => ContainerOf(args[1]) is { } target ? new JsElement(Portal, args.Length > 2 && !Js.Nullish(args[2]) ? Js.Str(args[2]) : null, new JsObject().P("children", args[0]).P("target", target)) : throw Js.Error("Target container is not a DOM element.")); Add("flushSync", args => Js.Call(args[0], Js.None));
+        Add("createPortal", args => ContainerOf(args[1]) is { } target ? new JsElement(Portal, args.Length > 2 && !Js.Nullish(args[2]) ? Js.Str(args[2]) : null, new JsObject().P("children", args[0]).P("target", target)) : throw Js.Error("Target container is not a DOM element.")); Add("flushSync", args => { object? value = Js.Call(args[0], Js.None); JsHost.Flush(); return value; });
         Add("createRoot", args => (JsHost.Current ?? Host) is { } host && ContainerOf(args[0]) is { } container ? host.CreateRoot(container) : throw Js.Error("Target container is not a DOM element."));
         Add("unstable_batchedUpdates", args => Js.Call(args[0], args.Skip(1).ToArray()));
         Add("startTransition", args => { _ = Js.Call(args[0], Js.None); return Js.Undefined; });
