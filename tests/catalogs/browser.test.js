@@ -654,3 +654,124 @@ test("a React field without a value keeps the letters typed while its handler wr
   assert.deepEqual(expected, { changed: "DIGITADO", inputted: "DIGITADO", area: "XAABBAB", digits: "abcd", cleared: "two" });
   assert.deepEqual(await run(address, expected), expected, output().slice(-1000));
 });
+
+test("a late scrollIntoView does not undo a newer user scroll while still scrolling its inner list", { timeout: 180000 }, async t => {
+  const source = `
+import { useEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+export function App() {
+  const [selected, setSelected] = useState(-1);
+  const [done, setDone] = useState(0);
+  const list = useRef(null);
+  const padded = useRef(null);
+  useEffect(() => document.body.setAttribute("data-ready", "yes"), []);
+  const move = (mode, event) => {
+    if (event.key !== "ArrowDown") return;
+    event.preventDefault();
+    const next = mode === "timer" ? 13 : 12;
+    const container = mode === "padded" ? padded.current : list.current;
+    setSelected(next);
+    const scroll = () => {
+      container.children[next].scrollIntoView({ block: "nearest", behavior: "instant" });
+      setDone(value => value + 1);
+    };
+    if (mode === "timer") setTimeout(scroll, 0);
+    else scroll();
+  };
+  const scriptScroll = () => {
+    const next = 12;
+    setSelected(next);
+    window.scrollTo(0, 1800);
+    setTimeout(() => {
+      list.current.children[next].scrollIntoView({ block: "nearest", behavior: "instant" });
+      setDone(value => value + 1);
+    }, 60);
+  };
+  return jsxs("main", { style: { padding: "900px 0 3000px" }, children: [
+    jsx("input", { id: "direct", "aria-haspopup": "listbox", onKeyDown: event => move("direct", event) }),
+    jsx("input", { id: "timer", "aria-haspopup": "listbox", onKeyDown: event => move("timer", event) }),
+    jsx("input", { id: "padded-field", "aria-haspopup": "listbox", onKeyDown: event => move("padded", event) }),
+    jsx("button", { id: "script", type: "button", onClick: scriptScroll, children: "Script" }),
+    jsx("div", { id: "list", ref: list, role: "listbox", style: { height: "150px", overflowY: "auto", width: "200px", border: "1px solid #999" },
+      children: Array.from({ length: 30 }, (_, index) => jsx("div", { role: "option", "data-selected": selected === index ? "yes" : "no", style: { height: "32px" }, children: "Item " + index }, index)) }),
+    jsx("div", { id: "padded", ref: padded, role: "listbox", style: { height: "150px", overflowY: "auto", width: "200px", border: "1px solid #999", scrollPaddingTop: "12px", scrollPaddingBottom: "12px" },
+      children: Array.from({ length: 30 }, (_, index) => jsx("div", { role: "option", style: { height: "32px", scrollMarginTop: "8px", scrollMarginBottom: "8px" }, children: "Padded " + index }, index)) }),
+    jsx("output", { id: "done", children: done })
+  ] });
+}`;
+  const { react, address, browser, output } = await openApp(t, "late-scroll", source);
+  const waitStopped = async (page, expectedDone, listId = "list") => {
+    await page.waitForFunction(value => Number(document.getElementById("done").textContent) >= value, expectedDone, { timeout: 10000 });
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const read = () => page.evaluate(id => ({ docTop: Math.round(document.documentElement.scrollTop), listTop: Math.round(document.getElementById(id).scrollTop) }), listId);
+    let previous = await read(), same = 0;
+    for (const limit = Date.now() + 5000; Date.now() < limit;) {
+      await page.waitForTimeout(100);
+      const current = await read();
+      if (current.docTop === previous.docTop && current.listTop === previous.listTop) {
+        if (++same >= 2) return current;
+      } else {
+        same = 0;
+        previous = current;
+      }
+    }
+    return previous;
+  };
+  const run = async (url, isSlow) => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 700 }, reducedMotion: "reduce" });
+    if (isSlow) await page.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), 150)); });
+    await page.goto(url);
+    await page.locator("body[data-ready]").waitFor();
+    const prepare = async (id, top) => {
+      await page.evaluate(([name, y]) => {
+        document.getElementById("list").scrollTop = 0;
+        document.getElementById("padded").scrollTop = 0;
+        document.getElementById(name).focus({ preventScroll: true });
+        window.scrollTo(0, y);
+      }, [id, top]);
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await page.waitForTimeout(150);
+    };
+    let done = 0;
+    const states = {};
+    // 1. Direct scrollIntoView from ArrowDown followed immediately by PageDown.
+    await prepare("direct", 600);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("PageDown");
+    states.directPageDown = await waitStopped(page, ++done);
+    // 2. Timer (setTimeout 0) scrollIntoView from ArrowDown followed immediately by PageDown.
+    await prepare("timer", 600);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("PageDown");
+    states.timerPageDown = await waitStopped(page, ++done);
+    // 3. Scroll-padding and scroll-margin inside the inner list while outer PageDown is preserved.
+    await prepare("padded-field", 600);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("PageDown");
+    states.paddedPageDown = await waitStopped(page, ++done, "padded");
+    // 4. Direct scrollIntoView from ArrowDown followed immediately by mouse wheel.
+    await prepare("direct", 600);
+    await page.mouse.move(10, 10);
+    await page.keyboard.press("ArrowDown");
+    await page.mouse.wheel(0, 600);
+    states.wheel = await waitStopped(page, ++done);
+    // 5. scrollIntoView without a subsequent user scroll still scrolls both page and list.
+    await prepare("direct", 0);
+    await page.keyboard.press("ArrowDown");
+    states.noUserScroll = await waitStopped(page, ++done);
+    // 6. Script scroll (window.scrollTo) does not count as a user scroll.
+    await prepare("direct", 600);
+    await page.click("#script");
+    states.scriptScroll = await waitStopped(page, ++done);
+    await page.close();
+    return states;
+  };
+  const expected = await run(react, false);
+  assert.ok(expected.directPageDown.docTop > 1000 && expected.directPageDown.listTop > 0, JSON.stringify(expected.directPageDown));
+  assert.ok(expected.timerPageDown.docTop > 1000 && expected.timerPageDown.listTop > 0, JSON.stringify(expected.timerPageDown));
+  assert.ok(expected.paddedPageDown.docTop > 1000 && expected.paddedPageDown.listTop === expected.directPageDown.listTop + 20, JSON.stringify(expected.paddedPageDown));
+  assert.ok(expected.wheel.docTop > 1000 && expected.wheel.listTop > 0, JSON.stringify(expected.wheel));
+  assert.ok(expected.noUserScroll.docTop > 0 && expected.noUserScroll.listTop > 0, JSON.stringify(expected.noUserScroll));
+  assert.ok(expected.scriptScroll.docTop < 1500 && expected.scriptScroll.listTop > 0, JSON.stringify(expected.scriptScroll));
+  assert.deepEqual(await run(address, true), expected, output().slice(-1000));
+});

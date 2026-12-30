@@ -361,6 +361,159 @@ export function connect(host, events) {
   let current = 0;
   let opened = 0;
   let source, given = null;
+  const userScrolled = new WeakMap();
+  const scriptScroll = new WeakMap();
+  const origins = new Map();
+  let activeGesture = null;
+  let originArrival;
+
+  const isEditable = node => node instanceof Element && (node.isContentEditable || node instanceof HTMLTextAreaElement
+    || (node instanceof HTMLInputElement && !node.readOnly && !["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(node.type)));
+  const isSpaceControl = node => node instanceof Element && node.matches("button, select, summary, [role=button], input[type=button], input[type=submit], input[type=reset], input[type=checkbox], input[type=radio]");
+  const isScrollKey = event => {
+    if (event.altKey || event.metaKey) return false;
+    if (event.key === "PageDown" || event.key === "PageUp") return !event.ctrlKey;
+    const target = pathOf(event)[0];
+    if (event.key === "Home" || event.key === "End") return !isEditable(target);
+    if (event.key === " ") return !event.ctrlKey && !isEditable(target) && !isSpaceControl(target);
+    return false;
+  };
+  const isScrollableBox = node => {
+    const style = getComputedStyle(node);
+    return (/(auto|scroll|overlay)/.test(style.overflowY) && node.scrollHeight > node.clientHeight)
+      || (/(auto|scroll|overlay)/.test(style.overflowX) && node.scrollWidth > node.clientWidth);
+  };
+  function gestureTarget(gesture) {
+    if (gesture.target !== undefined) return gesture.target;
+    const root = document.scrollingElement;
+    for (const node of gesture.path) {
+      if (!(node instanceof Element) || node === root) continue;
+      if (isScrollableBox(node)) return gesture.target = node;
+    }
+    return gesture.target = root;
+  }
+  function noteUserGesture(event) {
+    if (!event.isTrusted || event.defaultPrevented) return;
+    const arrived = arrivals.get(event) ?? (arrivals.set(event, ++arrival), arrival);
+    activeGesture = { arrival: arrived, path: new Set(pathOf(event)), target: undefined, hasScrolled: false };
+  }
+  window.addEventListener("keydown", event => { if (isScrollKey(event)) noteUserGesture(event); }, { passive: true });
+  window.addEventListener("wheel", noteUserGesture, { passive: true });
+  window.addEventListener("touchmove", noteUserGesture, { passive: true });
+  window.addEventListener("scroll", event => {
+    const scroller = event.target === document ? document.scrollingElement : event.target;
+    if (!(scroller instanceof Element)) return;
+    const expected = scriptScroll.get(scroller);
+    if (expected) {
+      scriptScroll.delete(scroller);
+      if (Math.abs(scroller.scrollTop - expected[0]) <= 1 && Math.abs(scroller.scrollLeft - expected[1]) <= 1) return;
+    }
+    if (!activeGesture) return;
+    if (scroller !== document.scrollingElement && !activeGesture.path.has(scroller)) return;
+    activeGesture.hasScrolled = true;
+    userScrolled.set(scroller, Math.max(userScrolled.get(scroller) ?? 0, activeGesture.arrival));
+  }, { capture: true, passive: true });
+  window.addEventListener("scrollend", () => { if (activeGesture?.hasScrolled) activeGesture = null; }, { capture: true, passive: true });
+
+  function runScriptScroll(scroller, body) {
+    const beforeTop = scroller?.scrollTop, beforeLeft = scroller?.scrollLeft;
+    const result = body();
+    if (scroller instanceof Element && (scroller.scrollTop !== beforeTop || scroller.scrollLeft !== beforeLeft)) {
+      scriptScroll.set(scroller, [scroller.scrollTop, scroller.scrollLeft]);
+    }
+    return result;
+  }
+
+  function resolveOrigin(origin) {
+    if (!origin) return undefined;
+    if (origin.a !== null && origin.a !== undefined) return origin.a;
+    if (origins.has(origin.i)) return origins.get(origin.i);
+    const target = origin.h ? find(origin.h) : null;
+    const known = history.get(origin.t)?.findLast(event => (!target || pathOf(event).includes(target))
+      && origin.f.every((value, index) => index % 2 === 0 || event[origin.f[index - 1]] === value))
+      ?? (origin.f.length ? undefined : last.get(origin.t));
+    const arrived = known ? arrivals.get(known) : undefined;
+    if (arrived !== undefined) {
+      origins.set(origin.i, arrived);
+      if (origins.size > 200) origins.delete(origins.keys().next().value);
+    }
+    return arrived;
+  }
+
+  const isBlockedScroller = (scroller, origin) => origin !== undefined
+    && ((userScrolled.get(scroller) ?? 0) > origin || Boolean(activeGesture && activeGesture.arrival > origin && gestureTarget(activeGesture) === scroller));
+
+  function scrollAncestorsOf(element) {
+    const root = document.scrollingElement;
+    const list = [];
+    let fixed = getComputedStyle(element).position === "fixed";
+    for (let node = element.assignedSlot ?? element.parentElement ?? element.getRootNode().host; node instanceof Element && !fixed; node = node.assignedSlot ?? node.parentElement ?? node.getRootNode().host) {
+      const style = getComputedStyle(node);
+      if (node !== root) {
+        const canY = style.overflowY !== "visible" && style.overflowY !== "clip" && node.scrollHeight > node.clientHeight;
+        const canX = style.overflowX !== "visible" && style.overflowX !== "clip" && node.scrollWidth > node.clientWidth;
+        if (canY || canX) list.push({ node, canX, canY });
+      }
+      if (style.position === "fixed") fixed = true;
+    }
+    if (!fixed && root) list.push({ node: root, canX: root.scrollWidth > root.clientWidth, canY: root.scrollHeight > root.clientHeight });
+    return list;
+  }
+
+  function alignDelta(tStart, tEnd, bStart, bEnd, align) {
+    if (align === "start") return tStart - bStart;
+    if (align === "end") return tEnd - bEnd;
+    if (align === "center") return (tStart + tEnd) / 2 - (bStart + bEnd) / 2;
+    if ((tStart >= bStart && tEnd <= bEnd) || (tStart < bStart && tEnd > bEnd)) return 0;
+    return Math.abs(tStart - bStart) <= Math.abs(tEnd - bEnd) ? tStart - bStart : tEnd - bEnd;
+  }
+
+  const scrollInset = (value, size) => value.endsWith("%") ? parseFloat(value) * size / 100 : parseFloat(value) || 0;
+
+  function scrollIntoViewSafely(target, args) {
+    if (originArrival === undefined || !(target instanceof Element)) return target.scrollIntoView(...args);
+    const ancestors = scrollAncestorsOf(target);
+    if (!ancestors.some(item => isBlockedScroller(item.node, originArrival))) return target.scrollIntoView(...args);
+    if (!target.isConnected || target.getClientRects().length === 0) return undefined;
+    const option = args[0];
+    const block = option === false ? "end" : typeof option === "object" && option !== null ? (option.block ?? "start") : "start";
+    const inline = typeof option === "object" && option !== null ? (option.inline ?? "nearest") : "nearest";
+    const behavior = typeof option === "object" && option !== null ? (option.behavior ?? "auto") : "auto";
+    const targetStyle = getComputedStyle(target);
+    const margin = {
+      top: parseFloat(targetStyle.scrollMarginTop) || 0,
+      bottom: parseFloat(targetStyle.scrollMarginBottom) || 0,
+      left: parseFloat(targetStyle.scrollMarginLeft) || 0,
+      right: parseFloat(targetStyle.scrollMarginRight) || 0
+    };
+    const root = document.scrollingElement;
+    for (const { node, canX, canY } of ancestors) {
+      if (isBlockedScroller(node, originArrival)) continue;
+      const rect = target.getBoundingClientRect();
+      const raw = node === root
+        ? { top: 0, bottom: document.documentElement.clientHeight, left: 0, right: document.documentElement.clientWidth }
+        : (() => {
+            const r = node.getBoundingClientRect();
+            return { top: r.top + node.clientTop, bottom: r.top + node.clientTop + node.clientHeight, left: r.left + node.clientLeft, right: r.left + node.clientLeft + node.clientWidth };
+          })();
+      const style = getComputedStyle(node);
+      const height = raw.bottom - raw.top, width = raw.right - raw.left;
+      let bTop = raw.top + scrollInset(style.scrollPaddingTop, height);
+      let bBottom = raw.bottom - scrollInset(style.scrollPaddingBottom, height);
+      if (bTop > bBottom) bTop = bBottom = (raw.top + raw.bottom) / 2;
+      let bLeft = raw.left + scrollInset(style.scrollPaddingLeft, width);
+      let bRight = raw.right - scrollInset(style.scrollPaddingRight, width);
+      if (bLeft > bRight) bLeft = bRight = (raw.left + raw.right) / 2;
+      const dy = canY ? alignDelta(rect.top - margin.top, rect.bottom + margin.bottom, bTop, bBottom, block) : 0;
+      const dx = canX ? alignDelta(rect.left - margin.left, rect.right + margin.right, bLeft, bRight, inline) : 0;
+      if (!dx && !dy) continue;
+      runScriptScroll(node, () => {
+        if (behavior === "smooth") node.scrollBy({ left: dx, top: dy, behavior });
+        else { node.scrollTop += dy; node.scrollLeft += dx; }
+      });
+    }
+    return undefined;
+  }
 
   // A handler works on the text of its own event, as it does in the browser, even when more was typed before its turn.
   function editSeen(element) {
@@ -598,19 +751,26 @@ export function connect(host, events) {
     }
     switch (kind) {
       case "get": return read(target, name);
-      case "set": if (name === "value" && args.length > 1 && isOutdated(target, unpack(args[0]), unpack(args[1]))) return undefined; target[name] = unpack(args[0]); return undefined;
+      case "set":
+        if (name === "value" && args.length > 1 && isOutdated(target, unpack(args[0]), unpack(args[1]))) return undefined;
+        if (name === "scrollTop" || name === "scrollLeft") return void runScriptScroll(target, () => { target[name] = unpack(args[0]); });
+        target[name] = unpack(args[0]);
+        return undefined;
       case "has": return name in target;
-      default: return name === "composedPath" ? pathOf(target) : target[name](...args.map(unpack));
+      default:
+        if (name === "composedPath") return pathOf(target);
+        if (name === "scrollIntoView") return scrollIntoViewSafely(target, args.map(unpack));
+        if (name === "scrollTo" || name === "scroll" || name === "scrollBy") return runScriptScroll(target === window ? document.scrollingElement : target, () => target[name](...args.map(unpack)));
+        return target[name](...args.map(unpack));
     }
   }
 
   // Blazor WebAssembly runs a handler inside its event unless another one is still working. Then the last decision of the same listeners is used.
-  const moments = new WeakMap(), decisions = new Map(), scrolling = /^(?:Arrow|Page|Home$|End$)/;
-  let moment = 0;
+  const decisions = new Map(), scrolling = /^(?:Arrow|Page|Home$|End$)/;
   const decisionOf = (type, code, id) => [type, code, id].join();
   return {
-    moment: () => { const event = window.event; if (!event) return 0; if (!moments.has(event)) moments.set(event, ++moment); return moments.get(event); },
-    prevent: serial => { const event = window.event; if (event?.cancelable && moments.get(event) === serial) event.preventDefault(); },
+    moment: () => { const event = window.event; if (!event) return 0; if (!arrivals.has(event)) arrivals.set(event, ++arrival); return arrivals.get(event); },
+    prevent: serial => { const event = window.event; if (event?.cancelable && arrivals.get(event) === serial) event.preventDefault(); },
     decide: (type, code, id, listener, isPrevented) => {
       if (!scrolling.test(code)) return;
       const key = decisionOf(type, code, id), listeners = decisions.get(key) ?? new Set();
@@ -624,7 +784,7 @@ export function connect(host, events) {
       const late = setTimeout(done, 1000);
       requestAnimationFrame(() => { clearTimeout(late); done(); });
     }),
-    run: (operations, turn, isDirect, since, text) => {
+    run: (operations, turn, isDirect, since, text, origin) => {
       if (turn !== current) {
         [current, opened] = [turn, arrival];
         seen.clear();
@@ -635,6 +795,7 @@ export function connect(host, events) {
       }
       if (text === null || text === undefined) source = since ? arrivals.get(find(since)) : undefined;
       else given ??= text;
+      originArrival = resolveOrigin(origin);
       return isDirect ? run(operations) ?? null : carry(run(operations));
     }
   };
