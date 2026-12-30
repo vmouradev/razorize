@@ -8,6 +8,7 @@ public sealed class JsReads
     const int nodeLimit = 12;
     static readonly HashSet<string> pure = ["getBoundingClientRect", "getClientRects", "matches", "closest", "contains", "hasAttribute", "getAttribute", "getRootNode", "compareDocumentPosition", "checkVisibility", "querySelector", "querySelectorAll", "getElementById", "toString"];
     static readonly HashSet<string> stable = ["documentElement", "body", "head", "document", "parent", "top", "self", "window", "visualViewport", "shadowRoot", "tagName", "nodeName", "nodeType", "localName", "namespaceURI", "userAgent", "userAgentData", "platform", "maxTouchPoints"];
+    static readonly string[] sizes = ["offset", "client", "scroll"];
     static readonly HashSet<string> harmless = ["addEventListener", "removeEventListener", "observe", "unobserve", "disconnect", "createElement", "createElementNS", "createTextNode", "createComment", "error"];
 
     readonly Dictionary<string, List<string>> keys = [];
@@ -44,6 +45,26 @@ public sealed class JsReads
 
         return new { groups = keys, nodes };
     }
+
+    public object? Near(JsRemote target, string key)
+    {
+        if (target.Group != "Element" || Family(key) is not { } family)
+        {
+            return null;
+        }
+
+        List<string> known = keys.TryGetValue(family, out List<string>? own) ? own : keys[family] = [];
+        Remember(known, key, keyLimit);
+        return new { near = known.ToArray() };
+    }
+
+    static string? Family(string key) => key.Split('\0') switch
+    {
+        ["style", ..] or ["call", "matches", ..] => "style",
+        ["get", "parentNode" or "assignedSlot"] => "parent",
+        ["get", var name] when sizes.Any(size => name.StartsWith(size, StringComparison.Ordinal)) => "size",
+        _ => null
+    };
 
     static void Remember(List<string> items, string item, int limit)
     {

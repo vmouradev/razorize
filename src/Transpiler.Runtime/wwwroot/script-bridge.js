@@ -388,7 +388,7 @@ export function connect(host, events) {
   }
 
   // Loops over browser lists read one field at a time, so an answer brings the whole list and the same field of its siblings.
-  function relatives(target, key, value) {
+  function relatives(target, key, value, isDirect) {
     const found = [], [kind, name] = key.split("\0");
     let room = listLimit;
     const add = (item, values) => {
@@ -403,7 +403,7 @@ export function connect(host, events) {
       for (const item of items) if (item !== null && typeof item === "object") families.set(item, new WeakRef(list));
     };
     expand(value);
-    const family = kind === "get" && families.get(target)?.deref();
+    const family = kind === "get" && !(isDirect && target instanceof Node) && families.get(target)?.deref();
     for (const item of family ? [...family].slice([...family].indexOf(target) + 1) : []) {
       if (room <= 0) break;
       if (!(name in item)) continue;
@@ -420,9 +420,14 @@ export function connect(host, events) {
     if (target === undefined || target === null) return { r: { u: 1 }, s: [] };
     const value = evaluate(target, key), result = pack(value);
     if (Object.hasOwn(target, "constructor")) return { r: result, s: [] };
-    const listed = id.includes("/") ? [] : relatives(target, key, value);
-    // Reading ahead saves trips to a server. Blazor WebAssembly calls the browser directly and asks only for what it needs.
+    const listed = id.includes("/") ? [] : relatives(target, key, value, !plan?.groups);
+    // Reading ahead saves trips to a server. Blazor WebAssembly calls the browser directly, so it brings only related facts of the same element.
     if (!plan) return { r: result, s: listed };
+    if (plan.near) {
+      const values = {};
+      for (const name of plan.near) if (name !== key) try { values[name] = pack(evaluate(target, name)); } catch { continue; }
+      return { r: result, s: [[id, [], values], ...listed] };
+    }
     const { groups, nodes } = plan;
     const known = nodes.map(find).filter(Boolean);
     const styles = new Map(known.filter(item => item instanceof Element && item.style && item.style !== target).map(item => [item.style, idOf(item) + "/style"]));
