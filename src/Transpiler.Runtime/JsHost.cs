@@ -148,7 +148,7 @@ public sealed class JsHost
         {
             moved = Environment.TickCount64;
             (operations, deferred) = ([], []);
-            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true);
+            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true, (since as JsRemote)?.Id ?? since as string);
             Between();
             return response;
         }
@@ -624,7 +624,7 @@ public sealed class JsHost
         operations = [];
         try
         {
-            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns));
+            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns, false, (since as JsRemote)?.Id ?? since as string));
         }
         catch (JSDisconnectedException error)
         {
