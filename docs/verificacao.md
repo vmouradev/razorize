@@ -91,6 +91,15 @@ Ele verifica a ausência de símbolos de depuração, analisa uma entrada TSX e
 compila duas bibliotecas, uma em Razor nativo e outra a partir de um pacote
 React com o runtime. A instalação pode baixar dependências do npm.
 
+## Testes automáticos nos PRs
+
+O arquivo `.github/workflows/tests.yml` executa quatro grupos em paralelo a cada
+PR e a cada atualização da `main`: .NET e regras do projeto, tradutor, integração
+e pacote npm. Eles usam Windows, .NET 11 e Node.js 26.
+
+Os testes de navegador e as provas visuais não fazem parte dessa execução.
+Execute-os localmente antes de publicar uma versão.
+
 ## Diagnóstico de falhas nas provas
 
 O runner `node proofs/run.js --quick`, executado em `tests/catalogs`, converte
