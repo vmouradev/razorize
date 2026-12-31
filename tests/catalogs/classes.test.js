@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { openApp } from "./script-app.js";
 
 const source = `
-import React, { Component, PureComponent, createContext, createRef, useEffect, useRef, useState } from "react";
+import React, { Component, PureComponent, createContext, createRef, memo, useContext, useEffect, useRef, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
 const Tone = createContext("neutro");
@@ -54,12 +54,17 @@ class Reopen extends Component {
   choose = () => { this.guard = true; this.input.current.focus(); this.guard = false; log("fim"); this.setState({ open: false }, () => { setTimeout(() => log("tempo")); this.setState({}, () => requestAnimationFrame(() => log("quadro"))); for (const end = performance.now() + 40; performance.now() < end;); }); };
   render() { return jsxs("div", { onFocus: event => log("pai" + this.guard + event.target.id), children: [jsx("input", { id: "campo", ref: this.input, onBlur: () => log("saiu"), onFocus: () => { log("foco" + this.guard); if (!this.guard) this.setState({ open: true }); } }), jsx("output", { children: "aberto" + this.state.open }), jsx("button", { id: "escolher", onFocus: event => { event.stopPropagation(); log("botao"); }, onClick: this.choose })] }); }
 }
+const Quiet = memo(({ value }) => { const count = useRef(0), tone = useContext(Tone), [own, setOwn] = useState(0); count.current++; return jsxs("p", { children: [jsx("output", { children: ["quieto", value, tone, own, count.current].join() }), button("quieto", () => setOwn(own + 1))] }); });
+const Paired = memo(({ value }) => { const count = useRef(0); count.current++; return jsx("output", { children: ["par", value, count.current].join() }); }, (before, after) => before.value >> 1 === after.value >> 1);
+const Loud = memo(class extends Component { count = 0; render() { this.count++; return jsx("output", { children: ["classe", this.props.value, this.count].join() }); } });
+const Fragile = memo(class extends Component { static getDerivedStateFromError() { return { failed: true }; } state = {}; render() { return this.state.failed ? jsx("output", { children: "contido" }) : jsx(Broken, {}); } });
+const Broken = () => { throw new Error("falha no memo"); };
 export function App() {
   const [step, setStep] = useState(0);
   return jsxs("main", { children: [button("passo", () => setStep(step + 1)), step < 3 && jsx(Life, { name: "a", value: step, step: 2, children: jsx(Life, { name: "b", value: 0, step: 1, tone: undefined }) }), jsx(Early, { value: step }), jsx(Still, { value: step > 1 ? 1 : 0 }), jsx(Picky, { value: step }),
-    jsx(Reopen, {}), jsx(Tone, { value: step > 1 ? "escuro" : "claro", children: jsx(Wall, { children: jsx(Toned, {}) }) }), jsx(Toned, {}), jsx(Holder, {}), jsx(Trouble, { name: "d", where: "desenho" }), jsx(Trouble, { name: "e", where: "efeito" }), jsx(Trouble, { name: "t", where: "desenho", wrap: Stubborn }), jsx(Trouble, { name: "c", where: "desenho", wrap: Catcher }), jsx(Guard, { name: "clique", children: jsx(Clicks, {}) }), jsx(Swap, {})] });
+    jsx(Reopen, {}), jsx(Tone, { value: step > 1 ? "escuro" : "claro", children: jsx(Wall, { children: jsx(Toned, {}) }) }), jsx(Toned, {}), jsx(Holder, {}), jsx(Trouble, { name: "d", where: "desenho" }), jsx(Trouble, { name: "e", where: "efeito" }), jsx(Trouble, { name: "t", where: "desenho", wrap: Stubborn }), jsx(Trouble, { name: "c", where: "desenho", wrap: Catcher }), jsx(Guard, { name: "clique", children: jsx(Clicks, {}) }), jsx(Swap, {}), jsx(Tone, { value: step > 1 ? "escuro" : "claro", children: jsx(Quiet, { value: 1 }) }), jsx(Paired, { value: step }), jsx(Loud, { value: 1 }), jsx(Loud, { value: step >> 1 }), jsx(Fragile, {})] });
 }`;
-const clicks = ["passo", "somar-a", "somar-b", "passo", "forcar", "passo", "dobrar", "dobrar", "sumir", "estourar-d", "refazer-d", "estourar-d", "refazer-d", "estourar-e", "estourar-t", "estourar-c", "errar", "errar", "trocar", "trocar", "campo", "escolher", "escolher", "passo"];
+const clicks = ["passo", "quieto", "somar-a", "somar-b", "passo", "forcar", "passo", "dobrar", "dobrar", "sumir", "estourar-d", "refazer-d", "estourar-d", "refazer-d", "estourar-e", "estourar-t", "estourar-c", "errar", "errar", "trocar", "trocar", "campo", "escolher", "escolher", "passo", "quieto"];
 
 test("translated class components follow the life cycle of the original", { timeout: 180000 }, async t => {
   const { react, address, browser, output } = await openApp(t, "classes", source);

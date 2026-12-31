@@ -746,7 +746,7 @@ public sealed class JsHost
             return Js.Undefined;
         }
 
-        operations.Add(new("scan", target.Id, key, [IsDirect ? null : reads.Plan(target, key)], true));
+        operations.Add(new("scan", target.Id, key, [IsDirect ? reads.Near(target, key) : reads.Plan(target, key)], true));
         JsonElement response = Pause();
         if (response.TryGetProperty("e", out JsonElement message))
         {
