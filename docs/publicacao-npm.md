@@ -6,9 +6,15 @@ com a CLI, o emissor .NET e os fontes do runtime.
 
 ## Revisão
 
-Integre primeiro o PR #62. Depois, altere a base do PR de release para `main`
-e confira o diff antes de integrá-lo. Se a integração anterior usar squash,
-reaplique apenas os commits da release sobre a nova `main`.
+Revise e integre os PRs nesta ordem:
+
+`#61 → #72 → #73 → #74 → #75 → #76 → #77 → #78 → #79 → #80 → #81 → #71`.
+
+O PR #62 foi substituído por essa divisão. Antes de integrar cada PR, confira
+se sua base já é `main`. Se ainda apontar para a branch anterior, altere a
+base após a integração dela e confira o diff. Use **merge commit** para
+preservar a ancestralidade entre as etapas. Não use squash ou rebase merge
+nessa sequência. O PR #71 contém a versão e deve ser integrado por último.
 
 No checkout do commit aprovado, instale as dependências e valide:
 
