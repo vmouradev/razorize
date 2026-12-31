@@ -45,11 +45,51 @@ window.addEventListener("keydown", event => {
 });
 const fieldState = new Set(["value", "selectionStart", "selectionEnd"]);
 const styles = new WeakMap();
-const edits = new WeakMap();
-window.addEventListener("input", event => {
-  if (!(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) return;
-  edits.set(event.target, [...(edits.get(event.target) ?? []).slice(-50), { event, value: event.target.value }]);
+const editLimit = 50;
+const editLifetime = 5000;
+const edits = new Map();
+const unedited = new Map();
+const seen = new Map();
+const managed = new WeakSet();
+const asked = new WeakSet();
+const isField = element => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
+const textOf = ({ value, selectionStart, selectionEnd }) => ({ value, selectionStart, selectionEnd });
+// Only a field that the component creates, listens to or writes has its text kept, and never a password.
+const isManaged = element => managed.has(element) && element.type !== "password" && !typing.has(element);
+const editTimers = new WeakMap();
+// Only a new edit of the same field extends its time.
+function forgetEditsLater(element) {
+  clearTimeout(editTimers.get(element));
+  editTimers.set(element, setTimeout(() => { edits.delete(element); seen.delete(element); editTimers.delete(element); }, editLifetime));
+}
+window.addEventListener("beforeinput", event => {
+  const element = event.target;
+  if (!isManaged(element)) return;
+  unedited.set(element, textOf(element));
+  // The edit happens in this same task, unless it is refused.
+  setTimeout(() => unedited.delete(element));
 }, true);
+// The first item is the text before the edits.
+window.addEventListener("input", event => {
+  const element = event.target;
+  if (!isManaged(element)) return void edits.delete(element);
+  const before = unedited.get(element);
+  let known = edits.get(element) ?? [];
+  if (before && known.at(-1)?.value !== before.value) known = [before];
+  unedited.delete(element);
+  edits.set(element, [...known.slice(-editLimit), { event, typed: element.value, ...textOf(element) }]);
+  forgetEditsLater(element);
+}, true);
+
+// Repeats on "text" the edit that turned "before" into "after". The distance to the end of the text gives the place.
+function repeatEdit(before, after, text) {
+  let start = 0, end = 0;
+  const shortest = Math.min(before.length, after.length);
+  while (start < shortest && before[start] === after[start]) start++;
+  while (end < shortest - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+  const to = Math.max(0, text.length - end), from = Math.max(0, to - (before.length - end - start));
+  return text.slice(0, from) + after.slice(start, after.length - end) + text.slice(to);
+}
 
 // Code that answers an edit by writing the same text back must not undo the letters typed since then.
 function isOutdated(element, value, source) {
@@ -98,8 +138,6 @@ function writeStyle(style, element, name, write) {
 const nativeValue = element => Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");
 
 const isBehind = field => field?.now && field.queue.some(item => item.type === "input");
-
-const read = (target, name) => fieldState.has(name) && isBehind(typing.get(target)) ? typing.get(target).now[name] : target[name];
 
 function trackTyping(element) {
   if (!element || typing.has(element)) return;
@@ -322,6 +360,71 @@ export function connect(host, events) {
 
   let current = 0;
   let opened = 0;
+  let source, given = null;
+
+  // A handler works on the text of its own event, as it does in the browser, even when more was typed before its turn.
+  function editSeen(element) {
+    if (!isField(element) || !isManaged(element) || element.selectionStart === null) return null;
+    const known = edits.get(element) ?? [];
+    if (known.length && known.at(-1).value !== element.value) edits.delete(element);
+    const list = edits.get(element) ?? [];
+    let own = seen.get(element);
+    // A Blazor input event brings the text that the browser had then, and the events come in order.
+    if (given !== null && !own) {
+      const index = list.findIndex(item => item.typed === given);
+      if (index < 0) return null;
+      list.splice(0, index);
+      own = { edit: list[0] };
+      source = arrivals.get(own.edit.event);
+      seen.set(element, own);
+    }
+    if (!own || own.edit && !list.includes(own.edit)) {
+      own = { edit: (source === undefined ? list.at(-1) : list.findLast(item => (arrivals.get(item.event) ?? 0) <= source) ?? list[0]) ?? null };
+      seen.set(element, own);
+      if (!editTimers.has(element)) forgetEditsLater(element);
+    }
+    own.edit ??= list[0] ?? null;
+    return own.edit && own.edit !== list.at(-1) ? { edit: own.edit, later: list.slice(list.indexOf(own.edit) + 1) } : null;
+  }
+
+  function read(target, name) {
+    if (!fieldState.has(name)) return target[name];
+    if (isBehind(typing.get(target))) return typing.get(target).now[name];
+    return (editSeen(target)?.edit ?? target)[name];
+  }
+
+  // What was typed after the text that the handler knows is typed again over the text that it writes.
+  function writeBehind(element, kind, name, args) {
+    const behind = editSeen(element);
+    if (!behind) {
+      const last = kind === "set" && name === "value" && edits.get(element)?.at(-1);
+      if (!last || element.selectionStart === null) return false;
+      element.value = args[0];
+      Object.assign(last, textOf(element));
+      return true;
+    }
+    const { edit, later } = behind;
+    if (kind !== "set") [edit.selectionStart, edit.selectionEnd] = args;
+    else if (name !== "value") edit[name] = args[0];
+    else {
+      const text = String(args[0] ?? "");
+      let before = edit.value;
+      Object.assign(edit, { value: text, ...(text === before ? {} : { selectionStart: text.length, selectionEnd: text.length }) });
+      for (const [index, item] of later.entries()) {
+        const typed = item.value;
+        item.value = repeatEdit(before, typed, (later[index - 1] ?? edit).value);
+        for (const side of ["selectionStart", "selectionEnd"]) item[side] = Math.max(0, item.value.length - typed.length + item[side]);
+        before = typed;
+      }
+      const { value } = later.at(-1);
+      if (value !== element.value) {
+        const [start, end] = [element.selectionStart, element.selectionEnd].map(place => Math.max(0, value.length - element.value.length + place));
+        element.value = value;
+        if (element.matches(":focus")) element.setSelectionRange(start, end);
+      }
+    }
+    return true;
+  }
   let parcel = 0;
   function carry(value) {
     const text = JSON.stringify(value).replace(/[^ -~]/g, letter => "\\u" + letter.charCodeAt(0).toString(16).padStart(4, "0"));
@@ -409,16 +512,20 @@ export function connect(host, events) {
       if (room <= 0) break;
       if (!(name in item)) continue;
       try {
-        add(item, { [key]: pack(item[name]) });
+        add(item, { [key]: pack(read(item, name)) });
         expand(item[name]);
       } catch { continue; }
     }
     return found;
   }
 
+  // The text of a field that the code never asked for does not leave the page.
+  const isPrivate = (item, key) => isField(item) && fieldState.has(key.slice(4)) && key.startsWith("get\0") && !managed.has(item) && !asked.has(item);
+
   function scan(id, key, plan) {
     const target = find(id);
     if (target === undefined || target === null) return { r: { u: 1 }, s: [] };
+    if (isField(target) && fieldState.has(key.slice(4)) && key.startsWith("get\0")) asked.add(target);
     const value = evaluate(target, key), result = pack(value);
     if (Object.hasOwn(target, "constructor")) return { r: result, s: [] };
     const listed = id.includes("/") ? [] : relatives(target, key, value, !plan?.groups);
@@ -434,7 +541,7 @@ export function connect(host, events) {
     const styles = new Map(known.filter(item => item instanceof Element && item.style && item.style !== target).map(item => [item.style, idOf(item) + "/style"]));
     const seen = [...new Set([target, window, document, ...styles.keys(), ...known.filter(item => !(item instanceof Element)), ...chain(target), ...known.flatMap(chain)])].map(item => {
       const values = {}, own = item === target ? id : styles.get(item) ?? idOf(item);
-      for (const name of (own.includes("/") ? groups["Element/" + own.split("/")[1]] : groups[groupOf(item)]) ?? []) try { values[name] = pack(evaluate(item, name)); } catch { continue; }
+      for (const name of (own.includes("/") ? groups["Element/" + own.split("/")[1]] : groups[groupOf(item)]) ?? []) if (!isPrivate(item, name)) try { values[name] = pack(evaluate(item, name)); } catch { continue; }
       return [own, item instanceof CSSStyleDeclaration || item instanceof DOMTokenList || item instanceof DOMStringMap ? [] : kinds(item), values];
     });
     let room = messageLimit - JSON.stringify(result ?? null).length;
@@ -464,20 +571,27 @@ export function connect(host, events) {
     }
     if (kind === "open") return openPortal(name, find("b" + name), find(id));
     if (kind === "close") return closePortal(name);
+    if (kind === "manage") { const field = find(id); if (field) managed.add(field); return undefined; }
     if (kind === "track") return trackTyping(find(id));
     if (kind === "enter") return enterTyping(find(id), name);
     if (kind === "settle") return settleTyping(find(id), args[0]);
     if (kind === "zone") return zone();
     if (kind === "compute") return compute(id, name, ...args);
-    if (kind === "make") return void register(document[name](...args.map(unpack)), id);
+    if (kind === "make") {
+      const made = document[name](...args.map(unpack));
+      if (isField(made)) managed.add(made);
+      return void register(made, id);
+    }
     if (kind === "new") return new window[name](...args.map(unpack));
     const target = find(id);
     if (target === undefined || target === null || /^(un)?observe$/.test(name) && args[0]?.h && !find(args[0].h)) return kind === "focus" || kind === "emit" ? [] : undefined;
+    if (isField(target) && (kind === "listen" || kind === "set" && fieldState.has(name))) managed.add(target);
     if (kind === "listen") return listen(target, args);
     if (kind === "emit") return emit(unpack(args[0]), () => target.dispatchEvent(unpack(args[0])));
     if (name === "focus" && isLateFocus(target)) return kind === "focus" ? [] : undefined;
     if (kind === "focus") return emit(null, entryOf => moveFocus(target, name, [args[0], ...args.slice(1).map(unpack)], entryOf));
     if (typing.has(target) && (kind === "set" && fieldState.has(name) || name === "setSelectionRange") && writeTyping(target, kind, name, args.map(unpack))) return undefined;
+    if ((kind === "set" && fieldState.has(name) || name === "setSelectionRange") && !typing.has(target) && writeBehind(target, kind, name, args.map(unpack))) return undefined;
     if (id.endsWith("/style") && (kind === "set" && name !== "cssText" || /^(set|remove)Property$/.test(name))) {
       const write = () => kind === "set" ? void (target[name] = unpack(args[0])) : target[name](...args.map(unpack));
       return writeStyle(target, find(id.slice(0, -6)), kind === "set" ? name : args[0], write);
@@ -510,8 +624,17 @@ export function connect(host, events) {
       const late = setTimeout(done, 1000);
       requestAnimationFrame(() => { clearTimeout(late); done(); });
     }),
-    run: (operations, turn, isDirect) => {
-      if (turn !== current) [current, opened] = [turn, arrival];
+    run: (operations, turn, isDirect, since, text) => {
+      if (turn !== current) {
+        [current, opened] = [turn, arrival];
+        seen.clear();
+        given = null;
+        // The handler of the last edit is over.
+        for (const [element, list] of edits) if ((arrivals.get(list.at(-1).event) ?? Infinity) <= source) edits.delete(element);
+        source = undefined;
+      }
+      if (text === null || text === undefined) source = since ? arrivals.get(find(since)) : undefined;
+      else given ??= text;
       return isDirect ? run(operations) ?? null : carry(run(operations));
     }
   };

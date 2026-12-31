@@ -520,3 +520,137 @@ for (const [name, { source, steps }] of Object.entries(frameworks)) test(`a ${na
   await Promise.all(pages.map(page => page.locator("#root").waitFor({ state: "detached" })));
   assert.deepEqual(errors, []);
 });
+
+const fields = `
+const add = (element, id, type, listen) => { const field = document.createElement(type); field.id = id; element.append(field); listen(field); };
+export function mount(element) {
+  const form = document.createElement("form");
+  element.append(form);
+  add(form, "upper", "input", field => field.addEventListener("input", () => { field.value = field.value.toUpperCase(); }));
+  add(form, "measured", "textarea", field => field.addEventListener("input", () => { const text = field.value, width = form.offsetWidth; field.value = width ? text.toUpperCase() : ""; }));
+  add(form, "masked", "input", field => field.addEventListener("input", () => {
+    field.value = field.value.replace(/-/g, "").replace(/(.{3})(?=.)/g, "$1-");
+    field.setSelectionRange(field.value.length, field.value.length);
+  }));
+  add(form, "kept", "input", field => field.addEventListener("input", () => { const place = field.selectionStart; field.value = field.value.toUpperCase(); field.setSelectionRange(place, place); }));
+  add(form, "sent", "input", field => field.addEventListener("keydown", event => { if (event.key !== "Enter") return; form.title = field.value; field.value = ""; }));
+  add(form, "cleared", "input", field => field.addEventListener("keydown", event => { if (event.key !== "Enter") return; const before = field.value; form.reset(); form.title = before + "|" + field.value; }));
+}`;
+
+test("letters typed while a handler works stay in a field that the page writes", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "typed", fields, "mount");
+  const run = async (url, expected) => {
+    const page = await browser.newPage(), states = [];
+    if (expected) await page.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), 100)); });
+    await page.goto(url);
+    await page.locator("#cleared").waitFor();
+    await page.waitForTimeout(500);
+    const step = async (id, text, place) => {
+      const field = page.locator(id);
+      await field.focus();
+      if (place !== undefined) await field.evaluate((field, place) => field.setSelectionRange(place, place), place);
+      for (const key of text) { await page.keyboard.press(key === "\n" ? "Enter" : key === "<" ? "Backspace" : key); await page.waitForTimeout(25); }
+      const read = () => field.evaluate(field => [field.value, field.selectionStart, field.form.title]);
+      let state = await read();
+      for (const limit = Date.now() + 10000; expected && Date.now() < limit && !isDeepStrictEqual(state, expected[states.length]); state = await read()) await page.waitForTimeout(50);
+      // A late write would undo a state that is already right.
+      await page.waitForTimeout(expected ? 500 : 50);
+      states.push(await read());
+    };
+    for (const id of ["#upper", "#measured", "#masked"]) await step(id, "digitado");
+    await step("#kept", "abcd");
+    await step("#kept", "xyz", 2);
+    await step("#kept", "<<<");
+    await step("#sent", "one\ntwo");
+    await step("#cleared", "one");
+    await step("#cleared", "\n");
+    return states;
+  };
+  const expected = await run(react);
+  assert.deepEqual(expected.map(([value]) => value), ["DIGITADO", "DIGITADO", "dig-ita-do", "ABCD", "ABXYZCD", "ABCD", "two", "one", ""]);
+  assert.deepEqual(await run(address, expected), expected, output().slice(-1000));
+});
+
+test("only the text fields of the component keep what was typed, and only while a handler can need it", { timeout: 180000 }, async t => {
+  const { address, browser, output } = await openApp(t, "kept", `
+    export function mount(element) {
+      for (const [id, type] of [["own", "text"], ["secret", "password"]]) {
+        const field = document.createElement("input");
+        Object.assign(field, { id, type });
+        field.addEventListener("input", () => { field.value = field.value.toUpperCase(); });
+        element.append(field);
+      }
+      for (const id of ["first", "second"]) { const field = document.createElement("input"); field.id = id; element.append(field); }
+      document.addEventListener("input", event => { element.title = event.target.id; });
+    }`, "mount");
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    const holders = new Set(), reads = globalThis.outsideReads = [], ever = globalThis.everKept = new Set();
+    const hasSample = value => (JSON.stringify(value) ?? "").toLowerCase().includes("samp");
+    for (const type of [Map, WeakMap]) {
+      const { set } = type.prototype;
+      type.prototype.set = function (key, value) { if (key instanceof HTMLInputElement) { holders.add(this); if (hasSample(value)) ever.add(key.id); } return set.call(this, key, value); };
+    }
+    globalThis.isKept = id => { const field = document.getElementById(id); return [...holders].some(map => hasSample(map.get(field))); };
+    const { get, set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    Object.defineProperty(HTMLInputElement.prototype, "value", { configurable: true, get() { if (this.id === "outside") reads.push(1); return get.call(this); }, set });
+  });
+  await page.goto(address);
+  await page.locator("#secret").waitFor();
+  await page.evaluate(() => document.body.append(Object.assign(document.createElement("input"), { id: "outside" })));
+  for (const id of ["own", "secret", "outside"]) {
+    await page.locator("#" + id).pressSequentially("sample", { delay: 60 });
+    await page.waitForFunction(id => document.getElementById("root").title === id, id);
+  }
+  assert.deepEqual(await page.evaluate(() => [...globalThis.everKept]), ["own"], output().slice(-500));
+  assert.equal(await page.evaluate(() => globalThis.outsideReads.length), 0);
+  await page.waitForFunction(() => !globalThis.isKept("own"), null, { timeout: 10000 });
+
+  // Nothing answers these two fields, so only time discards their text, and one does not extend the time of the other.
+  await page.evaluate(() => { for (const id of ["first", "second"]) document.getElementById(id).addEventListener("input", event => event.stopPropagation()); });
+  await page.locator("#first").pressSequentially("sample");
+  await page.locator("#second").pressSequentially("sample");
+  assert.equal(await page.evaluate(() => globalThis.isKept("first")), true);
+  for (const limit = Date.now() + 6500; Date.now() < limit;) await page.locator("#second").pressSequentially("x", { delay: 300 });
+  assert.deepEqual(await page.evaluate(() => ["first", "second"].map(globalThis.isKept)), [false, true]);
+
+  // A refused edit never reaches "input", so its text goes away at once.
+  await page.evaluate(() => { const field = document.getElementById("first"); field.addEventListener("beforeinput", event => { globalThis.isHeld = globalThis.isKept("first"); event.preventDefault(); }); });
+  await page.locator("#first").press("y");
+  assert.equal(await page.evaluate(() => globalThis.isHeld), true);
+  assert.equal(await page.locator("#first").inputValue(), "sample");
+  assert.equal(await page.evaluate(() => globalThis.isKept("first")), false);
+});
+
+test("a React field without a value keeps the letters typed while its handler writes", { timeout: 180000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "free", `
+    import { jsx, jsxs } from "react/jsx-runtime";
+    const upper = event => { event.target.value = event.target.value.toUpperCase(); };
+    export function App() {
+      return jsxs("div", { children: [
+        jsx("input", { id: "changed", defaultValue: "", onChange: upper }), jsx("input", { id: "inputted", onInput: upper }), jsx("textarea", { id: "area", defaultValue: "x", onChange: upper }),
+        jsx("input", { id: "digits", onChange: event => { event.target.value = event.target.value.replace(/[0-9]/g, ""); } }),
+        jsx("input", { id: "cleared", onChange: event => { if (event.target.value.endsWith(";")) event.target.value = ""; } })] });
+    }`);
+  const run = async (url, expected) => {
+    const page = await browser.newPage(), values = {};
+    if (expected) await page.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), 100)); });
+    await page.goto(url);
+    await page.locator("#cleared").waitFor();
+    await page.waitForTimeout(800);
+    for (const [id, text] of [["changed", "digitado"], ["inputted", "digitado"], ["area", "aabbab"], ["digits", "a1b22c3d"], ["cleared", "one;two"]]) {
+      const field = page.locator("#" + id);
+      await field.focus();
+      await page.keyboard.press("End");
+      await page.keyboard.type(text, { delay: 25 });
+      for (const limit = Date.now() + 10000; expected && Date.now() < limit && await field.inputValue() !== expected[id];) await page.waitForTimeout(50);
+      // A late write would undo a text that is already right.
+      await page.waitForTimeout(expected ? 500 : 50);
+      values[id] = await field.inputValue();
+    }
+    return values;
+  };
+  const expected = await run(react);
+  assert.deepEqual(expected, { changed: "DIGITADO", inputted: "DIGITADO", area: "XAABBAB", digits: "abcd", cleared: "two" });
+  assert.deepEqual(await run(address, expected), expected, output().slice(-1000));
+});
