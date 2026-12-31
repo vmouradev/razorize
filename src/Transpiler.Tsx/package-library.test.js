@@ -394,3 +394,16 @@ test("package CSS accepts fragments, data URIs, comments and string literals whi
       `${css} => ${JSON.stringify(rejected.diagnostics)}`);
   }
 });
+
+test("package strategies only promote exports supported by the package backend", async t => {
+  const { input, options } = workspace(t);
+  const preview = strategy => convertPackage(input, { ...options, strategy, provider: null, selection: ["Tab"], isPreview: true });
+  const forced = await preview("native");
+  assert.equal(forced.exitCode, 2);
+  assert.equal(forced.exports[0].strategy, null);
+  assert.ok(forced.exports[0].diagnostics.some(item => item.code === "native-unavailable"));
+  const automatic = await preview("auto");
+  assert.equal(automatic.exitCode, 0);
+  assert.equal(automatic.exports[0].strategy, "runtime");
+  assert.equal(automatic.exports[0].verification, "not-run");
+});

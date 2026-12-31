@@ -1,3 +1,5 @@
+import { planStrategies } from "./strategy.js";
+import { openCache } from "./cache.js";
 import { collectDiagnostics, toSarif } from "./diagnostics.js";
 import { buildMapping } from "./mapping.js";
 import { spawnSync } from "node:child_process";
@@ -318,7 +320,16 @@ function withMarkup(report, converted) {
   return { ...report, exports: [...names].sort(), origins };
 }
 
-export async function convertLibrary(folder, { output, name, isScriptAllowed = true, isStrict = false, isPreview = false, selection = [], compile = build }) {
+export async function runConversion({ root, target, options, compile, useCache }, run) {
+  const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
+  const tools = { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies };
+  const rules = rulesHash();
+  if (!useCache || compile !== build) return run({ compile, rules, tools });
+  const cache = openCache({ root, target, lockFile, options, rules, tools });
+  return cache.convert(() => run({ compile: cache.compile(compile), rules, tools }));
+}
+
+export async function convertLibrary(folder, { output, name, isScriptAllowed = true, isStrict = false, isPreview = false, selection = [], strategy = "native", useCache = false, compile = build }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) {
     fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   }
@@ -328,6 +339,12 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   const target = outputFolder(root, output);
   if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
   const isRecovered = !isPreview && recover(target);
+  const options = { name, selection, strategy, isStrict, isScriptAllowed };
+  return runConversion({ root, target, options, compile, useCache: useCache && !isPreview && !isRecovered },
+    context => generateLibrary({ ...context, folder, root, target, name, isStrict, isPreview, selection, strategy, isRecovered, scope, namespace, isScriptAllowed }));
+}
+
+async function generateLibrary({ compile, rules, tools, folder, root, target, name, isStrict, isPreview, selection, strategy, isRecovered, scope, namespace, isScriptAllowed }) {
   progress("read");
   const { report, converted } = await select(folder, { scope, isLinked: true }, selection);
   const { exported, components, isIncluded } = mergeComponents(report, converted);
@@ -340,9 +357,30 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   blockMissingEffects(components, report);
   blockBrokenResources(components, diagnostics);
   progress("translate");
-  const emitted = emit(components, scope, namespace, isScriptAllowed);
-  const byId = new Map(emitted.components.map(item => [item.componentId, item]));
   const readers = new Map(report.modules.map(item => [item.id, item.reader]));
+  let emitted = emit(components, scope, namespace, isScriptAllowed);
+  if (strategy === "auto" || strategy === "runtime") {
+    const evidence = new Map(emitted.eligibility.map(item => [item.componentId, item]));
+    const models = new Map(components.map(item => [item.id, item]));
+    let rejected = false;
+    for (const item of emitted.components) {
+      if (item.status !== "complete") continue;
+      const model = models.get(item.componentId);
+      const proof = evidence.get(item.componentId);
+      const [decision] = planStrategies(strategy, [{
+        export: item.exportName, reader: readers.get(model.span.source),
+        native: { isEmittable: true, isProven: proof.isEligible, reasons: proof.reasons },
+        runtime: { isTranslatable: false, reasons: [{ code: "runtime-unavailable", message: "Runtime translation requires an installed package." }] }
+      }]);
+      if (decision.strategy) continue;
+      rejected = true;
+      for (const reason of decision.reasons) {
+        model.diagnostics.push({ code: reason.code, message: reason.message ?? reason.reason, span: reason.span ?? model.span });
+      }
+    }
+    if (rejected) emitted = emit(components, scope, namespace, isScriptAllowed);
+  }
+  const byId = new Map(emitted.components.map(item => [item.componentId, item]));
   const moduleDiagnostics = new Map(converted.components.map(item => [item.source, item.document.diagnostics]));
   const describe = ({ code, message, span }) =>
     ({ code, origin: span.source, line: span.startLine, column: span.startColumn, reason: message });
@@ -368,6 +406,7 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
     }
     const { dependencies, blockedBy } = item ? dependencyPaths(id, componentsById, issuesOf) : { dependencies: [], blockedBy: [] };
     return {
+      strategy: item?.status === "complete" ? "native" : null, strategyReasons: issues,
       export: exportName, component: item?.razorTypeName ?? null,
       file: item?.filePath ? `src/${name}/Components/${item.filePath}` : null,
       conversion: item?.status ?? "blocked", verification: "not-run",
@@ -428,14 +467,13 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   write("README.md", readme(context));
   write("THIRD-PARTY-NOTICES.txt", notices(context, hasMotion ? [`wwwroot/${motionFile}`] : []));
 
-  const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
   const manifest = writeReportsAndLock(write, files, conversion, {
     schemaVersion: 1,
     source: { name: report.name, version: report.version, revision: report.revision,
       modules: report.modules.map(({ id, revision }) => ({ path: id, sha256: revision })) },
-    tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies },
+    tools,
     readers: registry.manifest(report.modules),
-    rules: rulesHash(),
+    rules,
     contract: contractOf(emitted.components.filter(item => item.status === "complete").map(item => {
       const model = componentsById.get(item.componentId);
       return { name: item.razorTypeName, model, parameterMap: item.parameterMap, hasContent: hasSlot(model.content) };

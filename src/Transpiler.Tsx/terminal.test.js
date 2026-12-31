@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { external, reasons } from "./reasons.js";
 import { banner, commands, help, openSession, progressLine, runCommand, show, splitLine } from "./terminal.js";
 
@@ -12,10 +13,11 @@ const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, 
 test("help lists every command and explains one of them", () => {
   const list = cli("help");
   assert.equal(list.status, 0);
-  for (const name of Object.keys(commands)) assert.match(list.stdout, new RegExp(`^ +${name} `, "m"));
+  const visible = stripVTControlCharacters(list.stdout);
+  for (const name of Object.keys(commands)) assert.match(visible, new RegExp(`^ +${name} `, "m"));
   assert.equal(cli("--help").stdout, list.stdout);
   const convert = cli("help", "convert").stdout;
-  for (const flag of ["--out", "--name", "--package", "--provider", "--select", "--strict", "--dry-run", "--no-js"]) assert.ok(convert.includes(flag), flag);
+  for (const flag of ["--out", "--name", "--package", "--provider", "--select", "--strict", "--dry-run", "--no-js", "--watch", "--no-cache", "--strategy"]) assert.ok(convert.includes(flag), flag);
   const unknown = cli("help", "converter");
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /converter/);
@@ -23,7 +25,7 @@ test("help lists every command and explains one of them", () => {
 
 test("the banner fits narrow terminals", () => {
   assert.ok(banner(80).split("\n").length > banner(20).split("\n").length);
-  assert.ok(banner(20).split("\n").every(line => line.length <= 20));
+  assert.ok(stripVTControlCharacters(banner(20)).split("\n").every(line => line.length <= 20));
 });
 
 test("a line keeps quoted values and Windows paths", () => {
@@ -87,6 +89,7 @@ test("a command reports its progress and its errors from another process", async
   assert.match(text, /Trabalhando/);
   await assert.rejects(runCommand(["convert"], { output }), { code: "option" });
   process.exitCode = 0;
-  assert.match(progressLine({ stage: "translate", done: 5, total: 10 }, 3), /Traduzindo.*█{10}░{10}.* 5 de 10 .*3s/);
+  const progress = progressLine({ stage: "translate", done: 5, total: 10 }, 3);
+  assert.match(stripVTControlCharacters(progress), /Traduzindo.*█{10}░{10}.* 5 de 10 .*3s/);
   await assert.rejects(runCommand(["inspect", import.meta.dirname], { output, signal: AbortSignal.abort() }), /cancelado/);
 });

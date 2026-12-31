@@ -16,6 +16,8 @@ export const commands = {
     usage: "convert <pasta> --out <pasta> --name <Nome> [opções]",
     options: [["--out <pasta>", "Onde salvar a biblioteca gerada"], ["--name <Nome>", "Nome do projeto Blazor, como MinhaUI"], ["--package <pacote>", "Converte um pacote npm instalado na pasta"],
       ["--provider <Nome>", "Componente que envolve os demais, usado com --package. Aceita um valor do pacote: ChakraProvider:value=defaultSystem"], ["--plugin <modulo#nome>", "Plugin que um pacote de Vue pede, por exemplo primevue#Config"], ["--select <Nome>", "Converte só este componente. Pode ser repetido"],
+      ["--watch", "Reconverte ao salvar. Com --json, emite uma linha por tentativa"], ["--no-cache", "Desativa a leitura e gravação do cache"],
+      ["--strategy <modo>", "auto, native, hybrid ou runtime. Pastas emitem Razor e pacotes usam o runtime"],
       ["--strict", "Só salva se tudo for convertido"], ["--dry-run", "Mostra o que mudaria, sem salvar"], ["--no-js", "Não gera JavaScript. Não vale com --package"]],
     examples: ["convert ./minha-biblioteca --out ./saida --name MinhaUI", "convert ./meu-projeto --package @mantine/core --provider MantineProvider --out ./saida --name MantineUI"]
   },
@@ -183,7 +185,8 @@ export async function openSession(run, { input = process.stdin, output = process
       else if (command && !Object.hasOwn(commands, command)) throw unknown(command);
       else if (command) {
         running = new AbortController();
-        write(show(args, await run(args, { output, signal: running.signal })));
+        const result = await run(args, { output, signal: running.signal });
+        if (result !== undefined) write(show(args, result));
       }
     } catch (error) {
       write(showError(error, command));

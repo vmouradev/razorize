@@ -1,9 +1,9 @@
+import { planStrategies } from "./strategy.js";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describeChanges } from "./changes.js";
-import { build, dotnet, licenseCodes, lockFile, outputFolder, rulesHash, writeReportsAndLock } from "./library.js";
+import { build, licenseCodes, lockFile, outputFolder, runConversion, writeReportsAndLock } from "./library.js";
 import { gallery, notices, project } from "./library-files.js";
 import { readPackageTypes } from "./package-types.js";
 import { progress } from "./progress.js";
@@ -192,7 +192,7 @@ ${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ?
 `;
 }
 
-export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build, contracts }) {
+export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], strategy = "runtime", useCache = false, compile = build, contracts }) {
   if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) fail("invalid-name", "The name must use PascalCase parts separated by dots.");
   if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) fail("invalid-package", "The package name is not valid.");
   // "Name:property=export" gives the provider a value that the package exports.
@@ -201,6 +201,12 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   const target = outputFolder(root, output);
   if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
   const isRecovered = !isPreview && recover(target);
+  const options = { name, selection, strategy, isStrict, packageName, provider: wrapper, plugin };
+  return runConversion({ root, target, options, compile, useCache: useCache && !isPreview && !isRecovered && !contracts },
+    context => generatePackage({ ...context, root, target, name, isStrict, isPreview, selection, strategy, isRecovered, packageName, plugin, provider, settings, contracts }));
+}
+
+async function generatePackage({ compile, rules, tools, root, target, name, isStrict, isPreview, selection, strategy, isRecovered, packageName, plugin, provider, settings, contracts }) {
   const inside = path => {
     const real = realpathSync.native(path);
     const id = relative(root, real).split(sep).join("/");
@@ -263,13 +269,21 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
     const place = ({ file, line }) => ({ origin: mounts.has(file) ? "razorize" : inside(file), line, column: 1 });
     const issues = reached.flatMap(item => item.issues.map(issue => ({ code: "unsupported-script", ...place(issue), reason: issue.message })));
     if (!found) issues.push({ code: "not-a-component", origin: inside(entry ?? join(home, "package.json")), line: 1, column: 1, reason: "The export is not declared in the package." });
-    const status = issues.length ? "blocked" : "complete";
+    const unavailable = { code: "native-unavailable", origin: inside(entry ?? join(home, "package.json")), line: 1, column: 1,
+      reason: "The package backend requires the runtime." };
+    const [decision] = planStrategies(strategy, [{
+      export: exportName, reader: "package",
+      native: { isEmittable: false, isProven: false, reasons: [unavailable] },
+      runtime: { isTranslatable: !issues.length, reasons: issues }
+    }]);
+    if (strategy === "native") issues.push(unavailable);
+    const status = decision.strategy ? "complete" : "blocked";
     const model = withObjects(components.get(exportName));
     if (status !== "blocked") {
       reached.forEach(item => kept.add(item));
       converted.push({ model, id: found.id, mount: mount && mountOf(mount).id });
     }
-    return { export: exportName, component: status === "blocked" ? null : exportName, file: status === "blocked" ? null : `src/${name}/Components/${exportName}.cs`, conversion: status, verification: "not-run",
+    return { strategy: decision.strategy, strategyReasons: decision.reasons, export: exportName, component: status === "blocked" ? null : exportName, file: status === "blocked" ? null : `src/${name}/Components/${exportName}.cs`, conversion: status, verification: "not-run",
       parameters: Object.fromEntries(model.parameters.map(item => [item.source, item.name])), diagnostics: [...new Map(issues.map(item => [JSON.stringify(item), item])).values()] };
   });
 
@@ -337,13 +351,11 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, converted.map(item => item.model), provider)]]) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
   write("THIRD-PARTY-NOTICES.txt", notices(context, ["Runtime/*.cs", "wwwroot/script-bridge.js"]));
-  const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
   const lock = writeReportsAndLock(write, files, conversion, {
     schemaVersion: 1,
     source: { name: manifest.name, version: manifest.version, revision: digest(modules.map(({ file, id }) => `${id}\0${digest(readFileSync(file))}\n`).join("")),
       modules: modules.map(({ file, id }) => ({ path: id, sha256: digest(readFileSync(file)) })) },
-    tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies },
-    rules: rulesHash(),
+    tools, rules,
     contract: { components: Object.fromEntries(converted.map(({ model }) => [model.name, model.parameters.map(item => ({ name: item.name, kind: item.kind, isRequired: item.isRequired, default: null }))])), tokens: {} }
   });
 
