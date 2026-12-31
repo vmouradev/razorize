@@ -925,3 +925,41 @@ export function App() {
   }
   assert.deepEqual(seen, ["n1", "n1"]);
 });
+
+test("a frame reads the animations as they were when it was asked for", { timeout: 240000 }, async t => {
+  const { react, address, browser, output } = await openApp(t, "frame-animations", `import { useEffect, useRef, useState } from "react"; import { jsx, jsxs } from "react/jsx-runtime";
+const looks = { run: { animation: "leave 300ms" }, plain: {}, zero: { animation: "leave 0s" }, endless: { animation: "leave 300ms infinite" }, finish: { animation: "leave 300ms" }, cancel: { animation: "leave 300ms" }, none: { animation: "leave 300ms" }, hidden: { animation: "leave 300ms" }, move: { transition: "opacity 300ms", opacity: 0.2 } };
+export function App() {
+  const [mode, setMode] = useState("idle"), box = useRef(null);
+  const log = text => document.body.setAttribute("data-log", (document.body.getAttribute("data-log") ?? "") + text + " ");
+  useEffect(() => document.body.setAttribute("data-ready", "yes"), []);
+  useEffect(() => {
+    if (mode === "idle") return;
+    requestAnimationFrame(() => {
+      const node = box.current, first = node.getAnimations()[0];
+      log(node.getAnimations().map(item => item.playState).join() || "nothing");
+      if (mode === "finish" || mode === "cancel") { first[mode](); log(first.playState + node.getAnimations().length); return; }
+      if (mode === "none") { node.style.animation = "none"; log(String(node.getAnimations().length)); return; }
+      if (mode === "hidden") { node.style.display = "none"; log(String(node.getAnimations().length)); return; }
+      for (const type of ["animationend", "transitionend"]) node.addEventListener(type, () => log(type));
+    });
+  }, [mode]);
+  return jsxs("main", { children: [jsx("style", { children: "@keyframes leave { to { opacity: 0 } }" }), ...Object.keys(looks).map(name => jsx("button", { id: name, onClick: () => setMode(name), children: name }, name)), jsx("div", { ref: box, style: { opacity: 1, ...looks[mode] }, children: "Box" }, "box")] });
+}`);
+  const read = async (url, mode, delay) => {
+    const page = await browser.newPage();
+    if (delay) await page.routeWebSocket(/_blazor/, socket => { const server = socket.connectToServer(); server.onMessage(message => setTimeout(() => socket.send(message), delay)); });
+    await page.goto(url);
+    await page.locator("body[data-ready]").waitFor();
+    await page.click("#" + mode);
+    await page.waitForTimeout(delay ? 5000 : 900);
+    const seen = await page.getAttribute("body", "data-log");
+    await page.close();
+    return seen;
+  };
+  const modes = ["run", "plain", "zero", "endless", "finish", "cancel", "none", "hidden", "move"];
+  const all = (url, delay) => Promise.all(modes.map(async mode => [mode, await read(url, mode, delay)]));
+  const expected = Object.fromEntries(await all(react, 0));
+  assert.deepEqual([expected.run, expected.plain, expected.move], ["running animationend ", "nothing ", "running transitionend "]);
+  assert.deepEqual(Object.fromEntries(await all(address, 220)), expected, output().slice(-1500));
+});

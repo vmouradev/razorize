@@ -59,6 +59,7 @@ public sealed class JsHost
     int scheduleObserverFailures;
     int turns;
     (int Turn, string Text) given;
+    (int Turn, double? Start) heard;
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
     int requested;
@@ -157,7 +158,7 @@ public sealed class JsHost
         {
             moved = Environment.TickCount64;
             (operations, deferred) = ([], []);
-            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null, origin?.Pack());
+            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null, origin?.Pack(), heard.Turn == turns ? heard.Start : null);
             Between();
             return response;
         }
@@ -736,7 +737,7 @@ public sealed class JsHost
         operations = [];
         try
         {
-            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns, false, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null, origin?.Pack()));
+            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns, false, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null, origin?.Pack(), heard.Turn == turns ? heard.Start : null));
         }
         catch (JSDisconnectedException error)
         {
@@ -1283,6 +1284,9 @@ public sealed class JsHost
         double id = ++serial;
         JsOrigin? sourceOrigin = origin;
         double? frameStamp = null;
+        double? frameStart = heard.Turn == turns ? heard.Start : null;
+        int? asking = turns;
+        JsOrigin? cause = since is null ? null : origin;
         TaskCompletionSource drawn = new(TaskCreationOptions.RunContinuationsAsynchronously);
         double due = time is null && since is not null ? double.NegativeInfinity : (isHandling ? instant : Clock) + Math.Max(shortDelay, time ?? frameTime);
         if (time is null)
@@ -1301,6 +1305,7 @@ public sealed class JsHost
             if (Cancel(id) is true)
             {
                 TraceSchedule(time is null ? "FrameFired" : "TimerFired", id);
+                heard = (turns, frameStart);
                 _ = Js.Call(body, time is null ? [frameStamp ?? Stamp()] : args);
             }
         }
@@ -1325,9 +1330,17 @@ public sealed class JsHost
                 }
                 else
                 {
-                    while ((frameStamp = await bridge!.InvokeAsync<double?>("frame", source.Token, [])) is null)
+                    while (true)
                     {
+                        double?[] answer = await bridge!.InvokeAsync<double?[]>("frame", source.Token, [asking, frameStart, cause?.Pack()]);
+                        (frameStamp, frameStart, asking, cause) = (answer[0], answer[1], null, null);
+                        if (frameStamp is not null)
+                        {
+                            break;
+                        }
+
                         _ = drawn.TrySetResult();
+                        frameStart = null;
                         TraceSchedule("FrameDeferred", id);
                         source.Token.ThrowIfCancellationRequested();
                     }

@@ -45,6 +45,7 @@ window.addEventListener("keydown", event => {
 });
 const fieldState = new Set(["value", "selectionStart", "selectionEnd"]);
 const styles = new WeakMap();
+const frameTime = 20;
 const editLimit = 50;
 const editLifetime = 5000;
 const edits = new Map();
@@ -337,6 +338,7 @@ function zone() {
 
 const kinds = value => { const names = []; for (let type = Object.getPrototypeOf(value); type && type !== Object.prototype; type = Object.getPrototypeOf(type)) names.push(type.constructor.name); return names; };
 const plain = (value, names) => ({ o: Object.fromEntries(names.map(name => [name, pack(value[name])])) });
+const unheard = new WeakSet();
 const isPrimitive = value => value === null || ["string", "number", "boolean"].includes(typeof value);
 
 function packEvent(event) {
@@ -367,7 +369,7 @@ function pack(value) {
   if (value instanceof Event) return packEvent(value);
   if (value instanceof Date) return { d: Number.isNaN(value.getTime()) ? null : value.getTime() };
   if (value instanceof Node) return { h: idOf(value), k: kinds(value), c: { nodeType: value.nodeType, nodeName: value.nodeName, ...(value.tagName ? { tagName: value.tagName, ...(value.shadowRoot ? {} : { shadowRoot: null }) } : {}) } };
-  if (window.Animation && value instanceof Animation) return { h: idOf(value), k: kinds(value), f: { playState: value.playState, pending: value.pending, startTime: pack(value.startTime), currentTime: pack(value.currentTime), playbackRate: pack(value.playbackRate) } };
+  if (window.Animation && value instanceof Animation) return { h: idOf(value), k: kinds(value), f: { playState: unheard.has(value) ? "running" : value.playState, pending: value.pending, startTime: pack(value.startTime), currentTime: pack(value.currentTime), playbackRate: pack(value.playbackRate) } };
   const prototype = Object.getPrototypeOf(value);
   return prototype === null || prototype === Object.prototype ? plain(value, Object.keys(value)) : { h: idOf(value), k: kinds(value) };
 }
@@ -390,7 +392,36 @@ export function connect(host, events) {
   const collected = new FinalizationRegistry(id => { callbacks.delete(id); host.invokeMethodAsync("Release", id).catch(() => {}); });
 
   let current = 0;
-  let opened = 0;
+  let opened = 0, reached = 0;
+  const openings = new Map(), started = new Map(), ended = new Map();
+  const motionName = value => value.animationName ?? value.transitionProperty ?? value.propertyName;
+  const trim = (map, limit) => { while (map.size > limit) map.delete(map.keys().next().value); };
+  for (const type of ["animationstart", "transitionrun"]) window.addEventListener(type, event => {
+    if (!(event.target instanceof Element) || event.pseudoElement) return;
+    for (const animation of event.target.getAnimations()) if (motionName(animation) === motionName(event)) started.set(animation, event.target);
+    trim(started, 200);
+  }, { capture: true, passive: true });
+  for (const type of ["animationend", "transitionend"]) window.addEventListener(type, event => {
+    for (const [animation, target] of started) if (target === event.target && motionName(animation) === motionName(event) && animation.playState === "finished") {
+      started.delete(animation);
+      if (animation.effect.getComputedTiming().endTime > frameTime) ended.set(animation, { target, event });
+    }
+    trim(ended, 50);
+  }, { capture: true, passive: true });
+
+  // The turn has not heard this end yet, so for it the animation is still running.
+  const isUnheard = animation => arrivals.get(ended.get(animation)?.event) > opened;
+  function animationsOf(target, options) {
+    const list = target.getAnimations(options);
+    for (const [animation, { target: owner }] of ended) {
+      if (!isUnheard(animation) || list.includes(animation) || owner !== target && !((target === document || options?.subtree) && target.contains(owner))) continue;
+      const style = getComputedStyle(owner), name = motionName(animation);
+      if (!owner.isConnected || style.display === "none" || animation.animationName && !style.animationName.split(", ").includes(name)) continue;
+      if (!owner.getAnimations().some(item => motionName(item) === name)) list.push(animation);
+    }
+    for (const animation of list) if (isUnheard(animation)) unheard.add(animation); else unheard.delete(animation);
+    return list;
+  }
   let source, given = null;
   const userScrolled = new WeakMap();
   const scriptScroll = new WeakMap();
@@ -572,6 +603,7 @@ export function connect(host, events) {
   }
 
   function read(target, name) {
+    if (name === "playState" && ended.has(target) && isUnheard(target)) return "running";
     if (!fieldState.has(name)) return target[name];
     if (isBehind(typing.get(target))) return typing.get(target).now[name];
     return (editSeen(target)?.edit ?? target)[name];
@@ -670,7 +702,7 @@ export function connect(host, events) {
     if (kind === "get") return read(target, name);
     if (kind === "has") return name in target;
     if (kind === "member") return name in Object.getPrototypeOf(target);
-    if (kind === "call") return target[name](...JSON.parse(detail).map(unpack));
+    if (kind === "call") return name === "getAnimations" ? animationsOf(target, ...JSON.parse(detail).map(unpack)) : target[name](...JSON.parse(detail).map(unpack));
     const style = getComputedStyle(target, detail || null);
     return name in style ? style[name] : style.getPropertyValue(name);
   }
@@ -736,9 +768,11 @@ export function connect(host, events) {
     const [type, listener, options] = args.map(unpack);
     target.addEventListener(type, listener, options);
     // Without a source event, the listener hears what happened since its C# turn first reached the browser.
-    const start = arrivals.get(typeof since === "string" ? last.get(since) : unpack(since)) ?? opened;
+    const heard = arrivals.get(typeof since === "string" ? last.get(since) : unpack(since)), start = heard ?? opened;
     const pending = options?.replayMotion ? history.get(type) : recent.get(type)?.events;
     for (const event of pending ?? []) {
+      // An animation shorter than a frame ends before the frame that adds the listener.
+      if (heard === undefined && arrivals.get(event) <= reached && type.endsWith("end") && event.elapsedTime * 1000 <= frameTime) continue;
       if (arrivals.get(event) <= start || target !== window && !pathOf(event).includes(target)) continue;
       Object.defineProperty(event, "currentTarget", { configurable: true, value: target });
       listener(event);
@@ -790,6 +824,8 @@ export function connect(host, events) {
       case "has": return name in target;
       default:
         if (name === "composedPath") return pathOf(target);
+        if (name === "getAnimations") return animationsOf(target, ...args.map(unpack));
+        if (window.Animation && target instanceof Animation) for (const known of [started, ended, unheard]) known.delete(target);
         if (name === "scrollIntoView") return scrollIntoViewSafely(target, args.map(unpack));
         if (name === "scrollTo" || name === "scroll" || name === "scrollBy") return runScriptScroll(target === window ? document.scrollingElement : target, () => target[name](...args.map(unpack)));
         return target[name](...args.map(unpack));
@@ -811,13 +847,16 @@ export function connect(host, events) {
       if (decisions.size > 1000) decisions.delete(decisions.keys().next().value);
     },
     recall: () => { const event = window.event; if (event?.cancelable && scrolling.test(event.code) && event.composedPath().some(node => decisions.has(decisionOf(event.type, event.code, idOf(node))))) event.preventDefault(); },
-    frame: () => new Promise(done => {
+    frame: (turn, before, origin) => new Promise(resolve => {
+      const start = openings.get(turn) ?? before ?? resolveOrigin(origin) ?? arrival, done = timestamp => resolve([timestamp, start]);
       const frame = requestAnimationFrame(timestamp => { clearTimeout(late); done(timestamp); });
       const late = setTimeout(() => { cancelAnimationFrame(frame); done(null); }, 1000);
     }),
-    run: (operations, turn, isDirect, since, text, origin) => {
+    run: (operations, turn, isDirect, since, text, origin, start) => {
       if (turn !== current) {
-        [current, opened] = [turn, arrival];
+        [current, opened, reached] = [turn, start ?? arrival, arrival];
+        openings.set(turn, opened);
+        if (openings.size > 200) openings.delete(openings.keys().next().value);
         seen.clear();
         given = null;
         // The handler of the last edit is over.
