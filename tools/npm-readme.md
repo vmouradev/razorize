@@ -20,6 +20,8 @@ e informe o nome do pacote com `--package`. Use `razorize help convert` para con
 
 [Documentação do Razorize](https://github.com/vmouradev/razorize)
 
+As limitações conhecidas estão nas [issues abertas](https://github.com/vmouradev/razorize/issues).
+
 ## Licença
 
 MIT © 2026 Victor Moura. O texto completo acompanha o pacote no arquivo `LICENSE`.

@@ -40,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-Para fixar a versão, use `npm install -g razorize@1.0.0`. Para instalar um arquivo local, execute `npm install -g ./razorize-1.0.0.tgz`. Para remover, use `npm uninstall -g razorize`.
+Para fixar a versão, use `npm install -g razorize@0.4.0`. Para instalar um arquivo local, execute `npm install -g ./razorize-0.4.0.tgz`. Para remover, use `npm uninstall -g razorize`.
 
 ## Início rápido
 
@@ -318,6 +318,8 @@ Em `reports/mapping.json`, cada entrada de `locations` relaciona o intervalo `or
 O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe componentes `.cs`, `Scripts/Library.cs`, `Runtime/` e `wwwroot/script-bridge.js`. Para estilos e recursos estáticos, consulte o README gerado. O arquivo de controle registra informações sobre origem, ferramentas e saída para conversões posteriores.
 
 ## Próximos passos
+
+As limitações conhecidas e os planos de correção estão nas [issues abertas](https://github.com/vmouradev/razorize/issues).
 
 **Propostas para discussão.** Ampliar os roteiros de interação para mais componentes compostos, publicar medições de desempenho reproduzíveis e medir a latência da fila de renderização em circuitos concorrentes. As propostas ainda não têm versão definida.
 

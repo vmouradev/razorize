@@ -1,4 +1,4 @@
-# Publicação da versão 1.0.0
+# Publicação da versão 0.4.0
 
 A versão distribuída vem de `src/Transpiler.Tsx/package.json`. O projeto de
 desenvolvimento é privado. O empacotador cria o pacote público `razorize`
@@ -32,9 +32,9 @@ compila bibliotecas nativa e com runtime fora do repositório.
 Execute na raiz do checkout aprovado:
 
 ```powershell
-npm --prefix src/Transpiler.Tsx run pack:cli -- ./.interno/releases/1.0.0
-npm publish ./.interno/releases/1.0.0/razorize-1.0.0.tgz --access public --tag latest --dry-run
-Get-FileHash ./.interno/releases/1.0.0/razorize-1.0.0.tgz -Algorithm SHA256
+npm --prefix src/Transpiler.Tsx run pack:cli -- ./.interno/releases/0.4.0
+npm publish ./.interno/releases/0.4.0/razorize-0.4.0.tgz --access public --tag latest --dry-run
+Get-FileHash ./.interno/releases/0.4.0/razorize-0.4.0.tgz -Algorithm SHA256
 ```
 
 Confira nome, versão, conteúdo e hash do arquivo. Publique esse mesmo arquivo
@@ -42,10 +42,10 @@ após aprovar a revisão e autenticar a conta com permissão no pacote:
 
 ```powershell
 npm whoami
-npm publish ./.interno/releases/1.0.0/razorize-1.0.0.tgz --access public --tag latest
-npm view razorize@1.0.0 version dist.integrity
+npm publish ./.interno/releases/0.4.0/razorize-0.4.0.tgz --access public --tag latest
+npm view razorize@0.4.0 version dist.integrity
 npm view razorize dist-tags --json
-npx --yes --package=razorize@1.0.0 razorize version
+npx --yes --package=razorize@0.4.0 razorize version
 ```
 
 O npm pode solicitar autenticação adicional. Não salve tokens ou códigos no
