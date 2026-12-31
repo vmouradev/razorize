@@ -67,7 +67,7 @@ public sealed class JsHost
     TaskCompletionSource rendered = new();
     readonly List<(double Order, double Arrival, int Serial, TaskCompletionSource Turn)> waiting = [];
     bool isClicking;
-    readonly Dictionary<double, (double Due, Action Fire, JsOrigin? Origin)> planned = [];
+    readonly Dictionary<double, (double Due, Action Fire, JsOrigin? Origin, bool IsFrame)> planned = [];
     double instant;
     bool isHandling;
     bool isFocusMoved;
@@ -91,9 +91,12 @@ public sealed class JsHost
     readonly ConcurrentDictionary<string, JsonElement> results = new();
     const int resultLimit = 5000;
     const double shortDelay = 5;
+    const double frameTime = 16;
     const long stillLimit = 1000;
     const long renderLimit = 30000;
     long moved;
+    double? frameOrigin;
+    Task framed = Task.CompletedTask;
 
     JsHost(IJSRuntime runtime)
     {
@@ -516,25 +519,36 @@ public sealed class JsHost
         }
     }
 
-    (Action Fire, JsOrigin? Origin)? TakeDue()
+    (Action Fire, JsOrigin? Origin)? TakeDue((double Order, double Arrival, int Serial)? next)
     {
         lock (timers)
         {
-            if (waiting.Count == 0 || planned.Count == 0)
+            if (next is not { } following || planned.Count == 0 || (following.Order == double.MinValue && planned.Values.Any(item => item.IsFrame)))
             {
                 return null;
             }
 
-            (double id, (double due, Action fire, JsOrigin? sourceOrigin)) = planned.MinBy(item => (item.Value.Due, item.Key));
-            if (due > waiting[0].Arrival || double.IsNegativeInfinity(waiting[0].Order) || (handled != 0 && waiting[0].Serial == handled))
+            (double id, (double due, Action fire, JsOrigin? sourceOrigin, _)) = planned.MinBy(item => (item.Value.Due, item.Key));
+            if (due > following.Arrival || double.IsNegativeInfinity(following.Order) || (handled != 0 && following.Serial == handled))
             {
                 return null;
             }
 
             _ = planned.Remove(id);
-            instant = due;
-            TraceSchedule("TimerSelected", id, due);
+            instant = double.IsFinite(due) ? due : instant;
+            TraceSchedule("TimerSelected", id, instant);
             return (fire, sourceOrigin);
+        }
+    }
+
+    async Task CatchUpAsync(Func<(double Order, double Arrival, int Serial)?> next)
+    {
+        while (TakeDue(next()) is { } due)
+        {
+            (handled, since, isFocusMoved, origin) = (0, null, false, due.Origin);
+            turns++;
+            await RunAsync(Script(() => Guard(due.Fire)));
+            await SettleAsync();
         }
     }
 
@@ -583,25 +597,25 @@ public sealed class JsHost
 
         isHandling = true;
         activeScheduleEvent = scheduleEvent;
-        instant = arrival;
-        isClicking &= isAhead;
-        handled = serial;
-        turns++;
-        since = moment;
-        origin = OriginFor(moment, serial, inherited);
-        TraceSchedule("EventStarted");
-        isFocusMoved = false;
         try
         {
+            if (moment is not null && !IsDirect)
+            {
+                handled = 0;
+                await CatchUpAsync(() => (order, arrival, serial));
+            }
+
+            instant = arrival;
+            isClicking &= isAhead;
+            handled = serial;
+            turns++;
+            since = moment;
+            origin = OriginFor(moment, serial, inherited);
+            TraceSchedule("EventStarted");
+            isFocusMoved = false;
             await RunAsync(Script(() => Guard(body)), moment is not null);
             await SettleAsync();
-            while (TakeDue() is { } due)
-            {
-                (handled, since, isFocusMoved, origin) = (0, null, false, due.Origin);
-                turns++;
-                await RunAsync(Script(() => Guard(due.Fire)));
-                await SettleAsync();
-            }
+            await CatchUpAsync(() => waiting.Count == 0 ? null : (waiting[0].Order, waiting[0].Arrival, waiting[0].Serial));
         }
         finally
         {
@@ -1257,13 +1271,25 @@ public sealed class JsHost
         double id = ++serial;
         JsOrigin? sourceOrigin = origin;
         double? frameStamp = null;
+        TaskCompletionSource drawn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        double due = time is null && since is not null ? double.NegativeInfinity : (isHandling ? instant : Clock) + Math.Max(shortDelay, time ?? frameTime);
+        if (time is null)
+        {
+            framed = drawn.Task;
+        }
+
+        double Stamp()
+        {
+            frameOrigin ??= Js.Invoke(Global("performance"), "now", []) is double now ? now - Clock : 0;
+            return Math.Max(due, instant) + frameOrigin.Value;
+        }
 
         void Fire()
         {
             if (Cancel(id) is true)
             {
                 TraceSchedule(time is null ? "FrameFired" : "TimerFired", id);
-                _ = Js.Call(body, time is null ? [frameStamp] : args);
+                _ = Js.Call(body, time is null ? [frameStamp ?? Stamp()] : args);
             }
         }
 
@@ -1271,13 +1297,10 @@ public sealed class JsHost
         lock (timers)
         {
             timers[id] = source;
-            if (time is not null)
-            {
-                planned[id] = ((isHandling ? instant : Clock) + Math.Max(shortDelay, time.Value), Fire, sourceOrigin);
-            }
+            planned[id] = (due, Fire, sourceOrigin, time is null);
         }
 
-        TraceSchedule(time is null ? "FrameScheduled" : "TimerScheduled", id, time is null ? null : (isHandling ? instant : Clock) + Math.Max(shortDelay, time.Value));
+        TraceSchedule(time is null ? "FrameScheduled" : "TimerScheduled", id, double.IsFinite(due) ? due : null);
 
         async void Start(object? _)
         {
@@ -1291,16 +1314,38 @@ public sealed class JsHost
                 {
                     while ((frameStamp = await bridge!.InvokeAsync<double?>("frame", source.Token, [])) is null)
                     {
+                        _ = drawn.TrySetResult();
                         TraceSchedule("FrameDeferred", id);
                         source.Token.ThrowIfCancellationRequested();
                     }
+
+                    frameOrigin = frameStamp - Clock;
                 }
 
-                await HandleAsync(Fire, null, double.MinValue, false, sourceOrigin);
+                Task frame = Task.CompletedTask;
+                await HandleAsync(() =>
+                {
+                    if (time < shortDelay && !framed.IsCompleted)
+                    {
+                        frame = framed;
+                        return;
+                    }
+
+                    Fire();
+                }, null, double.MinValue, false, sourceOrigin);
+                if (!frame.IsCompleted)
+                {
+                    await frame;
+                    await HandleAsync(Fire, null, double.MinValue, false, sourceOrigin);
+                }
             }
             catch (Exception error) when (error is OperationCanceledException or JSDisconnectedException or ObjectDisposedException)
             {
                 source.Dispose();
+            }
+            finally
+            {
+                _ = drawn.TrySetResult();
             }
         }
 

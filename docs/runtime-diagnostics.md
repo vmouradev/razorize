@@ -35,9 +35,16 @@ para exercitar também o caminho de timeout da ponte.
 O agendador aguarda o timestamp de um quadro real, na origem de tempo de
 `performance.now()` do navegador. O timeout de comunicação não é tratado
 como confirmação de quadro. Quando o navegador pausa quadros, o pedido
-permanece pendente até um quadro real ou cancelamento. O runtime não cria
-uma dependência entre um timer independente e um quadro agendado no mesmo
-handler.
+permanece pendente até um quadro real ou cancelamento.
+
+Há uma exceção. Quando outro evento do usuário já ocorreu, o quadro pedido
+antes dele executa primeiro, sem esperar a resposta do navegador. O timestamp
+é então calculado a partir do último quadro real. Sem isso, um arraste solto
+antes de o servidor responder perderia a última posição.
+
+Um timer com menos de 5 ms espera o quadro pendente, como o Chromium faz
+depois de uma tarefa longa. Se o navegador não desenhar em um segundo,
+o timer executa sem o quadro.
 
 Use `BROWSER_ENGINE=firefox` ou `BROWSER_ENGINE=webkit` para mudar o motor.
 O padrão é Chromium. `BROWSER_CHANNEL=msedge` escolhe o Edge instalado apenas
