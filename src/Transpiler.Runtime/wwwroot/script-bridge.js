@@ -49,6 +49,7 @@ const editLimit = 50;
 const editLifetime = 5000;
 const edits = new Map();
 const unedited = new Map();
+const pendingEdits = new WeakMap();
 const seen = new Map();
 const managed = new WeakSet();
 const asked = new WeakSet();
@@ -65,9 +66,37 @@ function forgetEditsLater(element) {
 window.addEventListener("beforeinput", event => {
   const element = event.target;
   if (!isManaged(element)) return;
+  const attempt = {};
+  const descriptor = Object.getOwnPropertyDescriptor(event, "preventDefault");
+  const preventDefault = event.preventDefault;
+  const discard = () => {
+    if (pendingEdits.get(element) === attempt) {
+      unedited.delete(element);
+      pendingEdits.delete(element);
+    }
+  };
+  const restore = () => {
+    try {
+      if (Object.getOwnPropertyDescriptor(event, "preventDefault")?.value !== cancel) return;
+      if (descriptor) Object.defineProperty(event, "preventDefault", descriptor);
+      else delete event.preventDefault;
+    } catch {}
+  };
+  function cancel(...args) {
+    const result = Reflect.apply(preventDefault, this, args);
+    if (event.defaultPrevented) {
+      discard();
+      restore();
+    }
+    return result;
+  }
+  pendingEdits.set(element, attempt);
   unedited.set(element, textOf(element));
-  // The edit happens in this same task, unless it is refused.
-  setTimeout(() => unedited.delete(element));
+  try {
+    Object.defineProperty(event, "preventDefault", { configurable: true, writable: true, value: cancel });
+  } catch {}
+  if (event.defaultPrevented) discard();
+  setTimeout(() => { discard(); restore(); });
 }, true);
 // The first item is the text before the edits.
 window.addEventListener("input", event => {
@@ -77,6 +106,7 @@ window.addEventListener("input", event => {
   let known = edits.get(element) ?? [];
   if (before && known.at(-1)?.value !== before.value) known = [before];
   unedited.delete(element);
+  pendingEdits.delete(element);
   edits.set(element, [...known.slice(-editLimit), { event, typed: element.value, ...textOf(element) }]);
   forgetEditsLater(element);
 }, true);
