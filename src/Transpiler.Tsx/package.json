@@ -10,7 +10,7 @@
   "scripts": {
     "pack:cli": "node ../../tools/pack-cli.mjs",
     "test:pack": "node --test ../../tools/pack-cli.test.mjs",
-    "test": "node --test animation.test.js gesture.test.js reader.test.js bindings.test.js optimizer.test.js inventory.test.js local-files.test.js react-reader.test.js styles.test.js resources.test.js promotion.test.js html-reader.test.js vue-reader.test.js svelte-reader.test.js angular-reader.test.js reader-registry.test.js sources.test.js verify.test.js script-translator.test.js terminal.test.js diagnostics.test.js mapping.test.js cache.test.js strategy.test.js watch.test.js",
+    "test": "node --test animation.test.js gesture.test.js reader.test.js bindings.test.js optimizer.test.js inventory.test.js local-files.test.js react-reader.test.js styles.test.js resources.test.js promotion.test.js html-reader.test.js vue-reader.test.js svelte-reader.test.js svelte-compiler.test.js angular-reader.test.js reader-registry.test.js sources.test.js verify.test.js script-translator.test.js terminal.test.js diagnostics.test.js mapping.test.js cache.test.js strategy.test.js watch.test.js ../../tests/catalogs/proofs/command.test.js",
     "test:integration": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test pipeline.test.js razor.test.js library.test.js package-library.test.js package-native.test.js source-runtime.test.js eligibility.test.js"
   },
   "dependencies": {
@@ -19,7 +19,7 @@
     "parse5": "8.1.1",
     "postcss": "8.5.35",
     "postcss-selector-parser": "7.2.1",
-    "svelte": "5.63.0",
+    "svelte": "5.64.0",
     "tailwindcss": "4.3.5",
     "tar": "8.1.12",
     "typescript": "6.0.3"
