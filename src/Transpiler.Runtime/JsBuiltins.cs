@@ -48,7 +48,7 @@ public static partial class Js
 
         if (name == "toString")
         {
-            return target is double number && args.Length > 0 && ToNumber(args[0]) != 10 ? Radix(number, (int)ToNumber(args[0])) : target is BigInteger whole && args.Length > 0 && !Nullish(args[0]) ? Radix(whole, (int)ToNumber(args[0])) : target is JsSymbol symbol ? $"Symbol({symbol.Name})" : Str(target);
+            return target is double number && args.Length > 0 && Base(args[0]) is var radix && radix != 10 ? Radix(number, radix) : target is BigInteger whole ? Radix(whole, Base(Arg(args, 0))) : target is JsSymbol symbol ? $"Symbol({symbol.Name})" : Str(target);
         }
 
         if (name == asyncIteratorKey)
@@ -99,6 +99,15 @@ public static partial class Js
 
     static JsFunction Detached(string name) => new(name, _ => throw Wrong($"Function.prototype.{name} was called on undefined")) { Method = name };
 
+    static int Base(object? value) => value is JsUndefined ? 10 : Within(value, 2, 36, "toString() radix must be between 2 and 36");
+
+    static int Within(object? value, int least, int most, string message)
+    {
+        double number = Math.Truncate(ToNumber(value));
+        number = double.IsNaN(number) ? 0 : number;
+        return number >= least && number <= most ? (int)number : throw Thrown(NewError("RangeError", message));
+    }
+
     static string Radix(BigInteger number, int radix)
     {
         StringBuilder text = new();
@@ -109,29 +118,81 @@ public static partial class Js
 
     internal static string Radix(double number, int radix)
     {
-        long value = (long)Math.Abs(number);
-        StringBuilder text = new();
-        do { text.Insert(0, "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(value % radix)]); value /= radix; } while (value > 0);
-        double fraction = Math.Abs(number) - Math.Floor(Math.Abs(number));
-        if (fraction > 0)
+        if (!double.IsFinite(number))
         {
-            text.Append('.');
-            for (int count = 0; fraction > 0 && count < 52; count++) { fraction *= radix; int digit = (int)fraction; text.Append("0123456789abcdefghijklmnopqrstuvwxyz"[digit]); fraction -= digit; }
+            return Str(number);
         }
-        return number < 0 ? "-" + text : text.ToString();
+
+        const string letters = "0123456789abcdefghijklmnopqrstuvwxyz";
+        double size = Math.Abs(number), whole = Math.Floor(size), fraction = size - whole;
+        double delta = Math.Max(0.5 * (Math.BitIncrement(size) - size), double.Epsilon);
+        List<int> digits = [];
+        if (fraction >= delta)
+        {
+            do
+            {
+                (fraction, delta) = (fraction * radix, delta * radix);
+                int digit = (int)fraction;
+                digits.Add(digit);
+                fraction -= digit;
+                if ((fraction > 0.5 || (fraction == 0.5 && digit % 2 == 1)) && fraction + delta > 1)
+                {
+                    while (digits.Count > 0 && digits[^1] == radix - 1)
+                    {
+                        digits.RemoveAt(digits.Count - 1);
+                    }
+
+                    if (digits.Count == 0)
+                    {
+                        whole++;
+                    }
+                    else
+                    {
+                        digits[^1]++;
+                    }
+
+                    break;
+                }
+            } while (fraction >= delta);
+        }
+
+        return (number < 0 ? "-" : "") + Radix(new BigInteger(whole), radix) + (digits.Count > 0 ? "." + string.Concat(digits.Select(digit => letters[digit])) : "");
     }
 
     static string Digits(double value, string name, object? digits)
     {
-        if (!double.IsFinite(value) || (name == "toPrecision" && digits is JsUndefined))
+        bool isPrecision = name == "toPrecision";
+        if (!double.IsFinite(value) || (isPrecision && digits is JsUndefined))
         {
             return Str(value);
         }
 
-        int size = digits is JsUndefined ? -1 : (int)ToNumber(digits) - (name == "toPrecision" ? 1 : 0);
-        string[] parts = value.ToString(size < 0 ? "0.####################e+0" : size == 0 ? "0e+0" : "0." + new string('0', size) + "e+0", CultureInfo.InvariantCulture).Split('e');
+        int size = digits is JsUndefined ? -1 : isPrecision ? Within(digits, 1, 100, "toPrecision() argument must be between 1 and 100") - 1 : Within(digits, 0, 100, "toExponential() argument must be between 0 and 100");
+        string[] parts = (size < 0 ? Shortest(Math.Abs(value)) : Rounded(Math.Abs(value), size)).Split('e');
         int power = int.Parse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
-        return name == "toExponential" || power < -6 || power > size ? string.Join('e', parts) : decimal.Parse(value.ToString("e" + size, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture).ToString("F" + Math.Max(0, size - power), CultureInfo.InvariantCulture);
+        string sign = value < 0 ? "-" : "", all = parts[0].Replace(".", "", StringComparison.Ordinal);
+        return sign + (!isPrecision || power < -6 || power > size ? $"{parts[0]}e{(power < 0 ? "-" : "+")}{Math.Abs(power)}"
+            : power < 0 ? "0." + new string('0', -power - 1) + all : power == size ? all : all.Insert(power + 1, "."));
+    }
+
+    static string Rounded(double value, int size)
+    {
+        string[] exact = value.ToString("e770", CultureInfo.InvariantCulture).Split('e');
+        string all = exact[0].Replace(".", "", StringComparison.Ordinal);
+        string kept = (BigInteger.Parse(all.AsSpan(0, size + 1), CultureInfo.InvariantCulture) + (all[size + 1] >= '5' ? 1 : 0)).ToString(CultureInfo.InvariantCulture).PadLeft(size + 1, '0');
+        int power = int.Parse(exact[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture) + kept.Length - size - 1;
+        return $"{kept[0]}{(size > 0 ? "." : "")}{kept.AsSpan(1, size)}e{power}";
+    }
+
+    static string Shortest(double value)
+    {
+        int size = 0;
+        while (size < 16 && double.Parse(value.ToString("e" + size, CultureInfo.InvariantCulture), CultureInfo.InvariantCulture) != value)
+        {
+            size++;
+        }
+
+        return value.ToString("e" + size, CultureInfo.InvariantCulture);
     }
 
     static string Fixed(double value, double precision)
@@ -168,6 +229,7 @@ public static partial class Js
 
     static JsRegex Pattern(object? value) => value as JsRegex ?? new JsRegex(value is JsUndefined ? "" : Str(value), "");
     static object? GroupValue(Group group) => group.Success ? group.Value : Undefined;
+    static object? GroupsOf(JsRegex regex, Match match) => regex.GroupNames.Count == 0 ? Undefined : regex.GroupNames.Aggregate(new JsObject(), (item, pair) => item.P(pair.Key, GroupValue(match.Groups[pair.Value])));
     static JsObject? MatchResult(JsRegex regex, Match? match, string text)
     {
         if (match is null)
@@ -175,9 +237,8 @@ public static partial class Js
             return null;
         }
 
-        string[] names = regex.Value.GetGroupNames().Where(name => !char.IsAsciiDigit(name[0])).ToArray();
         return ((JsArray)Arr(match.Groups.Cast<Group>().Select(GroupValue).ToArray())!).P("index", (double)match.Index).P("input", text)
-            .P("groups", names.Length == 0 ? Undefined : names.Aggregate(new JsObject(), (item, name) => item.P(name, GroupValue(match.Groups[name]))));
+            .P("groups", GroupsOf(regex, match));
     }
 
     internal static object? ArrayMethod(JsArray list, string name, object?[] args)
@@ -189,7 +250,7 @@ public static partial class Js
         {
             case "map": return Arr(items.ToArray().Select(Run).ToArray());
             case "filter": return Arr(items.ToArray().Where((item, index) => True(Run(item, index))).ToArray());
-            case "forEach": for (int index = 0; index < items.Count; index++) { Run(items[index], index); } return Undefined;
+            case "forEach": for (int index = 0, size = items.Count; index < Math.Min(size, items.Count); index++) { Run(items[index], index); } return Undefined;
             case "some": return items.ToArray().Where((item, index) => True(Run(item, index))).Any();
             case "every": return items.ToArray().Select(Run).All(True);
             case "find":
@@ -231,7 +292,7 @@ public static partial class Js
             case "slice": { int start = Clamp(args, 0, items.Count, 0), end = Clamp(args, 1, items.Count, items.Count); return Arr(items.Skip(start).Take(Math.Max(0, end - start)).ToArray()); }
             case "splice":
                 {
-                    int start = Clamp(args, 0, items.Count, 0), count = args.Length < 2 ? items.Count - start : Math.Clamp((int)ToNumber(args[1]), 0, items.Count - start);
+                    int start = Clamp(args, 0, items.Count, 0), count = args.Length == 0 ? 0 : args.Length < 2 ? items.Count - start : Math.Clamp((int)ToNumber(args[1]), 0, items.Count - start);
                     object? removed = Arr(items.GetRange(start, count).ToArray());
                     items.RemoveRange(start, count);
                     items.InsertRange(start, args.Skip(2));
@@ -259,6 +320,26 @@ public static partial class Js
     static object? Flat(IEnumerable<object?> items, int depth) => Arr(Flatten(items, depth).ToArray());
     static IEnumerable<object?> Flatten(IEnumerable<object?> items, int depth) => items.SelectMany(item => (item is JsProxy { IsList: true } proxy ? proxy.Copy() : item) is JsArray inner && depth > 0 ? Flatten(inner.Items, depth - 1) : [item]);
 
+    static readonly char[] blanks = [.. Enumerable.Range(0, 0x3001).Select(code => (char)code).Where(code => code != '\u0085' && char.IsWhiteSpace(code)), '\ufeff'];
+
+    static string Expand(string template, string text, Match match, object? named) => System.Text.RegularExpressions.Regex.Replace(template, @"\$(?:([$&`'])|(\d\d?)|<([^>]*)>)", token =>
+    {
+        if (token.Groups[1].Success)
+        {
+            return token.Value[1] switch { '$' => "$", '&' => match.Value, '`' => text[..match.Index], _ => text[(match.Index + match.Length)..] };
+        }
+
+        if (token.Groups[3].Success)
+        {
+            return named is JsUndefined ? token.Value : Get(named, token.Groups[3].Value) is string value ? value : "";
+        }
+
+        string digits = token.Groups[2].Value;
+        int number = int.Parse(digits, CultureInfo.InvariantCulture), size = number > 0 && number < match.Groups.Count ? digits.Length : 1;
+        number = size == digits.Length ? number : digits[0] - '0';
+        return number > 0 && number < match.Groups.Count ? match.Groups[number].Value + digits[size..] : token.Value;
+    });
+
     static object? TextMethod(string text, string name, object?[] args)
     {
         object? first = Arg(args, 0);
@@ -271,11 +352,16 @@ public static partial class Js
                 }
 
                 object?[] parts = first is JsRegex pattern ? pattern.Split(text) : Str(first).Length == 0 ? text.Select(item => item.ToString()).ToArray() : text.Split(Str(first));
-                return Arr(parts.Take(args.Length > 1 ? (int)ToNumber(args[1]) : int.MaxValue).Cast<object?>().ToArray());
+                return Arr(parts.Take(Arg(args, 1) is JsUndefined ? int.MaxValue : (int)Math.Min((uint)Int(args[1]), int.MaxValue)).Cast<object?>().ToArray());
             case "replace":
             case "replaceAll":
                 object? other = Arg(args, 1);
-                string Swap(Match match) => other is JsFunction ? Str(Call(other, [.. match.Groups.Cast<Group>().Select(group => group.Success ? group.Value : Undefined), (double)match.Index, text])) : System.Text.RegularExpressions.Regex.Replace(Str(other), @"\$(\$|&|\d{1,2})", token => token.Groups[1].Value switch { "$" => "$", "&" => match.Value, string digit => match.Groups[int.Parse(digit, CultureInfo.InvariantCulture)].Value });
+                string Swap(Match match)
+                {
+                    object? named = first is JsRegex pattern ? GroupsOf(pattern, match) : Undefined;
+                    return other is JsFunction ? Str(Call(other, [.. match.Groups.Cast<Group>().Select(GroupValue), (double)match.Index, text, .. named is JsUndefined ? None : [named]])) : Expand(Str(other), text, match, named);
+                }
+
                 Regex search = first is JsRegex own ? own.Value : new(System.Text.RegularExpressions.Regex.Escape(Str(first)));
                 return search.Replace(text, Swap, first is JsRegex { IsGlobal: true } || name == "replaceAll" ? -1 : 1);
             case "includes": return text.AsSpan(TextPosition(args, text.Length, 0)).Contains(Str(first), StringComparison.Ordinal);
@@ -294,11 +380,11 @@ public static partial class Js
                 }
             case "slice": { int start = Clamp(args, 0, text.Length, 0), end = Clamp(args, 1, text.Length, text.Length); return end > start ? text[start..end] : ""; }
             case "substring": { int start = (int)Math.Clamp(ToNumber(first), 0, text.Length), end = args.Length > 1 && args[1] is not JsUndefined ? (int)Math.Clamp(ToNumber(args[1]), 0, text.Length) : text.Length; return text[Math.Min(start, end)..Math.Max(start, end)]; }
-            case "trim": return text.Trim();
-            case "trimStart" or "trimLeft": return text.TrimStart();
-            case "trimEnd" or "trimRight": return text.TrimEnd();
+            case "trim": return text.Trim(blanks);
+            case "trimStart" or "trimLeft": return text.TrimStart(blanks);
+            case "trimEnd" or "trimRight": return text.TrimEnd(blanks);
             case "toLowerCase" or "toLocaleLowerCase": return text.ToLowerInvariant();
-            case "toUpperCase" or "toLocaleUpperCase": return text.ToUpperInvariant();
+            case "toUpperCase" or "toLocaleUpperCase": return text.ToUpperInvariant().Replace("ß", "SS", StringComparison.Ordinal);
             case "charAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? text[index].ToString() : ""; }
             case "charCodeAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? (double)text[index] : double.NaN; }
             case "codePointAt": { int index = (int)ToNumber(args.Length > 0 ? first : 0d); return index >= 0 && index < text.Length ? char.IsSurrogatePair(text, Math.Min(index, text.Length - 1)) ? (double)char.ConvertToUtf32(text, index) : (double)text[index] : Undefined; }
@@ -307,7 +393,7 @@ public static partial class Js
             case "search": return (double)(Pattern(first).Value.Match(text) is { Success: true } match ? match.Index : -1);
             case "padStart":
             case "padEnd":
-                string fill = args.Length > 1 ? Str(args[1]) : " ";
+                string fill = Arg(args, 1) is JsUndefined ? " " : Str(args[1]);
                 int missing = (int)ToNumber(first) - text.Length;
                 if (missing <= 0 || fill.Length == 0)
                 {
@@ -316,7 +402,7 @@ public static partial class Js
 
                 string pad = string.Concat(Enumerable.Repeat(fill, missing / fill.Length + 1))[..missing];
                 return name == "padStart" ? pad + text : text + pad;
-            case "repeat": return string.Concat(Enumerable.Repeat(text, (int)ToNumber(first)));
+            case "repeat": return string.Concat(Enumerable.Repeat(text, Within(first, 0, int.MaxValue, "Invalid count value: " + Str(first))));
             case "normalize" when OperatingSystem.IsBrowser(): return JsText.Normalize(text, first is JsUndefined ? "NFC" : Str(first));
             case "normalize": return text.Normalize(Str(first) switch { "NFD" => NormalizationForm.FormD, "NFKC" => NormalizationForm.FormKC, "NFKD" => NormalizationForm.FormKD, _ => NormalizationForm.FormC });
             case "concat": return text + string.Concat(args.Select(Str));
@@ -411,6 +497,8 @@ public static partial class Js
         return target;
     }
 
+    static double Round(double value) => Math.CopySign(Math.Floor(value) + (value - Math.Floor(value) >= 0.5 ? 1 : 0), value);
+    internal static double Power(double value, double exponent) => double.IsNaN(exponent) || (Math.Abs(value) == 1 && double.IsInfinity(exponent)) ? double.NaN : Math.Pow(value, exponent);
     static double Exact(object? value) => ToNumber(WithoutBig(value));
     static int Whole32(object? value) => Int(WithoutBig(value));
     static JsObject Table(params (string Name, Func<object?[], object?> Body)[] functions)
@@ -502,18 +590,27 @@ public static partial class Js
     }
     static object? Whole(object?[] args)
     {
-        Match match = System.Text.RegularExpressions.Regex.Match(Str(args[0]).TrimStart(), args.Length > 1 && ToNumber(args[1]) == 16 ? "^[+-]?(?:0[xX])?([0-9a-fA-F]+)" : @"^[+-]?(\d+)");
-        if (!match.Success)
+        string text = Str(Arg(args, 0)).TrimStart(blanks);
+        bool isNegative = text.StartsWith('-');
+        text = isNegative || text.StartsWith('+') ? text[1..] : text;
+        int radix = Int(Arg(args, 1));
+        if (radix is 0 or 16 && text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            (radix, text) = (16, text[2..]);
+        }
+
+        radix = radix == 0 ? 10 : radix;
+        int[] digits = radix is < 2 or > 36 ? [] : [.. text.Select(Digit).TakeWhile(digit => digit < radix)];
+        if (digits.Length == 0)
         {
             return double.NaN;
         }
 
-        int radix = args.Length > 1 && ToNumber(args[1]) > 0 ? (int)ToNumber(args[1]) : 10;
-        double total = 0;
-        foreach (char digit in match.Groups[1].Value) { int value = Convert.ToInt32(digit.ToString(), 16); if (value >= radix) { break; } total = total * radix + value; }
-        return match.Value.StartsWith('-') ? -total : total;
+        double total = radix == 10 ? double.Parse(text.AsSpan(0, digits.Length), CultureInfo.InvariantCulture) : digits.Aggregate(0d, (sum, digit) => sum * radix + digit);
+        return isNegative ? -total : total;
     }
-    static object? Decimal(object?[] args) => System.Text.RegularExpressions.Regex.Match(Str(args[0]).TrimStart(), @"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?") is { Success: true } match ? ToNumber(match.Value) : double.NaN;
+    static int Digit(char item) => char.IsAsciiDigit(item) ? item - '0' : char.IsAsciiLetter(item) ? char.ToLowerInvariant(item) - 'a' + 10 : 99;
+    static object? Decimal(object?[] args) => System.Text.RegularExpressions.Regex.Match(Str(Arg(args, 0)).TrimStart(blanks), @"^[+-]?(?:Infinity|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)") is { Success: true } match ? ToNumber(match.Value) : double.NaN;
 
     static string Encode(string value, string kept) => string.Concat(value.EnumerateRunes().Select(rune => rune.IsAscii && (char.IsAsciiLetterOrDigit((char)rune.Value) || kept.Contains((char)rune.Value)) ? rune.ToString()
         : string.Concat(Encoding.UTF8.GetBytes(rune.ToString()).Select(item => "%" + item.ToString("X2", CultureInfo.InvariantCulture)))));
@@ -531,7 +628,7 @@ public static partial class Js
             ("getOwnPropertyDescriptor", args => Describe(Arg(args, 0), Str(Arg(args, 1)))),
             ("hasOwn", args => Keys(args[0]).Contains(Str(args[1])) || (args[0] is JsObject own && own.Fields.ContainsKey(Str(args[1])))), ("freeze", args => args[0] is JsModule space && space.Names().Any() ? throw Wrong("Cannot assign to read only property of object '[object Module]'") : args[0]), ("seal", args => args[0]), ("preventExtensions", args => args[0]), ("isFrozen", args => args[0] is not JsObject), ("isSealed", args => args[0] is not JsObject or JsModule), ("isExtensible", args => args[0] is JsObject and not JsModule), ("getOwnPropertyDescriptors", args => OwnKeys(args[0]).Concat(OwnSymbols(args[0])).Aggregate(new JsObject(), (item, key) => item.P(key, Describe(args[0], Str(key))))),
             ("groupBy", args => { JsObject groups = new(); foreach ((object? item, int index) in Each(args[0]).Select((item, index) => (item, index))) { string key = Str(Call(args[1], [item, (double)index])); (groups.Fields.TryGetValue(key, out object? known) ? (JsArray)known! : (JsArray)(groups.Fields[key] = Arr([]))!).Items.Add(item); } return groups; }
-        ), ("is", args => args[0] is double a && args[1] is double b ? a.Equals(b) : IsSame(args[0], args[1])),
+        ), ("is", args => args[0] is double a && args[1] is double b ? a.Equals(b) && double.IsNegative(a) == double.IsNegative(b) | double.IsNaN(a) : IsSame(args[0], args[1])),
             ("getOwnPropertySymbols", args => Arr(OwnSymbols(args[0]))), ("create", args => DefineAll(new JsObject().Above(args[0]), Arg(args, 1))),
             ("defineProperty", args => Define(Arg(args, 0), Str(Arg(args, 1)), Arg(args, 2))), ("defineProperties", args => DefineAll(Arg(args, 0), Arg(args, 1))),
             ("getOwnPropertyNames", args => Arr(OwnKeys(args[0]))), ("setPrototypeOf", args => { if (args[0] is JsObject item) { item.Above(Arg(args, 1)); } return args[0]; }
@@ -551,17 +648,17 @@ public static partial class Js
         ), ("ownKeys", args => Arr([.. OwnKeys(args[0]), .. OwnSymbols(args[0])])), ("has", args => In(args[1], args[0])), ("get", args => Get(args[0], args[1])), ("set", args => { if (args[0] is JsModule) { return F; } _ = Set(args[0], args[1], Arg(args, 2)); return T; }
         ), ("deleteProperty", args => args[0] is JsModule space && space.Fields.ContainsKey(Str(args[1])) ? F : Delete(args[0], args[1])), ("getPrototypeOf", args => Invoke(Global("Object"), "getPrototypeOf", args))),
         ["Math"] = (Table(("abs", args => Math.Abs(Exact(args[0]))), ("floor", args => Math.Floor(Exact(args[0]))), ("ceil", args => Math.Ceiling(Exact(args[0]))),
-            ("round", args => Math.Floor(Exact(args[0]) + 0.5)), ("trunc", args => Math.Truncate(Exact(args[0]))), ("sign", args => Exact(Arg(args, 0)) switch { > 0 => 1d, < 0 => -1d, double other => other }), ("sqrt", args => Math.Sqrt(Exact(args[0]))),
-            ("pow", args => Math.Pow(Exact(args[0]), Exact(args[1]))), ("sin", args => Math.Sin(Exact(args[0]))), ("cos", args => Math.Cos(Exact(args[0]))), ("tan", args => Math.Tan(Exact(args[0]))), ("asin", args => Math.Asin(Exact(args[0]))), ("acos", args => Math.Acos(Exact(args[0]))), ("atan", args => Math.Atan(Exact(args[0]))),
+            ("round", args => Round(Exact(args[0]))), ("trunc", args => Math.Truncate(Exact(args[0]))), ("sign", args => Exact(Arg(args, 0)) switch { > 0 => 1d, < 0 => -1d, double other => other }), ("sqrt", args => Math.Sqrt(Exact(args[0]))),
+            ("pow", args => Power(Exact(args[0]), Exact(args[1]))), ("sin", args => Math.Sin(Exact(args[0]))), ("cos", args => Math.Cos(Exact(args[0]))), ("tan", args => Math.Tan(Exact(args[0]))), ("asin", args => Math.Asin(Exact(args[0]))), ("acos", args => Math.Acos(Exact(args[0]))), ("atan", args => Math.Atan(Exact(args[0]))),
             ("sinh", args => Math.Sinh(Exact(args[0]))), ("cosh", args => Math.Cosh(Exact(args[0]))), ("tanh", args => Math.Tanh(Exact(args[0]))), ("exp", args => Math.Exp(Exact(args[0]))), ("log", args => Math.Log(Exact(args[0]))), ("log2", args => Math.Log2(Exact(args[0]))), ("log10", args => Math.Log10(Exact(args[0]))), ("log1p", args => double.LogP1(Exact(args[0]))), ("expm1", args => double.ExpM1(Exact(args[0]))),
             ("cbrt", args => Math.Cbrt(Exact(args[0]))), ("fround", args => (double)(float)Exact(args[0])), ("imul", args => (double)unchecked(Whole32(args[0]) * Whole32(args[1]))), ("clz32", args => (double)System.Numerics.BitOperations.LeadingZeroCount((uint)Whole32(args[0]))), ("atan2", args => Math.Atan2(Exact(args[0]), Exact(args[1]))),
             ("hypot", args => Math.Sqrt(args.Sum(item => Exact(item) * Exact(item)))), ("random", _ => Random.Shared.NextDouble()), ("max", args => args.Select(Exact).Aggregate(double.NegativeInfinity, Math.Max)), ("min", args => args.Select(Exact).Aggregate(double.PositiveInfinity, Math.Min)))).P("PI", Math.PI).P("E", Math.E).P("LN2", Math.Log(2)).P("LN10", Math.Log(10)).P("LOG2E", 1 / Math.Log(2)).P("LOG10E", 1 / Math.Log(10)).P("SQRT2", Math.Sqrt(2)).P("SQRT1_2", Math.Sqrt(0.5)),
         ["Number"] = Typed("Number", args => args.Length > 0 ? ToNumber(args[0]) : 0d, (Table(("isNaN", args => args[0] is double.NaN), ("isFinite", args => args[0] is double value && double.IsFinite(value)),
             ("isInteger", args => args[0] is double value && double.IsInteger(value)), ("isSafeInteger", args => args[0] is double value && double.IsInteger(value) && Math.Abs(value) <= 9007199254740991d), ("parseFloat", Decimal), ("parseInt", Whole))).P("MAX_SAFE_INTEGER", 9007199254740991d).P("MIN_SAFE_INTEGER", -9007199254740991d).P("EPSILON", double.BitIncrement(1) - 1).P("MAX_VALUE", double.MaxValue).P("MIN_VALUE", double.Epsilon).P("POSITIVE_INFINITY", double.PositiveInfinity).P("NEGATIVE_INFINITY", double.NegativeInfinity).P("NaN", double.NaN)),
-        ["String"] = Typed("String", args => args.Length == 0 ? "" : args[0] is JsSymbol symbol ? $"Symbol({symbol.Name})" : Str(args[0]), Table(("fromCharCode", args => string.Concat(args.Select(item => (char)ToNumber(item)))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))), ("raw", args => string.Concat(Each(Get(args[0], "raw")).SelectMany((part, index) => (string[])[Str(part), index + 1 < args.Length && index + 1 < Each(Get(args[0], "raw")).Count() ? Str(args[index + 1]) : ""]))))),
+        ["String"] = Typed("String", args => args.Length == 0 ? "" : args[0] is JsSymbol symbol ? $"Symbol({symbol.Name})" : Str(args[0]), Table(("fromCharCode", args => string.Concat(args.Select(item => unchecked((char)Int(item))))), ("fromCodePoint", args => string.Concat(args.Select(item => char.ConvertFromUtf32((int)ToNumber(item))))), ("raw", args => string.Concat(Each(Get(args[0], "raw")).SelectMany((part, index) => (string[])[Str(part), index + 1 < args.Length && index + 1 < Each(Get(args[0], "raw")).Count() ? Str(args[index + 1]) : ""]))))),
         ["Boolean"] = Typed("Boolean", args => True(Arg(args, 0)), null),
         ["Symbol"] = Typed("Symbol", args => new JsSymbol(args.Length > 0 ? Str(args[0]) : ""), Table(("for", args => JsSymbol.For(Str(args[0]))))).P("iterator", new JsSymbol("Symbol.iterator")).P("asyncIterator", new JsSymbol("Symbol.asyncIterator")).P("toStringTag", new JsSymbol("Symbol.toStringTag")).P("toPrimitive", new JsSymbol("Symbol.toPrimitive")).P("hasInstance", new JsSymbol("Symbol.hasInstance")),
-        ["JSON"] = Table(("stringify", Stringify), ("parse", args => Read(JsonElement.Parse(Str(args[0]))))),
+        ["JSON"] = Table(("stringify", Stringify), ("parse", args => Arg(args, 1) is JsFunction reviver ? Revive(new JsObject().P("", Parse(Str(Arg(args, 0)))), "", reviver) : Parse(Str(Arg(args, 0))))),
         ["parseInt"] = Fn("parseInt", Whole),
         ["parseFloat"] = Fn("parseFloat", Decimal),
         ["isNaN"] = Fn("isNaN", args => double.IsNaN(Exact(Arg(args, 0)))),
@@ -656,6 +753,7 @@ public static partial class Js
     {
         JsFunction? replacer = Arg(args, 1) as JsFunction;
         HashSet<string>? allowed = Arg(args, 1) is JsArray list ? [.. list.Items.Select(Str)] : null;
+        HashSet<object> open = new(ReferenceEqualityComparer.Instance);
         string indent = Arg(args, 2) switch { double size => new(' ', (int)Math.Clamp(size, 0, 10)), string text => text[..Math.Min(10, text.Length)], _ => "" };
         return Write(new JsObject().P("", Arg(args, 0)), "", Arg(args, 0), "") ?? Undefined;
 
@@ -668,6 +766,23 @@ public static partial class Js
 
             value = replacer is null ? value : replacer.Run(holder, [key, value]);
             string next = level + indent;
+            if (value is not JsObject or JsFunction)
+            {
+                return Text(value, next, level);
+            }
+
+            if (!open.Add(value))
+            {
+                throw Wrong("Converting circular structure to JSON");
+            }
+
+            string? text = Text(value, next, level);
+            _ = open.Remove(value);
+            return text;
+        }
+
+        string? Text(object? value, string next, string level)
+        {
             return (value is JsProxy { IsList: true } proxy ? proxy.Copy() : value) switch
             {
                 null => "null",
@@ -682,10 +797,35 @@ public static partial class Js
             };
         }
 
-        string Wrap(char open, char close, IEnumerable<string> parts, string level)
+        string Wrap(char first, char last, IEnumerable<string> parts, string level)
         {
             string[] all = [.. parts];
-            return all.Length == 0 || indent.Length == 0 ? open + string.Join(",", all) + close : $"{open}\n{level}{indent}{string.Join(",\n" + level + indent, all)}\n{level}{close}";
+            return all.Length == 0 || indent.Length == 0 ? first + string.Join(",", all) + last : $"{first}\n{level}{indent}{string.Join(",\n" + level + indent, all)}\n{level}{last}";
+        }
+    }
+    static object? Revive(JsObject holder, string key, JsFunction reviver)
+    {
+        object? value = holder.Read(key);
+        if (value is JsObject item)
+        {
+            foreach (string name in item.Names().ToArray())
+            {
+                object? made = Revive(item, name, reviver);
+                _ = made is JsUndefined ? Delete(item, name) : Set(item, name, made);
+            }
+        }
+
+        return reviver.Run(holder, [key, value]);
+    }
+    static object? Parse(string text)
+    {
+        try
+        {
+            return Read(JsonElement.Parse(text));
+        }
+        catch (JsonException error)
+        {
+            throw Thrown(NewError("SyntaxError", error.Message));
         }
     }
     public static object? Read(JsonElement value) => value.ValueKind switch

@@ -51,6 +51,8 @@ public sealed class JsHost
     readonly Dictionary<(int Id, string Type, string Target), int> removed = [];
     readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
     object? since;
+    JsOrigin? origin;
+    int originSerial;
     int turns;
     (int Turn, string Text) given;
     (string Type, string Path, string Args, bool IsStopped)? settled;
@@ -61,7 +63,7 @@ public sealed class JsHost
     TaskCompletionSource rendered = new();
     readonly List<(double Order, double Arrival, int Serial, TaskCompletionSource Turn)> waiting = [];
     bool isClicking;
-    readonly Dictionary<double, (double Due, Action Fire)> planned = [];
+    readonly Dictionary<double, (double Due, Action Fire, JsOrigin? Origin)> planned = [];
     double instant;
     bool isHandling;
     bool isFocusMoved;
@@ -149,7 +151,7 @@ public sealed class JsHost
         {
             moved = Environment.TickCount64;
             (operations, deferred) = ([], []);
-            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null);
+            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null, origin?.Pack());
             Between();
             return response;
         }
@@ -445,12 +447,41 @@ public sealed class JsHost
     internal Task SendAsync(string type, EventArgs args, Action body)
     {
         bool isOwn = isClicking && isHandling && type == "click" && args is MouseEventArgs { Detail: 0 };
-        return HandleAsync(args is not ChangeEventArgs { Value: string text } ? body : () => { given = (turns, text); body(); }, type, isOwn ? double.NegativeInfinity : double.PositiveInfinity, isOwn);
+        JsOrigin source = new(++originSerial, null, type, null, FactsOf(args));
+        return HandleAsync(args is not ChangeEventArgs { Value: string text } ? body : () => { given = (turns, text); body(); }, type, isOwn ? double.NegativeInfinity : double.PositiveInfinity, isOwn, source);
+    }
+
+    static object?[] FactsOf(EventArgs args) => args switch
+    {
+        KeyboardEventArgs item => ["key", item.Key, "code", item.Code],
+        MouseEventArgs item => ["clientX", item.ClientX, "clientY", item.ClientY, "button", (double)item.Button],
+        _ => []
+    };
+
+    JsOrigin? OriginFor(object? moment, int serial, JsOrigin? inherited)
+    {
+        if (moment is JsRemote remote)
+        {
+            return new(++originSerial, remote.Cache.GetValueOrDefault("arrival") as double?, null, null, []);
+        }
+
+        if (serial != 0)
+        {
+            if (inherited is not null)
+            {
+                inherited.Arrival ??= serial;
+                return inherited;
+            }
+
+            return new(++originSerial, serial, null, null, []);
+        }
+
+        return inherited;
     }
 
     static double Clock => Stopwatch.GetElapsedTime(0).TotalMilliseconds;
 
-    Action? TakeDue()
+    (Action Fire, JsOrigin? Origin)? TakeDue()
     {
         lock (timers)
         {
@@ -459,7 +490,7 @@ public sealed class JsHost
                 return null;
             }
 
-            (double id, (double due, Action fire)) = planned.MinBy(item => (item.Value.Due, item.Key));
+            (double id, (double due, Action fire, JsOrigin? sourceOrigin)) = planned.MinBy(item => (item.Value.Due, item.Key));
             if (due > waiting[0].Arrival || double.IsNegativeInfinity(waiting[0].Order) || (handled != 0 && waiting[0].Serial == handled))
             {
                 return null;
@@ -467,25 +498,27 @@ public sealed class JsHost
 
             _ = planned.Remove(id);
             instant = due;
-            return fire;
+            return (fire, sourceOrigin);
         }
     }
 
-    public async Task HandleAsync(Action body, object? moment = null, double order = double.PositiveInfinity, bool isAhead = false)
+    public Task HandleAsync(Action body, object? moment = null, double order = double.PositiveInfinity, bool isAhead = false) => HandleAsync(body, moment, order, isAhead, null);
+
+    async Task HandleAsync(Action body, object? moment, double order, bool isAhead, JsOrigin? inherited)
     {
         double arrival = Clock;
         int serial = moment is null ? 0 : Direct?.Invoke<int>("moment") ?? 0;
         if (isHandling && serial != 0 && serial == handled && IsReady && current is null)
         {
-            object? outer = since;
-            since = moment;
+            (object? outerSince, JsOrigin? outerOrigin) = (since, origin);
+            (since, origin) = (moment, OriginFor(moment, serial, inherited));
             try
             {
                 await RunAsync(Script(() => Guard(body)), true);
             }
             finally
             {
-                since = outer;
+                (since, origin) = (outerSince, outerOrigin);
             }
 
             return;
@@ -510,22 +543,24 @@ public sealed class JsHost
         handled = serial;
         turns++;
         since = moment;
+        origin = OriginFor(moment, serial, inherited);
         isFocusMoved = false;
         try
         {
             await RunAsync(Script(() => Guard(body)), moment is not null);
             await SettleAsync();
-            while (TakeDue() is { } fire)
+            while (TakeDue() is { } due)
             {
-                (handled, since, isFocusMoved) = (0, null, false);
+                (handled, since, isFocusMoved, origin) = (0, null, false, due.Origin);
                 turns++;
-                await RunAsync(Script(() => Guard(fire)));
+                await RunAsync(Script(() => Guard(due.Fire)));
                 await SettleAsync();
             }
         }
         finally
         {
             since = null;
+            origin = null;
             if (waiting.Count == 0)
             {
                 isHandling = false;
@@ -625,7 +660,7 @@ public sealed class JsHost
         operations = [];
         try
         {
-            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns, false, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null));
+            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns, false, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null, origin?.Pack()));
         }
         catch (JSDisconnectedException error)
         {
@@ -928,6 +963,11 @@ public sealed class JsHost
 
     public void Dispatch(string type, string path, JsFunction handler, JsEvent item)
     {
+        if (origin is { Arrival: null, Target: null } && item.Read("currentTarget") is JsRemote owner)
+        {
+            origin.Target = owner.Id;
+        }
+
         string args = JsonSerializer.Serialize(item.Args, item.Args.GetType());
         if (settled is { } last && last.Type == type && last.Args == args && last.Path.Length > path.Length && last.Path.StartsWith(path, StringComparison.Ordinal))
         {
@@ -950,7 +990,16 @@ public sealed class JsHost
         settled = !handler.IsStopping && (isStopped || item.Read("defaultPrevented") is true) ? (type, path, args, isStopped) : null;
     }
 
-    public JsRemote? LastEvent(string type, JsRemote? owner = null, params object?[] facts) => Request(new("event", owner?.Id ?? "", type, facts, true)) as JsRemote;
+    public JsRemote? LastEvent(string type, JsRemote? owner = null, params object?[] facts)
+    {
+        JsRemote? found = Request(new("event", owner?.Id ?? "", type, facts, true)) as JsRemote;
+        if (origin is { Arrival: null } && origin.Type == type && found?.Cache.GetValueOrDefault("arrival") is double arrived)
+        {
+            origin.Arrival = arrived;
+        }
+
+        return found;
+    }
 
     public object? Call(JsRemote target, string name, object?[] args)
     {
@@ -1156,6 +1205,7 @@ public sealed class JsHost
     double Delay(object? body, double? time, object?[] args, bool isAhead = false)
     {
         double id = ++serial;
+        JsOrigin? sourceOrigin = origin;
         TaskCompletionSource drawn = new(TaskCreationOptions.RunContinuationsAsynchronously);
         if (time is null && !isAhead)
         {
@@ -1176,7 +1226,7 @@ public sealed class JsHost
             timers[id] = source;
             if (!isAhead)
             {
-                planned[id] = ((isHandling ? instant : Clock) + Math.Max(shortDelay, time ?? frameTime), Fire);
+                planned[id] = ((isHandling ? instant : Clock) + Math.Max(shortDelay, time ?? frameTime), Fire, sourceOrigin);
             }
         }
 
@@ -1203,11 +1253,11 @@ public sealed class JsHost
                     }
 
                     Fire();
-                }, null, isAhead ? double.NegativeInfinity : double.MinValue, isAhead);
+                }, null, isAhead ? double.NegativeInfinity : double.MinValue, isAhead, sourceOrigin);
                 if (!frame.IsCompleted)
                 {
                     await frame;
-                    await HandleAsync(Fire, null, double.MinValue);
+                    await HandleAsync(Fire, null, double.MinValue, false, sourceOrigin);
                 }
             }
             catch (Exception error) when (error is OperationCanceledException or JSDisconnectedException or ObjectDisposedException)
@@ -1395,6 +1445,16 @@ public sealed class JsHost
     }
 
     sealed record Listener(int Id, int Order, JsFunction Function, bool IsOnce, HashSet<string> Seen);
+
+    sealed class JsOrigin(int id, double? arrival, string? type, string? target, object?[] facts)
+    {
+        public int Id { get; } = id;
+        public double? Arrival { get; set; } = arrival;
+        public string? Type { get; } = type;
+        public string? Target { get; set; } = target;
+        public object?[] Facts { get; } = facts;
+        public object Pack() => new { i = Id, a = Arrival, t = Type, h = Target, f = Facts };
+    }
 
     int IdOf(JsFunction function) => (int)functionIds.GetValue(function, _ => ++serial);
 

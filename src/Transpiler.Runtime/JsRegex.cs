@@ -8,7 +8,7 @@ namespace Transpiler.Runtime;
 public sealed class JsRegex(string source, string flags) : JsObject
 {
     const string word = "a-zA-Z0-9_";
-    static readonly ConcurrentDictionary<(string, string), Regex> known = new();
+    static readonly ConcurrentDictionary<(string, string), (Regex Value, Dictionary<string, int> Names)> known = new();
     static readonly Dictionary<string, string> categories = new() { ["Letter"] = "L", ["Mark"] = "M", ["Number"] = "N", ["Punctuation"] = "P", ["Symbol"] = "S", ["Separator"] = "Z", ["Uppercase_Letter"] = "Lu", ["Lowercase_Letter"] = "Ll", ["Decimal_Number"] = "Nd" };
 
     public string Source { get; } = source;
@@ -16,7 +16,9 @@ public sealed class JsRegex(string source, string flags) : JsObject
     public bool IsGlobal { get; } = flags.Contains('g');
     public bool IsSticky { get; } = flags.Contains('y');
     public double LastIndex { get; set; }
-    public Regex Value { get; } = Compile(source, flags);
+    readonly (Regex Value, Dictionary<string, int> Names) compiled = Compile(source, flags);
+    public Regex Value => compiled.Value;
+    public Dictionary<string, int> GroupNames => compiled.Names;
 
     public Match? Exec(string text)
     {
@@ -78,25 +80,56 @@ public sealed class JsRegex(string source, string flags) : JsObject
         }
     }
 
-    static Regex Compile(string source, string flags)
+    static (Regex, Dictionary<string, int>) Compile(string source, string flags)
     {
         if (known.Count > 1000)
         {
             known.Clear();
         }
 
-        return known.GetOrAdd((source, flags), _ => new(Convert(source, flags), RegexOptions.CultureInvariant | (flags.Contains('i') ? RegexOptions.IgnoreCase : 0) | (flags.Contains('m') ? RegexOptions.Multiline : 0)));
+        return known.GetOrAdd((source, flags), _ =>
+        {
+            Dictionary<string, int> names = NamesOf(source);
+            return (new(Convert(source, flags, names), RegexOptions.CultureInvariant | (flags.Contains('i') ? RegexOptions.IgnoreCase : 0) | (flags.Contains('m') ? RegexOptions.Multiline : 0)), names);
+        });
     }
 
-    static string Convert(string source, string flags)
+    static Dictionary<string, int> NamesOf(string source)
+    {
+        Dictionary<string, int> names = [];
+        int count = 0;
+        foreach (Match match in Regex.Matches(source, @"\\.|\[(?:\\.|[^\]\\])*\]|\((?:(?!\?)|\?<(?<name>[^=!>][^>]*)>)", RegexOptions.Singleline))
+        {
+            count += match.Value[0] == '(' ? 1 : 0;
+            if (match.Groups["name"].Success)
+            {
+                names[match.Groups["name"].Value] = count;
+            }
+        }
+
+        return names;
+    }
+
+    static string Convert(string source, string flags, Dictionary<string, int> names)
     {
         StringBuilder text = new();
+        int count = 0;
         bool isUnicode = flags.Contains('u') || flags.Contains('v');
         bool isInside = false;
         for (int index = 0; index < source.Length; index++)
         {
             char item = source[index];
-            if (item == '\\' && index + 1 < source.Length)
+            if (names.Count > 0 && !isInside && item == '(' && (index + 1 == source.Length || source[index + 1] != '?' || (source.AsSpan(index).StartsWith("(?<", StringComparison.Ordinal) && source[index + 3] is not ('=' or '!'))))
+            {
+                _ = text.Append("(?<").Append(++count).Append('>');
+                index = index + 1 < source.Length && source[index + 1] == '?' ? source.IndexOf('>', index) : index;
+            }
+            else if (names.Count > 0 && source.AsSpan(index).StartsWith("\\k<", StringComparison.Ordinal) && source.IndexOf('>', index) is var end and > 0 && names.TryGetValue(source[(index + 3)..end], out int number))
+            {
+                _ = text.Append("\\k<").Append(number).Append('>');
+                index = end;
+            }
+            else if (item == '\\' && index + 1 < source.Length)
             {
                 index = Escape(text, source, index + 1, isInside, isUnicode);
             }

@@ -29,6 +29,14 @@ Um arquivo CommonJS é carregado inteiro, na primeira vez em que é usado. Templ
 
 Ainda não há tradução para decorators nem para classes que estendem uma classe do navegador, como `HTMLElement`. Um recurso do React que o runtime não oferece, como `lazy`, aparece em `issues`. `startTransition` e `useDeferredValue` aplicam a mudança na hora, sem adiar a renderização.
 
+Os operadores, os textos, os números, as listas, o `JSON` e as expressões regulares seguem o JavaScript nos casos comparados com o Node em `script-translator.test.js`. Diferenças conhecidas:
+
+- Uma posição vazia de lista, como em `[, 1]` ou depois de `delete lista[0]`, vale `undefined` e é percorrida por `map`, `filter` e `Object.keys`.
+- `Object.freeze`, `Object.seal` e `Object.preventExtensions` devolvem o objeto sem bloquear mudanças, e `Object.isFrozen` responde `false`.
+- `Map.groupBy` e as operações entre conjuntos, como `union` e `intersection`, não existem e lançam `TypeError`.
+- `Math.cbrt`, `Math.expm1` e `Math.log1p` podem divergir nas últimas casas. Perto de zero, a diferença de `expm1` e `log1p` começa na nona casa significativa.
+- Em expressões regulares, um grupo repetido mantém a última captura feita, mesmo quando a repetição seguinte não passa por ele.
+
 Instruções soltas no topo de um módulo são executadas junto com a variável local que aparece primeiro nelas. As que não citam nenhuma variável do módulo são executadas quando a biblioteca é carregada na página.
 
 Os nomes do navegador aceitos vêm das definições que acompanham o TypeScript. Um nome global criado durante a execução é procurado em `window`.
@@ -49,6 +57,9 @@ As observações abaixo sobre conexão, latência e limite de renderizações pa
 
 - Efeitos, limpezas e `ref` seguem a ordem do React. A limpeza de um componente removido pode ocorrer antes das limpezas dos componentes que continuam na página.
 - `addEventListener`, temporizadores, observadores, `useSyncExternalStore`, `useImperativeHandle`, `Activity` e handlers de captura funcionam. Campos com `value` ou `checked` mantêm o que foi digitado enquanto o evento é processado. Cada tecla recebe o valor e a posição do cursor do momento em que foi pressionada, mesmo com conexão lenta.
+- Um `scrollIntoView` pedido por um evento antigo não desfaz uma rolagem mais nova do usuário, feita com a roda, o toque ou as teclas Page Up, Page Down, Home, End e Espaço. As outras áreas de rolagem do elemento, como a própria lista, continuam se movendo. Arrastar a barra de rolagem não conta como rolagem do usuário.
+- No Blazor Server, a preservação das letras digitadas não cobre campos de senha, campos numéricos nem respostas que chegam mais de 5 segundos depois da última edição.
+- No Blazor Server, uma animação curta pode terminar antes de a resposta do servidor chegar. Um listener de `animationend` adicionado com a animação já em andamento pode então perder o evento. Isso fica mais frequente com latência alta ou máquina carregada.
 - No Blazor Server, `preventDefault` e `stopPropagation` só têm ação no navegador quando o próprio handler os chama sempre, sem condição. Chamadas condicionais, como as que tratam uma tecla específica, chegam depois que o navegador já executou a ação padrão. Por isso, uma seta usada em um controle também pode rolar a página.
 - No Blazor WebAssembly, o handler roda dentro do próprio evento quando nenhum outro script está em execução, e o `preventDefault` condicional chega a tempo. Os listeners que recebem o mesmo evento rodam em sequência, sem esperar as renderizações do anterior. Se o host ainda estiver ocupado com outro evento, o navegador repete a última decisão daquela tecla naquele elemento. Isso vale só para as teclas que rolam a página: setas, Page Up, Page Down, Home e End. Fora de um campo que controla uma lista, a primeira tecla recebida com o host ocupado ainda pode rolar a página. `stopPropagation` condicional continua sem ação no navegador.
 - Componentes React de pacotes têm o parâmetro `ElementRef`, um `Action<ElementReference>` que recebe o elemento quando o original repassa `ref`. Na remoção, ele recebe uma referência vazia. A chamada não redesenha a página, como no `@ref` do Blazor. Parâmetros de objeto aceitam um `ElementReference` e o entregam ao script como elemento.
@@ -58,7 +69,7 @@ As observações abaixo sobre conexão, latência e limite de renderizações pa
 - `createPortal` coloca o conteúdo no elemento de destino. Os eventos sobem pela árvore do React, exceto `mouseenter` e `mouseleave`.
 - Se a renderização precisa consultar o navegador, o componente mantém o resultado anterior, espera a resposta e continua do mesmo ponto. Cada página mantém até 8 renderizações pausadas. Acima disso, ou quando um módulo ainda está carregando enquanto outro trabalho roda, a renderização recomeça.
 - Nos dois modos, o navegador segura a rolagem das setas para cima e para baixo em `input` e `button` com `role="combobox"` ou `aria-haspopup="listbox"`. Em `input` somente leitura com esses atributos, segura também a rolagem da tecla Espaço. Uma página sem nenhum efeito só carrega esse suporte na primeira interação, e a primeira tecla ainda pode rolar.
-- No MultiSelect do Mantine 9.9.3 em WebAssembly, o campo pode aparecer enquanto a montagem ainda está em andamento. Nesse intervalo, a primeira tecla Espaço pode levar alguns segundos para abrir a lista. Na busca editável, pressionar `PageDown` logo depois das setas pode deixar a página em uma posição diferente da observada no React. Em testes com várias listas, acompanhe a opção selecionada na lista associada ao campo em foco. Confira também a posição final da página após a rolagem.
+- No MultiSelect do Mantine 9.9.3 em WebAssembly, o campo pode aparecer enquanto a montagem ainda está em andamento. Nesse intervalo, a primeira tecla Espaço pode levar alguns segundos para abrir a lista. Em testes com várias listas, acompanhe a opção selecionada na lista associada ao campo em foco. Confira também a posição final da página após a rolagem.
 - Uma mudança de estado só chega à página depois que o handler ou o efeito que a fez termina, como no React. Até lá, o script lê a página anterior. No Blazor Server, `flushSync` pede a renderização na hora.
 - Eventos que chegam com o host ocupado esperam em uma fila. Antes do próximo, rodam os temporizadores que venceriam antes da chegada dele e os cliques feitos pelo próprio script. `nativeEvent` devolve o evento que está sendo tratado, e não o mais recente.
 - No Blazor Server, as leituras do navegador são agrupadas: uma consulta traz os outros valores que costumam ser lidos em seguida. Esses valores são descartados a cada alteração na página. No Blazor WebAssembly a chamada é local, e cada consulta traz só o que foi pedido.
