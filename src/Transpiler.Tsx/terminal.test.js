@@ -17,7 +17,7 @@ test("help lists every command and explains one of them", () => {
   for (const name of Object.keys(commands)) assert.match(visible, new RegExp(`^ +${name} `, "m"));
   assert.equal(cli("--help").stdout, list.stdout);
   const convert = cli("help", "convert").stdout;
-  for (const flag of ["--out", "--name", "--package", "--provider", "--select", "--strict", "--dry-run", "--no-js", "--watch", "--no-cache", "--strategy"]) assert.ok(convert.includes(flag), flag);
+  for (const flag of ["--out", "--name", "--package", "--provider", "--select", "--strict", "--dry-run", "--no-js", "--watch", "--no-cache", "--strategy", "--contract"]) assert.ok(convert.includes(flag), flag);
   const unknown = cli("help", "converter");
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /converter/);
@@ -92,4 +92,14 @@ test("a command reports its progress and its errors from another process", async
   const progress = progressLine({ stage: "translate", done: 5, total: 10 }, 3);
   assert.match(stripVTControlCharacters(progress), /Traduzindo.*█{10}░{10}.* 5 de 10 .*3s/);
   await assert.rejects(runCommand(["inspect", import.meta.dirname], { output, signal: AbortSignal.abort() }), /cancelado/);
+});
+
+test("analysis shows counts and blockers without claiming visual equivalence", () => {
+  const text = stripVTControlCharacters(show(["analyze", "ui"], {
+    totals: { exports: 2, complete: 1, blocked: 1 }, strategies: { native: 1, runtime: 0 },
+    diagnostics: [{ exportName: "Card", code: "unsupported-script", message: "WithStatement" }]
+  }));
+  assert.match(text, /1 de 2/);
+  assert.match(text, /Card.*unsupported-script/);
+  assert.match(text, /ainda não verificada/);
 });

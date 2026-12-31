@@ -2,12 +2,12 @@ import { planStrategies } from "./strategy.js";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describeChanges } from "./changes.js";
-import { build, licenseCodes, lockFile, outputFolder, runConversion, writeReportsAndLock } from "./library.js";
+import { scopeFromName } from "./mapping.js";
+import { build, conversionPlan, finishConversion, prepareConversion, runConversion, writeReportsAndLock } from "./library.js";
 import { gallery, notices, project } from "./library-files.js";
 import { readPackageTypes } from "./package-types.js";
 import { progress } from "./progress.js";
-import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
+import { digest } from "./promotion.js";
 import { allows } from "./resources.js";
 import { createTranslator } from "./script-translator.js";
 import { inspectCssResources } from "./styles.js";
@@ -62,6 +62,38 @@ function sharedParameters(models) {
     for (const item of names) bases.set(item, base);
   }
   return bases;
+}
+
+function packageLocations(files, library, converted, bases) {
+  const indexed = new Map();
+  function declarations(name) {
+    if (indexed.has(name)) return indexed.get(name);
+    const file = library + "Components/" + name + ".cs";
+    const positions = new Map();
+    for (const [index, line] of files.get(file).toString("utf8").split("\n").entries()) {
+      const match = /^(?:public sealed class |    \[Parameter\] public \S+ )(\w+)\s/.exec(line);
+      if (match) positions.set(match[1], { file, line: index + 1, column: match[0].length - match[1].length });
+    }
+    indexed.set(name, positions);
+    return positions;
+  }
+
+  const locations = [];
+  for (const { model } of converted) {
+    const component = model.name;
+    const base = bases.get(component);
+    const own = declarations(component);
+    if (model.span && own.has(component)) {
+      locations.push({ component, kind: "component", parameter: null, original: model.span, generated: own.get(component) });
+    }
+    for (const parameter of model.parameters) {
+      if (!parameter.span) continue;
+      const owner = base?.keys.has(signature(parameter)) ? declarations(base.name) : own;
+      const generated = owner.get(parameter.name);
+      if (generated) locations.push({ component, kind: "parameter", parameter: parameter.name, original: parameter.span, generated });
+    }
+  }
+  return locations;
 }
 
 function component(namespace, { name, parameters }, { script, defaults = [], base }) {
@@ -192,21 +224,18 @@ ${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ?
 `;
 }
 
-export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], strategy = "runtime", useCache = false, compile = build, contracts }) {
-  if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) fail("invalid-name", "The name must use PascalCase parts separated by dots.");
+export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], strategy = "runtime", useCache = false, analyzeOnly = false, compile = build, contracts }) {
+  const scope = scopeFromName(name);
   if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) fail("invalid-package", "The package name is not valid.");
   // "Name:property=export" gives the provider a value that the package exports.
   const [provider = null, settings = ""] = wrapper?.split(":") ?? [];
-  const root = realpathSync.native(folder);
-  const target = outputFolder(root, output);
-  if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
-  const isRecovered = !isPreview && recover(target);
+  const { root, target, isRecovered } = prepareConversion(folder, output, { analyzeOnly, isPreview });
   const options = { name, selection, strategy, isStrict, packageName, provider: wrapper, plugin };
   return runConversion({ root, target, options, compile, useCache: useCache && !isPreview && !isRecovered && !contracts },
-    context => generatePackage({ ...context, root, target, name, isStrict, isPreview, selection, strategy, isRecovered, packageName, plugin, provider, settings, contracts }));
+    context => generatePackage({ ...context, root, target, name, scope, isStrict, isPreview, selection, strategy, isRecovered, packageName, plugin, provider, settings, contracts }));
 }
 
-async function generatePackage({ compile, rules, tools, root, target, name, isStrict, isPreview, selection, strategy, isRecovered, packageName, plugin, provider, settings, contracts }) {
+async function generatePackage({ compile, rules, tools, root, target, name, scope, isStrict, isPreview, selection, strategy, isRecovered, packageName, plugin, provider, settings, contracts }) {
   const inside = path => {
     const real = realpathSync.native(path);
     const id = relative(root, real).split(sep).join("/");
@@ -227,7 +256,16 @@ async function generatePackage({ compile, rules, tools, root, target, name, isSt
   if (!declarations && !paths.length) fail("missing-types", "The package does not publish type declarations.");
   progress("read");
   const hasMain = declarations && existsSync(join(home, declarations));
-  const describeAll = entries => { const found = readPackageTypes(entries, contracts); return { ...found, components: new Map(found.exports.map(item => [item, found.describe(item)]).filter(([, item]) => item)) }; };
+  function locate(declaration) {
+    const node = declaration.name ?? declaration;
+    const file = node.getSourceFile();
+    const source = relative(root, file.fileName).split(sep).join("/");
+    if (source.startsWith("../") || isAbsolute(source)) return null;
+    const start = file.getLineAndCharacterOfPosition(node.getStart(file));
+    const end = file.getLineAndCharacterOfPosition(node.getEnd());
+    return { source, startLine: start.line + 1, startColumn: start.character + 1, endLine: end.line + 1, endColumn: end.character + 1 };
+  }
+  const describeAll = entries => { const found = readPackageTypes(entries, contracts); return { ...found, components: new Map(found.exports.map(item => [item, found.describe(item, locate)]).filter(([, item]) => item)) }; };
   let described = hasMain || !paths.length ? describeAll([{ file: join(home, declarations), spec: packageName }]) : null;
   if (!described?.components.size && paths.length) described = describeAll(paths);
   const { components } = described;
@@ -325,15 +363,12 @@ async function generatePackage({ compile, rules, tools, root, target, name, isSt
     for (const file of readdirSync(owner, { withFileTypes: true }).filter(item => !item.isDirectory()).map(item => item.name).filter(item => /^(?:licen[cs]e|copying|notice)(?:\.|$)/i.test(item))) texts.push({ path: inside(join(owner, file)), text: readFileSync(join(owner, file), "utf8") });
   }
 
-  const scope = name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-").replaceAll(".", "-").toLowerCase();
   const complete = results.filter(item => item.conversion === "complete").length;
   const conversion = { schemaVersion: 1, library: { name, namespace: name + ".Components", scope, source: manifest.name, version: manifest.version },
     totals: { exports: results.length, complete, blocked: results.length - complete }, omitted: [...components.keys()].filter(item => !wanted.includes(item)),
     isDistributable: !diagnostics.length, exports: results, diagnostics };
-  const summary = { ...(isRecovered ? { isRecovered } : {}), totals: conversion.totals, omitted: conversion.omitted, isDistributable: conversion.isDistributable, exports: results };
-  const isPartial = complete < results.length || diagnostics.some(item => !licenseCodes.has(item.code));
-  const exitCode = isPartial ? 2 : 0;
-  if (!converted.length || isStrict && isPartial) return { exitCode: 2, isPromoted: false, ...summary, diagnostics };
+  const plan = conversionPlan(conversion, { isRecovered, isStrict, target });
+  if (plan.result) return plan.result;
 
   const files = new Map();
   const write = (path, content) => files.set(path, Buffer.from(content.replaceAll("\r\n", "\n")));
@@ -357,24 +392,10 @@ async function generatePackage({ compile, rules, tools, root, target, name, isSt
       modules: modules.map(({ file, id }) => ({ path: id, sha256: digest(readFileSync(file)) })) },
     tools, rules,
     contract: { components: Object.fromEntries(converted.map(({ model }) => [model.name, model.parameters.map(item => ({ name: item.name, kind: item.kind, isRequired: item.isRequired, default: null }))])), tokens: {} }
-  });
+  }, packageLocations(files, library, converted, bases));
 
-  const plan = planPromotion(target, files, lockFile);
   const everything = modules.map(({ id }) => id);
-  summary.changes = { ...describeChanges(readManifest(target, lockFile), lock, new Map(converted.map(({ model }) => [model.name, everything])), new Set()),
-    files: { added: plan.added, changed: plan.changed.map(item => isPreview ? item : item.path), removed: plan.stale } };
-  if (plan.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: plan.conflicts };
-  const lost = results.filter(item => item.conversion === "blocked" && plan.stale.includes(`${library}Components/${item.export}.cs`));
-  if (lost.length) return { exitCode: 2, isPromoted: false, ...summary, diagnostics: [...diagnostics, ...lost.map(item => ({ code: "previous-version-kept", source: item.export,
-    message: "The current library has this component and the new conversion does not. Fix it, or select the exports to keep." }))] };
-  if (isPreview) return { exitCode, isPromoted: false, ...summary, diagnostics };
-  if (plan.isUnchanged) return { exitCode, isPromoted: true, ...summary, removed: [], diagnostics };
-  progress("compile");
-  const failures = compile(files);
-  progress("save");
-  if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
-  const again = planPromotion(target, files, lockFile);
-  if (again.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: again.conflicts };
-  promote(target, files, again.stale, lockFile);
-  return { exitCode, isPromoted: true, ...summary, removed: again.stale, diagnostics };
+  const exportSources = new Map(converted.map(({ model }) => [model.name, everything]));
+  return finishConversion({ target, files, manifest: lock, exportSources, styles: new Set(), isPreview, compile,
+    componentFile: item => `${library}Components/${item.export}.cs` }, plan);
 }

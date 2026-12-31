@@ -4,9 +4,11 @@ import { analyzeBindings, readExpression } from "./reader.js";
 import { optimizeSource } from "./optimizer.js";
 import { inventory } from "./inventory.js";
 import { readReactComponents } from "./react-reader.js";
+import { collectDiagnostics, summarizeDiagnostics } from "./diagnostics.js";
 import { readStrategy } from "./strategy.js";
 import { watchLibrary } from "./watch.js";
 import { convertLibrary } from "./library.js";
+import { loadContracts } from "./package-contracts.js";
 import { convertPackage } from "./package-library.js";
 import { convertResources } from "./resources.js";
 import { collectClasses, convertStyles } from "./styles.js";
@@ -46,7 +48,7 @@ function conversionError(error) {
   return { exitCode: 1, isPromoted: false, diagnostics: [{ code: error.code ?? "invalid-input", message: error.message }] };
 }
 
-function conversion(folder, args) {
+function conversion(folder, args, analyzeOnly = false) {
   const isScriptAllowed = !args.includes("--no-js");
   const isStrict = args.includes("--strict");
   const isPreview = args.includes("--dry-run");
@@ -54,17 +56,19 @@ function conversion(folder, args) {
   const selection = flags.filter((_, i) => flags[i - 1] === "--select" && i % 2);
   const rest = flags.filter((_, i) => flags[i - i % 2] !== "--select");
   const options = Object.fromEntries(Array.from({ length: rest.length / 2 }, (_, i) => rest.slice(i * 2, i * 2 + 2)));
-  const known = ["--out", "--name", "--strategy", ...(options["--package"] ? ["--package", "--provider", "--plugin"] : [])];
-  if (!folder || flags.length % 2 || selection.some(name => !name) || rest.length !== Object.keys(options).length * 2 || !options["--out"] || !options["--name"] ||
+  const known = [...(analyzeOnly ? [] : ["--out", "--name"]), "--strategy", ...(options["--package"] ? ["--package", "--provider", "--plugin", "--contract"] : [])];
+  if (!folder || flags.length % 2 || selection.some(name => !name) || rest.length !== Object.keys(options).length * 2 ||
+    (analyzeOnly ? args.some(arg => ["--watch", "--dry-run", "--strict", "--no-cache"].includes(arg)) : !options["--out"] || !options["--name"]) ||
     Object.entries(options).some(([key, value]) => !known.includes(key) || !value) || (options["--package"] && !isScriptAllowed)) {
-    throw Object.assign(new Error("Usage: convert <folder> --out <folder> --name <Name> [--package name [--provider Name[:property=export]] [--plugin module#export]] [--select name] [--strategy auto|native|hybrid|runtime] [--watch] [--no-cache] [--strict] [--dry-run] [--no-js]"), { code: "option", line: 1, column: 1 });
+    throw Object.assign(new Error(analyzeOnly ? "Usage: analyze <folder> [--package name] [--select name] [--strategy mode]" : "Usage: convert <folder> --out <folder> --name <Name> [--package name [--provider Name[:property=export]] [--plugin module#export] [--contract file.mjs]] [--select name] [--strategy auto|native|hybrid|runtime] [--watch] [--no-cache] [--strict] [--dry-run] [--no-js]"), { code: "option", line: 1, column: 1 });
   }
   const packageName = options["--package"];
   const strategy = readStrategy(options["--strategy"], { isPackage: Boolean(packageName) });
   const output = options["--out"];
-  const common = { output, name: options["--name"], isStrict, isPreview, selection, strategy, useCache: !args.includes("--no-cache") };
+  const common = { output, analyzeOnly, name: analyzeOnly ? "RazorizeAnalysis" : options["--name"], isStrict, isPreview, selection, strategy, useCache: !args.includes("--no-cache") };
   const convertOnce = packageName
-    ? () => convertPackage(folder, { ...common, packageName, provider: options["--provider"], plugin: options["--plugin"] })
+    ? async () => convertPackage(folder, { ...common, packageName, provider: options["--provider"], plugin: options["--plugin"],
+      contracts: options["--contract"] ? await loadContracts(options["--contract"]) : undefined })
     : () => convertLibrary(folder, { ...common, isScriptAllowed });
   return { convertOnce, packageName, output };
 }
@@ -108,6 +112,18 @@ async function run([mode, folder, ...args]) {
       process.exitCode = 1;
       return { diagnostics: [{ code: error.code ?? "invalid-input" }] };
     }
+  }
+  if (mode === "analyze") {
+    const { convertOnce } = conversion(folder, args, true);
+    const result = await convertOnce().catch(conversionError);
+    process.exitCode = result.exitCode;
+    const diagnostics = collectDiagnostics(result);
+    const strategies = { native: 0, runtime: 0 };
+    for (const item of result.exports ?? []) if (item.strategy) strategies[item.strategy]++;
+    const { totals, exports, omitted } = result;
+    return { schemaVersion: 1, totals, exports, omitted, strategies, verification: "not-run",
+      coverage: totals?.exports ? totals.complete / totals.exports : null,
+      diagnostics, summary: summarizeDiagnostics(diagnostics) };
   }
   if (mode === "convert") {
     const { convertOnce } = conversion(folder, args);

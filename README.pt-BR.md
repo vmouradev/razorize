@@ -230,11 +230,16 @@ Execute `razorize` sem argumentos para abrir o terminal interativo. Use `--json`
 | Comando | Função |
 | --- | --- |
 | `razorize inspect <pasta>` | Inventaria módulos e exportações. |
+| `razorize analyze <pasta>` | Mostra quais componentes podem ser convertidos e por que os demais foram bloqueados. |
 | `razorize convert <pasta> --out <destino> --name <Nome>` | Gera uma biblioteca com nome em PascalCase. Separe as pastas de origem e destino. |
 | `razorize verify <biblioteca> --plan <arquivo> --out <destino>` | Compara a biblioteca com a referência. Adicione `--strict` para sinalizar reprovações no código de saída. |
 | `razorize fetch` | Obtém um commit Git, uma versão npm ou um arquivo offline. Consulte `razorize help fetch`. |
 | `razorize resources <pasta> --scope <nome>` | Inspeciona estilos, imagens, fontes e licenças. |
 | `razorize help [comando]` · `razorize version` | Exibe a ajuda ou a versão instalada. |
+
+### Análise de compatibilidade
+
+Use `razorize analyze ./app --package @mantine/core --select Badge --json` para verificar uma exportação ou `razorize analyze ./ui` para analisar código-fonte. A análise não gera nem compila a biblioteca. O campo `coverage` mede a fração das exportações analisadas que o transpilador aceita e vale `null` quando não há exportações avaliadas. A equivalência visual continua pendente. O código de saída é 0 para análise completa sem bloqueios de conversão, 2 para conversão parcial e 1 para erro.
 
 ### Conversão de pacotes
 
@@ -248,6 +253,7 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `convert` | Efeito |
 | --- | --- |
 | `--package <nome>` | Localiza o pacote instalado na pasta de entrada. |
+| `--contract <arquivo.mjs>` | Acrescenta um contrato local de componentes aos contratos padrão de `--package`. |
 | `--provider` · `--plugin` | Informa um provedor React ou plugin Vue, como `ChakraProvider:value=defaultSystem` ou `primevue#Config`. |
 | `--select` | Repita uma vez por componente. Omita para considerar todos os candidatos. |
 | `--strict` | Impede a gravação de uma conversão parcial. |
@@ -260,6 +266,28 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 Com `--strategy auto`, pastas só aceitam construções React cobertas pelos testes de equivalência nativa. Pacotes continuam no runtime. A opção `hybrid` usa o emissor disponível em cada fluxo e ainda não mistura os dois na mesma biblioteca. Consulte `strategy` e `strategyReasons` em `reports/conversion.json`. Execute `verify` para avaliar o seu componente.
 
 **Códigos de saída da conversão** — `0` completa, `1` erro, `2` incompleta. Uma conversão parcial pode gravar os componentes aceitos. Confira `isPromoted` para saber se o destino contém o resultado solicitado.
+
+#### Contratos locais de pacotes
+
+Use apenas arquivos de confiança. `--contract` executa o módulo no processo Node com as permissões do usuário, inclusive em `--dry-run`. O caminho é relativo ao diretório de trabalho. O cache de conversão fica desativado e alterações no módulo exigem reiniciar `--watch`. A opção `--plugin` continua destinada aos plugins Vue.
+
+Para reconhecer uma função `Score(props)` que retorna um número, salve o exemplo em `numeric.mjs`. Retorne `null` para ignorar uma exportação. Se dois contratos reconhecerem a mesma exportação, a conversão falha com `ambiguous-component`.
+
+```js
+export const apiVersion = 1;
+export default ({ checker }) => ({
+  match(name, type) {
+    const [signature] = type.getCallSignatures();
+    if (name !== "Score" || !signature || checker.typeToString(signature.getReturnType()) !== "number") return null;
+    const [props] = signature.getParameters();
+    return props ? { props: checker.getTypeOfSymbol(props) } : null;
+  }
+});
+```
+
+```sh
+razorize convert ./app --package scores --contract ./numeric.mjs --out ./scores --name ScoreUI
+```
 
 **A verificação tem códigos próprios.** Com `verify --strict`, um roteiro aprovado retorna `0`, um roteiro sem aprovação e sem itens com falha retorna `2` e um item com falha leva ao retorno `3`. Consulte as medições em `verification.json` na pasta indicada em `verify --out`.
 
@@ -282,6 +310,8 @@ generated/
 ```
 
 O arquivo `reports/mapping.json` relaciona as exportações e propriedades originais aos componentes, arquivos e parâmetros gerados. O arquivo `reports/diagnostics.sarif` reúne os diagnósticos da conversão em SARIF 2.1.0.
+
+Em `reports/mapping.json`, cada entrada de `locations` relaciona o intervalo `original` ao ponto `generated`. Linhas e colunas começam em 1 e as colunas contam unidades UTF-16. Para Razor, o mapa cobre os nós de markup de primeiro nível, parâmetros, estados booleanos e identificadores de instância. Para pacotes, cobre classes e propriedades com declaração TypeScript identificável, inclusive propriedades herdadas de uma classe gerada compartilhada. O mapa não atribui uma origem individual a cada expressão aninhada ou instrução do runtime.
 
 O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe componentes `.cs`, `Scripts/Library.cs`, `Runtime/` e `wwwroot/script-bridge.js`. Para estilos e recursos estáticos, consulte o README gerado. O arquivo de controle registra informações sobre origem, ferramentas e saída para conversões posteriores.
 

@@ -230,11 +230,16 @@ Run `razorize` without arguments for the interactive terminal. Help text is in P
 | Command | Purpose |
 | --- | --- |
 | `razorize inspect <folder>` | Inventory source modules and exports. |
+| `razorize analyze <folder>` | Report which components can be converted and why others were blocked. |
 | `razorize convert <folder> --out <dir> --name <Name>` | Build a library with a PascalCase project name. Keep input and output directories separate. |
 | `razorize verify <library> --plan <file> --out <dir>` | Compare the library against a reference. Add `--strict` to propagate verification failures to the exit code. |
 | `razorize fetch` | Retrieve a pinned Git commit, npm version or offline archive. See `razorize help fetch`. |
 | `razorize resources <folder> --scope <name>` | Inspect styles, images, fonts and licenses. |
 | `razorize help [command]` · `razorize version` | Show usage or the installed version. |
+
+### Compatibility analysis
+
+Use `razorize analyze ./app --package @mantine/core --select Badge --json` to check one export or `razorize analyze ./ui` for source code. Analysis skips library generation and compilation. The `coverage` field is the fraction of analyzed exports accepted by the transpiler, or `null` when no exports were assessed. Visual equivalence remains unverified. Exit codes are 0 for complete analysis without conversion blockers, 2 for incomplete conversion and 1 for errors.
 
 ### Package conversion
 
@@ -248,6 +253,7 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `convert` | Effect |
 | --- | --- |
 | `--package <name>` | Resolve the installed package from the input folder. |
+| `--contract <file.mjs>` | Add a local component contract to the built-in `--package` contracts. |
 | `--provider` · `--plugin` | Supply a React wrapper or Vue plugin, such as `ChakraProvider:value=defaultSystem` or `primevue#Config`. |
 | `--select` | Repeat once per export. Omit to consider all candidates. |
 | `--strict` | Prevent a partial conversion from being written. |
@@ -260,6 +266,28 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 With `--strategy auto`, folders only accept React constructs covered by native equivalence tests. Packages still use the runtime. The `hybrid` option uses the available backend for each input and does not yet mix backends within a library. See `strategy` and `strategyReasons` in `reports/conversion.json`. Run `verify` to evaluate your component.
 
 **Conversion exit codes** — `0` complete, `1` error, `2` incomplete. A partial conversion can write supported components. Check `isPromoted` to see whether the destination holds the requested result.
+
+#### Local package contracts
+
+Use only trusted files. `--contract` executes the module in Node with your user permissions, even during `--dry-run`. Paths are relative to the working directory. Conversion caching is disabled and changes to the module require restarting `--watch`. The separate `--plugin` option still configures Vue plugins.
+
+To recognize a function `Score(props)` that returns a number, save the example as `numeric.mjs`. Return `null` to skip an export. If two contracts recognize the same export, conversion fails with `ambiguous-component`.
+
+```js
+export const apiVersion = 1;
+export default ({ checker }) => ({
+  match(name, type) {
+    const [signature] = type.getCallSignatures();
+    if (name !== "Score" || !signature || checker.typeToString(signature.getReturnType()) !== "number") return null;
+    const [props] = signature.getParameters();
+    return props ? { props: checker.getTypeOfSymbol(props) } : null;
+  }
+});
+```
+
+```sh
+razorize convert ./app --package scores --contract ./numeric.mjs --out ./scores --name ScoreUI
+```
 
 **Verification has its own exit codes.** With `verify --strict`, an approved plan returns `0`, an unapproved plan without failed items returns `2`, and a failed item returns `3`. Check `verification.json` in the directory passed to `verify --out` for the measured results.
 
@@ -282,6 +310,8 @@ generated/
 ```
 
 `reports/mapping.json` maps original exports and properties to generated components, files and parameters. `reports/diagnostics.sarif` lists conversion diagnostics in SARIF 2.1.0 format.
+
+In `reports/mapping.json`, each `locations` entry links an `original` span to a `generated` position. Lines and columns start at 1. Columns count UTF-16 code units. Razor mappings cover top-level markup nodes, parameters, boolean states and instance identifiers. Package mappings cover classes and properties with identifiable TypeScript declarations, including properties inherited from a shared generated class. Nested expressions and runtime instructions do not have individual mappings.
 
 The quick start produces this layout. Package mode generates `.cs` components, `Scripts/Library.cs`, `Runtime/` and `wwwroot/script-bridge.js`. For styles and static assets, follow the generated README. The lock file records source, tooling and output information for subsequent conversions.
 

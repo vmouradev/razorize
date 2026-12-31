@@ -16,10 +16,19 @@ export const commands = {
     usage: "convert <pasta> --out <pasta> --name <Nome> [opções]",
     options: [["--out <pasta>", "Onde salvar a biblioteca gerada"], ["--name <Nome>", "Nome do projeto Blazor, como MinhaUI"], ["--package <pacote>", "Converte um pacote npm instalado na pasta"],
       ["--provider <Nome>", "Componente que envolve os demais, usado com --package. Aceita um valor do pacote: ChakraProvider:value=defaultSystem"], ["--plugin <modulo#nome>", "Plugin que um pacote de Vue pede, por exemplo primevue#Config"], ["--select <Nome>", "Converte só este componente. Pode ser repetido"],
+      ["--contract <arquivo.mjs>", "Executa um contrato local de confiança para --package, inclusive em simulações"],
       ["--watch", "Reconverte ao salvar. Com --json, emite uma linha por tentativa"], ["--no-cache", "Desativa a leitura e gravação do cache"],
       ["--strategy <modo>", "auto, native, hybrid ou runtime. Pastas emitem Razor e pacotes usam o runtime"],
       ["--strict", "Só salva se tudo for convertido"], ["--dry-run", "Mostra o que mudaria, sem salvar"], ["--no-js", "Não gera JavaScript. Não vale com --package"]],
     examples: ["convert ./minha-biblioteca --out ./saida --name MinhaUI", "convert ./meu-projeto --package @mantine/core --provider MantineProvider --out ./saida --name MantineUI"]
+  },
+  analyze: {
+    summary: "Avalia a compatibilidade sem gerar uma biblioteca",
+    usage: "analyze <pasta> [opções]",
+    options: [["--package <pacote>", "Analisa um pacote instalado"], ["--select <Nome>", "Limita as exportações, pode ser repetido"],
+      ["--strategy <modo>", "auto, native, hybrid ou runtime"], ["--no-js", "Desativa JavaScript na análise da pasta"],
+      ["--provider <Nome>", "Provedor React"], ["--plugin <modulo#nome>", "Plugin Vue"], ["--contract <arquivo.mjs>", "Executa um contrato local de confiança"]],
+    examples: ["analyze ./ui", "analyze ./app --package @mantine/core --select Badge --json"]
   },
   inspect: {
     summary: "Mostra o que existe em uma biblioteca",
@@ -91,6 +100,13 @@ function describe({ code, message, reason, detail, source, origin, line }) {
 const notes = diagnostics => diagnostics?.length ? ["", warn(plural(diagnostics.length, "aviso", "avisos")), ...some(diagnostics, describe)] : [];
 
 const views = {
+  analyze({ totals, strategies, diagnostics }) {
+    if (!totals) return [bad("Análise interrompida"), ...some(diagnostics, describe)];
+    return [(totals.blocked ? warn : good)(`Compatíveis: ${totals.complete} de ${totals.exports}`),
+      `Razor nativo: ${strategies.native}  Runtime: ${strategies.runtime}  Bloqueados: ${totals.blocked}`,
+      ...some(diagnostics, item => [item.exportName, describe(item)].filter(Boolean).join("  ")),
+      "Equivalência visual e comportamental ainda não verificada."];
+  },
   convert(result, args) {
     if (!result.totals) return [bad("Nada foi convertido"), ...some(result.diagnostics ?? [], describe)];
     const { exports: total, complete } = result.totals;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -483,4 +483,44 @@ test("watch streams every conversion and recovers after an invalid input", { tim
   const second = JSON.parse((await lines.next()).value);
   assert.equal(second.exitCode, 0, JSON.stringify(second));
   assert.deepEqual(readdirSync(output), []);
+});
+
+test("maps original TSX lines to emitted markup and the public parameter", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"ui","main":"index.tsx","license":"MIT"}',
+    "index.tsx": 'import { useState } from "react";\nexport function Greeting({ title }: {\n  title: string;\n}) {\n  const [open, setOpen] = useState(false);\n  return <button onClick={() => setOpen(!open)} hidden={open}>{title}</button>;\n}'
+  });
+  const output = folder(t);
+  const result = await convertLibrary(source, { output, name: "Demo", compile: approve });
+  assert.equal(result.exitCode, 0, JSON.stringify(result));
+  const { locations } = JSON.parse(readFileSync(join(output, "reports/mapping.json"), "utf8"));
+  const markup = locations.find(item => item.kind === "markup");
+  const parameter = locations.find(item => item.kind === "parameter");
+  const content = readFileSync(join(output, "src/Demo/Components/Greeting.razor"), "utf8").split("\n");
+  assert.equal(markup.original.source, "index.tsx");
+  assert.equal(markup.original.startLine, 6);
+  assert.equal(content[markup.generated.line - 1].slice(markup.generated.column - 1, markup.generated.column + 6), "<button");
+  assert.equal(parameter.original.startLine, 3);
+  const state = locations.find(item => item.kind === "state");
+  assert.equal(state.original.startLine, 5);
+  assert.ok(content[state.generated.line - 1].slice(state.generated.column - 1).startsWith("__state0;"));
+  assert.equal(parameter.generated.file, "src/Demo/Components/Greeting.razor");
+  assert.ok(content[parameter.generated.line - 1].slice(parameter.generated.column - 1).startsWith("Title {"));
+});
+
+test("analyze reports blocked source exports without a destination or build", t => {
+  const source = folder(t, {
+    "package.json": '{"name":"sample","main":"index.tsx","license":"MIT"}',
+    "index.tsx": 'export function Good(){return <p>ok</p>} export function Missing(){return <Other/>}'
+  });
+  const before = tree(source);
+  const run = spawnSync(process.execPath, [cli, "analyze", source, "--json"], { encoding: "utf8" });
+  assert.equal(run.status, 2, run.stdout + run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.deepEqual(report.totals, { exports: 2, complete: 1, blocked: 1 });
+  assert.deepEqual(report.strategies, { native: 1, runtime: 0 });
+  assert.equal(report.coverage, 0.5);
+  assert.ok(report.diagnostics.some(item => item.exportName === "Missing"));
+  assert.equal(report.verification, "not-run");
+  assert.deepEqual(tree(source), before);
 });

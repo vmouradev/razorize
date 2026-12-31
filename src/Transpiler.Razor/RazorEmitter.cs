@@ -40,7 +40,7 @@ public static class RazorEmitter
                 var content = writer.Write(component, options.Namespace);
                 if (issues.Count == 0)
                 {
-                    file = new RazorFile(name + ".razor", content);
+                    file = new RazorFile(name + ".razor", content) { Locations = writer.Locations.AsReadOnly() };
                 }
             }
 

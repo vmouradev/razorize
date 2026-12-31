@@ -9,10 +9,13 @@ public enum RazorConversionStatus
     Blocked
 }
 
+public sealed record RazorLocation(string Kind, string? Parameter, SourceSpan Original, int Offset);
+
 public sealed record RazorFile
 {
     public string RelativePath { get; }
     public string Content { get; }
+    public IReadOnlyList<RazorLocation> Locations { get; init; } = [];
 
     public RazorFile(string relativePath, string content)
     {

@@ -62,7 +62,7 @@ export function readPackageTypes(input, contracts = defaultContracts) {
     return { flag: "flag-event", number: "number-event", text: "text-event" }[kindOf(argument, adapter)] ?? "value-event";
   }
 
-  function describe(name) {
+  function describe(name, locate) {
     const symbol = exports.get(name);
     if (!symbol || !/^[A-Z]/.test(name)) return null;
     const type = checker.getTypeOfSymbol(target(symbol));
@@ -91,6 +91,7 @@ export function readPackageTypes(input, contracts = defaultContracts) {
       const kind = isOpenContent ? "content" : adapter.hasStyle && property.name === "style" ? "style" : (/^on[A-Z]/.test(property.name) && eventKind(value, adapter)) || kindOf(value, adapter);
       const isNumeric = kind === "text-number" || kind === "text-value" && parts(value).some(item => has(item, ts.TypeFlags.NumberLike));
       add(property.name, kind === "text-number" ? "text" : kind, { isNumeric, label: adapter.rename?.(property.name), isRequired: !(property.flags & ts.SymbolFlags.Optional) && !defaults?.getProperty(property.name) });
+      if (locate && declarations.length === 1) parameters.at(-1).span = locate(declarations[0]);
     }
     if (isPolymorphic) add("component", "text");
     if (isPolymorphic && !used.has("childcontent")) add("children", "content");
@@ -100,7 +101,8 @@ export function readPackageTypes(input, contracts = defaultContracts) {
       const bound = parameters.find(own => own.source === item.source.slice(9));
       if (bound) Object.assign(item, { kind: "value-event", binds: bound.kind });
     }
-    return { name, parameters, ...(adapter.mount ? { mount: adapter.mount } : {}) };
+    const declaration = target(symbol).valueDeclaration;
+    return { name, parameters, ...(locate && declaration ? { span: locate(declaration) } : {}), ...(adapter.mount ? { mount: adapter.mount } : {}) };
   }
 
   const bindings = [...new Set(adapters.flatMap(adapter => adapter.bindings ?? []))];
