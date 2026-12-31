@@ -307,3 +307,86 @@ test("grouped exports and packages split by path keep every component", async t 
   assert.equal(split.exitCode, 0, JSON.stringify(split.diagnostics));
   assert.deepEqual(split.exports.map(item => item.export), ["Button", "Field", "OtherButton"]);
 });
+
+test("package CSS rejects missing declared stylesheets in strict preview", async t => {
+  const compile = () => { throw new Error("must not build"); };
+  const preview = (input, options) => convertPackage(input, { ...options, provider: null, selection: ["Tab"], isStrict: true, isPreview: true, compile });
+
+  {
+    const { input, options } = workspace(t);
+    rmSync(join(input, "node_modules/@acme/ui/styles.css"));
+    const missing = await preview(input, options);
+    assert.equal(missing.exitCode, 2, JSON.stringify(missing));
+    assert.equal(missing.isPromoted, false);
+    assert.equal(missing.isDistributable, false);
+    assert.ok(missing.diagnostics.some(item => item.code === "unresolved-resource"), JSON.stringify(missing.diagnostics));
+  }
+
+  {
+    const { input, options } = workspace(t);
+    const pkgPath = join(input, "node_modules/@acme/ui/package.json");
+    const manifest = JSON.parse(readFileSync(pkgPath, "utf8"));
+    delete manifest.exports["./styles.css"];
+    manifest.style = "./missing.css";
+    writeFileSync(pkgPath, JSON.stringify(manifest));
+    const missingField = await preview(input, options);
+    assert.equal(missingField.exitCode, 2, JSON.stringify(missingField));
+    assert.equal(missingField.isDistributable, false);
+    assert.ok(missingField.diagnostics.some(item => item.code === "unresolved-resource"), JSON.stringify(missingField.diagnostics));
+  }
+
+  {
+    const { input, options } = workspace(t);
+    const pkgPath = join(input, "node_modules/@acme/ui/package.json");
+    const manifest = JSON.parse(readFileSync(pkgPath, "utf8"));
+    manifest.exports["./styles.css"] = "../outside.css";
+    writeFileSync(pkgPath, JSON.stringify(manifest));
+    const outside = await preview(input, options);
+    assert.equal(outside.exitCode, 2, JSON.stringify(outside));
+    assert.equal(outside.isDistributable, false);
+    assert.ok(outside.diagnostics.some(item => item.code === "outside-root"), JSON.stringify(outside.diagnostics));
+  }
+});
+
+test("package CSS accepts fragments, data URIs, comments and string literals while rejecting real imports and URLs in strict preview", async t => {
+  const compile = () => { throw new Error("must not build"); };
+  const preview = (input, options) => convertPackage(input, { ...options, provider: null, selection: ["Tab"], isStrict: true, isPreview: true, compile });
+
+  {
+    const { input, options } = workspace(t);
+    const cssPath = join(input, "node_modules/@acme/ui/styles.css");
+    writeFileSync(cssPath, `/* @import "./ignored.css"; background: url(./ignored.png); */
+.tab {
+  mask: url(#mask);
+  clip-path: url("#mask");
+  filter: url('#mask');
+  mask-image: url( #mask );
+  background-image: /* url(./commented.png) */ url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>"), url('data:image/png;base64,AA=='), url(data:image/gif;base64,R0lGODlhAQABAAAAACw=);
+  content: "url(./literal.png) @import './literal.css'";
+}
+`);
+    const safe = await preview(input, options);
+    assert.equal(safe.exitCode, 0, JSON.stringify(safe.diagnostics));
+    assert.equal(safe.isDistributable, true);
+    assert.deepEqual(safe.diagnostics, []);
+  }
+
+  const rejectedCases = [
+    ["\n.tab { background: url(./icon.png); }", "unresolved-resource", 2],
+    ["\n.tab { background: url(\"https://cdn.example.com/icon.png\"); }", "external-url", 2],
+    ["\n.tab { background: image-set(\"icon.png\" 1x, url(\"data:image/png;base64,AA==\") 2x); }", "unresolved-resource", 2],
+    ["\n@import \"./tokens.css\";", "unresolved-resource", 2],
+    ["\n@import url(\"https://cdn.example.com/tokens.css\");", "external-url", 2],
+    ["\n.tab { color: red", "invalid-css", 2]
+  ];
+  for (const [css, expectedCode, expectedLine] of rejectedCases) {
+    const { input, options } = workspace(t);
+    writeFileSync(join(input, "node_modules/@acme/ui/styles.css"), css);
+    const rejected = await preview(input, options);
+    assert.equal(rejected.exitCode, 2, `${css} => ${JSON.stringify(rejected)}`);
+    assert.equal(rejected.isPromoted, false);
+    assert.equal(rejected.isDistributable, false);
+    assert.ok(rejected.diagnostics.some(item => item.code === expectedCode && item.line === expectedLine),
+      `${css} => ${JSON.stringify(rejected.diagnostics)}`);
+  }
+});

@@ -264,6 +264,10 @@ const all = list => list.map(run => run());
 const moduleConst = 1;
 const { moduleField } = { moduleField: 1 };
 export const exact = {
+  stringPositions: () => [-Infinity, -3, -1, 0, 1.9, 3, Infinity, NaN, undefined].map(i =>
+    ["abc".startsWith("c", i), "abc".endsWith("ab", i), "abc".includes("a", i), "abc".indexOf("a", i), "abc".lastIndexOf("c", i), "abc".slice(i)]),
+  fixedDecimals: () => [2.55, 1.005, -2.5, -0, -0.001, 1e-30, 1e20, 1e21, NaN, Infinity].map(n =>
+    [n.toFixed(0), n.toFixed(1), n.toFixed(2), n.toFixed(100)]),
   loopControl: () => { const out = []; for (let i = 0; i < 3; i++) out.push(i); return out; },
   loopRewritten: () => { const runs = []; for (let i = 0; i < 3; i++) { runs.push(() => i); for (i of [i + 1]); } return all(runs); },
   loopChanged: () => { const runs = []; for (let i = 0; i < 6; i++) { runs.push(() => i); i += 1; runs.push(() => i); } return all(runs); },
