@@ -40,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-For a pinned install, use `npm install -g razorize@0.3.2`. To install a local archive, run `npm install -g ./razorize-0.3.2.tgz`. Remove either install with `npm uninstall -g razorize`.
+For a pinned install, use `npm install -g razorize@0.4.0`. To install a local archive, run `npm install -g ./razorize-0.4.0.tgz`. Remove either install with `npm uninstall -g razorize`.
 
 ## Quick start
 
@@ -318,6 +318,8 @@ In `reports/mapping.json`, each `locations` entry links an `original` span to a 
 The quick start produces this layout. Package mode generates `.cs` components, `Scripts/Library.cs`, `Runtime/` and `wwwroot/script-bridge.js`. For styles and static assets, follow the generated README. The lock file records source, tooling and output information for subsequent conversions.
 
 ## Roadmap
+
+Known limitations and the plans to fix them are in the [open issues](https://github.com/vmouradev/razorize/issues).
 
 **Proposed work for discussion.** Extend interaction plans to more composite components, publish reproducible performance baselines and measure render queue latency across concurrent circuits. These are proposals without release dates.
 
