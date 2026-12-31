@@ -317,16 +317,6 @@ In `reports/mapping.json`, each `locations` entry links an `original` span to a 
 
 The quick start produces this layout. Package mode generates `.cs` components, `Scripts/Library.cs`, `Runtime/` and `wwwroot/script-bridge.js`. For styles and static assets, follow the generated README. The lock file records source, tooling and output information for subsequent conversions.
 
-## Current limitations
-
-- On Blazor WebAssembly, the browser suite covers React packages in Chromium with a published .NET 10 app. WebAssembly threads have not been checked. On Blazor Server, the suite was also run in the Firefox and WebKit builds from Playwright. In both, a zero-delay timer and an animation frame requested almost together can run in a different order than in React. WebAssembly has not been checked in them. `razorize verify` and the generated gallery run on Blazor Server.
-- Source readers implement subsets of each framework. The package translator has gaps such as decorators and classes extending browser types like `HTMLElement`. The tagline uses “web components” broadly. Custom Elements are not a supported package contract.
-- On Blazor Server, round trips affect pointer input and layout reads. A conditional `preventDefault` may arrive after the browser performs its default action. On Blazor WebAssembly it arrives in time unless the runtime is still busy with an earlier event. On both hosts, the browser itself keeps the page still when an arrow key is pressed in a `combobox` or `listbox` field.
-- On Blazor Server, a key still on its way when a timer expires on the server can act after that timer, in a different order than in the browser. This is more likely with high latency or a busy server.
-- On Blazor Server, pressing Space as soon as a read-only `combobox` appears, while the page is still starting, can occasionally scroll the page.
-- React Aria collections, such as `ComboBox` and `ListBox`, render into a DOM written in JavaScript and are not supported.
-- On Blazor Server, once eight renders are paused in a [host](src/Transpiler.Runtime/JsHost.cs), further work queues before the render body starts. This can delay display under load.
-
 ## Roadmap
 
 **Proposed work for discussion.** Extend interaction plans to more composite components, publish reproducible performance baselines and measure render queue latency across concurrent circuits. These are proposals without release dates.

@@ -317,16 +317,6 @@ Em `reports/mapping.json`, cada entrada de `locations` relaciona o intervalo `or
 
 O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe componentes `.cs`, `Scripts/Library.cs`, `Runtime/` e `wwwroot/script-bridge.js`. Para estilos e recursos estáticos, consulte o README gerado. O arquivo de controle registra informações sobre origem, ferramentas e saída para conversões posteriores.
 
-## Limitações atuais
-
-- No Blazor WebAssembly, a suíte de navegador cobre pacotes React no Chromium com um aplicativo .NET 10 publicado. Threads do WebAssembly não foram verificadas. No Blazor Server, a suíte também foi executada no Firefox e no WebKit do Playwright. Nos dois, um temporizador sem espera e um quadro de animação pedidos quase juntos podem ocorrer em ordem diferente da do React. O WebAssembly não foi verificado neles. O `razorize verify` e a galeria gerada usam o Blazor Server.
-- Cada leitor cobre um subconjunto do framework. O tradutor de pacotes tem lacunas como decorators e classes derivadas de tipos do navegador, como `HTMLElement`. A expressão “web components” da capa tem sentido amplo. Custom Elements não têm contrato de pacote implementado.
-- No Blazor Server, a comunicação com o servidor afeta eventos de ponteiro e leituras de layout. Um `preventDefault` condicional pode chegar após a ação padrão do navegador. No Blazor WebAssembly ele chega a tempo, exceto quando o runtime ainda está ocupado com um evento anterior. Nos dois modos, o próprio navegador mantém a página parada quando uma seta é pressionada em um campo `combobox` ou `listbox`.
-- No Blazor Server, uma tecla ainda a caminho quando um temporizador vence no servidor pode agir depois dele, em ordem diferente da do navegador. Isso é mais provável com latência alta ou servidor ocupado.
-- No Blazor Server, pressionar Espaço assim que um `combobox` somente leitura aparece, enquanto a página ainda inicia, pode ocasionalmente rolar a página.
-- As coleções do React Aria, como `ComboBox` e `ListBox`, são desenhadas em um DOM escrito em JavaScript e não têm suporte.
-- No Blazor Server, quando oito renderizações estão pausadas em um [host](src/Transpiler.Runtime/JsHost.cs), as próximas entram na fila antes de iniciar o corpo do componente. Isso pode atrasar a exibição sob carga.
-
 ## Próximos passos
 
 **Propostas para discussão.** Ampliar os roteiros de interação para mais componentes compostos, publicar medições de desempenho reproduzíveis e medir a latência da fila de renderização em circuitos concorrentes. As propostas ainda não têm versão definida.
