@@ -709,7 +709,7 @@ export function App() {
       await page.waitForTimeout(100);
       const current = await read();
       if (current.docTop === previous.docTop && current.listTop === previous.listTop) {
-        if (++same >= 2) return current;
+        if (++same >= 6) return current;
       } else {
         same = 0;
         previous = current;
