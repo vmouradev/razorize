@@ -276,12 +276,14 @@ test("translated effects, refs and events act on the browser like the original",
   await distant.waitForFunction(() => document.querySelector("#ticks")?.textContent === "3", null, { timeout: 20000 });
   await distant.waitForTimeout(1000);
   const rail = await distant.locator("#trilho").boundingBox();
-  await distant.mouse.move(rail.x + 10, rail.y + 5);
-  await distant.mouse.down();
-  await distant.mouse.move(rail.x + 60, rail.y + 5, { steps: 3 });
-  await distant.mouse.up();
-  await distant.waitForFunction(() => document.querySelector("#posicao").textContent === "60", null, { timeout: 8000 }).catch(() => {});
-  assert.equal(await distant.textContent("#posicao"), "60", "A drag that ends before the server answers must stop where the pointer was released");
+  for (const end of ["60", "110", "40", "90", "30"]) {
+    await distant.mouse.move(rail.x + 10, rail.y + 5);
+    await distant.mouse.down();
+    await distant.mouse.move(rail.x + Number(end), rail.y + 5, { steps: 3 });
+    await distant.mouse.up();
+    await distant.waitForFunction(value => document.querySelector("#posicao").textContent === value, end, { timeout: 8000 }).catch(() => {});
+    assert.equal(await distant.textContent("#posicao"), end, "A drag that ends before the runtime answers must stop where the pointer was released");
+  }
   for (const stay of [90, 110, 130]) {
     await distant.hover("#dica");
     await distant.waitForTimeout(stay);
@@ -599,7 +601,12 @@ export const App = () => {
     await page.waitForSelector("#field");
     await page.waitForTimeout(1500);
     await page.focus("#field");
-    for (const key of ["ArrowDown", "Enter", "ArrowDown", "ArrowDown", "Enter"]) { await page.keyboard.press(key); await page.waitForTimeout(20); }
+    for (const key of ["ArrowDown", "Enter", "ArrowDown", "ArrowDown", "Enter"]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(20);
+      // On a busy machine the next key can reach the React page before its own timer.
+      if (url === react) await page.evaluate(() => new Promise(done => setTimeout(done, 5)));
+    }
     await page.waitForFunction(() => document.querySelector("output").textContent.length >= 3, null, { timeout: 15000 }).catch(() => {});
     await page.waitForTimeout(1000);
     seen.push([await page.textContent("output"), await page.evaluate(() => scrollY)]);

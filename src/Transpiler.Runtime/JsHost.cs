@@ -552,12 +552,19 @@ public sealed class JsHost
         }
     }
 
-    async Task CatchUpAsync(Func<(double Order, (double Due, double Time, double Id) Limit, int Serial)?> next)
+    async Task CatchUpAsync(Func<(double Order, (double Due, double Time, double Id) Limit, int Serial)?> next, bool isPrompt = false)
     {
         while (TakeDue(next()) is { } due)
         {
-            (handled, since, isFocusMoved, origin) = (0, null, false, due.Origin);
+            (since, isFocusMoved, origin) = (null, false, due.Origin);
             turns++;
+            if (isPrompt)
+            {
+                await RunAsync(Script(() => Guard(due.Fire)), true);
+                continue;
+            }
+
+            handled = 0;
             await RunAsync(Script(() => Guard(due.Fire)));
             await SettleAsync();
         }
@@ -612,10 +619,11 @@ public sealed class JsHost
         activeScheduleEvent = scheduleEvent;
         try
         {
-            if (timer is not null || (moment is not null && !IsDirect))
+            if (timer is not null || moment is not null)
             {
-                handled = 0;
-                await CatchUpAsync(() => (order, timer ?? (arrival, double.PositiveInfinity, 0), serial));
+                bool isPrompt = IsDirect && moment is not null;
+                handled = isPrompt ? handled : 0;
+                await CatchUpAsync(() => (order, timer ?? (arrival, double.PositiveInfinity, 0), serial), isPrompt);
             }
 
             instant = reached;
