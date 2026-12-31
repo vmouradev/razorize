@@ -49,6 +49,7 @@ const editLimit = 50;
 const editLifetime = 5000;
 const edits = new Map();
 const unedited = new Map();
+const pendingEdits = new WeakMap();
 const seen = new Map();
 const managed = new WeakSet();
 const asked = new WeakSet();
@@ -65,9 +66,37 @@ function forgetEditsLater(element) {
 window.addEventListener("beforeinput", event => {
   const element = event.target;
   if (!isManaged(element)) return;
+  const attempt = {};
+  const descriptor = Object.getOwnPropertyDescriptor(event, "preventDefault");
+  const preventDefault = event.preventDefault;
+  const discard = () => {
+    if (pendingEdits.get(element) === attempt) {
+      unedited.delete(element);
+      pendingEdits.delete(element);
+    }
+  };
+  const restore = () => {
+    try {
+      if (Object.getOwnPropertyDescriptor(event, "preventDefault")?.value !== cancel) return;
+      if (descriptor) Object.defineProperty(event, "preventDefault", descriptor);
+      else delete event.preventDefault;
+    } catch {}
+  };
+  function cancel(...args) {
+    const result = Reflect.apply(preventDefault, this, args);
+    if (event.defaultPrevented) {
+      discard();
+      restore();
+    }
+    return result;
+  }
+  pendingEdits.set(element, attempt);
   unedited.set(element, textOf(element));
-  // The edit happens in this same task, unless it is refused.
-  setTimeout(() => unedited.delete(element));
+  try {
+    Object.defineProperty(event, "preventDefault", { configurable: true, writable: true, value: cancel });
+  } catch {}
+  if (event.defaultPrevented) discard();
+  setTimeout(() => { discard(); restore(); });
 }, true);
 // The first item is the text before the edits.
 window.addEventListener("input", event => {
@@ -77,6 +106,7 @@ window.addEventListener("input", event => {
   let known = edits.get(element) ?? [];
   if (before && known.at(-1)?.value !== before.value) known = [before];
   unedited.delete(element);
+  pendingEdits.delete(element);
   edits.set(element, [...known.slice(-editLimit), { event, typed: element.value, ...textOf(element) }]);
   forgetEditsLater(element);
 }, true);
@@ -329,7 +359,7 @@ function pack(value) {
   if (Array.isArray(value)) return { a: value.map(pack) };
   if ([NodeList, HTMLCollection, window.TouchList, DOMRectList].some(type => type && value instanceof type)) return { a: [...value].map(pack), l: 1 };
   if (value instanceof DOMRectReadOnly) return plain(value, ["x", "y", "width", "height", "top", "right", "bottom", "left"]);
-  if (value instanceof Touch) return plain(value, ["identifier", "clientX", "clientY", "pageX", "pageY", "screenX", "screenY"]);
+  if (window.Touch && value instanceof Touch) return plain(value, ["identifier", "clientX", "clientY", "pageX", "pageY", "screenX", "screenY"]);
   if (value instanceof ResizeObserverEntry) return plain(value, ["target", "contentRect", "borderBoxSize", "contentBoxSize"]);
   if (value instanceof ResizeObserverSize) return plain(value, ["blockSize", "inlineSize"]);
   if (value instanceof IntersectionObserverEntry) return plain(value, ["target", "isIntersecting", "intersectionRatio", "boundingClientRect"]);
@@ -337,6 +367,7 @@ function pack(value) {
   if (value instanceof Event) return packEvent(value);
   if (value instanceof Date) return { d: Number.isNaN(value.getTime()) ? null : value.getTime() };
   if (value instanceof Node) return { h: idOf(value), k: kinds(value), c: { nodeType: value.nodeType, nodeName: value.nodeName, ...(value.tagName ? { tagName: value.tagName, ...(value.shadowRoot ? {} : { shadowRoot: null }) } : {}) } };
+  if (window.Animation && value instanceof Animation) return { h: idOf(value), k: kinds(value), f: { playState: value.playState, pending: value.pending, startTime: pack(value.startTime), currentTime: pack(value.currentTime), playbackRate: pack(value.playbackRate) } };
   const prototype = Object.getPrototypeOf(value);
   return prototype === null || prototype === Object.prototype ? plain(value, Object.keys(value)) : { h: idOf(value), k: kinds(value) };
 }

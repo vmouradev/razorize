@@ -319,9 +319,10 @@ The quick start produces this layout. Package mode generates `.cs` components, `
 
 ## Current limitations
 
-- On Blazor WebAssembly, the browser suite covers React packages in Chromium with a published .NET 10 app. WebAssembly threads and other browsers have not been checked. `razorize verify` and the generated gallery run on Blazor Server.
+- On Blazor WebAssembly, the browser suite covers React packages in Chromium with a published .NET 10 app. WebAssembly threads have not been checked. On Blazor Server, the suite was also run in the Firefox and WebKit builds from Playwright. In both, a zero-delay timer and an animation frame requested almost together can run in a different order than in React. WebAssembly has not been checked in them. `razorize verify` and the generated gallery run on Blazor Server.
 - Source readers implement subsets of each framework. The package translator has gaps such as decorators and classes extending browser types like `HTMLElement`. The tagline uses “web components” broadly. Custom Elements are not a supported package contract.
 - On Blazor Server, round trips affect pointer input and layout reads. A conditional `preventDefault` may arrive after the browser performs its default action. On Blazor WebAssembly it arrives in time unless the runtime is still busy with an earlier event. On both hosts, the browser itself keeps the page still when an arrow key is pressed in a `combobox` or `listbox` field.
+- On Blazor Server, a key pressed a few milliseconds after another can act on the previous list item, especially while the server is busy.
 - React Aria collections, such as `ComboBox` and `ListBox`, render into a DOM written in JavaScript and are not supported.
 - On Blazor Server, once eight renders are paused in a [host](src/Transpiler.Runtime/JsHost.cs), further work queues before the render body starts. This can delay display under load.
 

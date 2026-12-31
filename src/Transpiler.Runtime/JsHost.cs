@@ -1529,6 +1529,14 @@ public sealed class JsHost
             }
         }
 
+        if (value.TryGetProperty("f", out JsonElement fresh))
+        {
+            foreach (JsonProperty field in fresh.EnumerateObject())
+            {
+                reads.Store(remote, "get\0" + field.Name, Unpack(field.Value, null));
+            }
+        }
+
         return remote;
     }
 }
