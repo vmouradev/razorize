@@ -32,6 +32,7 @@ if (import.meta.main) {
   const onlySvelte = process.argv.includes("--svelte-only");
   const technologies = onlySvelte ? ["svelte"] : ["html", "react", "vue", "svelte"];
   const concurrency = Number(process.argv.find(arg => arg.startsWith("--concurrency="))?.split("=")[1] ?? 1);
+  if (![1, 2, 4].includes(concurrency)) throw new Error("Proof concurrency must be 1, 2 or 4.");
   const root = join(import.meta.dirname, onlySvelte ? "../artifacts/svelte-proof" : "../artifacts/proofs");
   await rm(root, { recursive: true, force: true });
   await mkdir(root, { recursive: true });

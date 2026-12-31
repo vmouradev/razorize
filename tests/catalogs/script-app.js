@@ -4,13 +4,18 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { build } from "esbuild";
-import { chromium } from "playwright";
+import { chromium, firefox, webkit } from "playwright";
 import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js";
 
 const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
 export const isWasm = process.env.BLAZOR_HOST === "wasm";
 // BROWSER_CHANNEL runs the suite on an installed browser, such as "msedge".
-const launch = () => chromium.launch({ channel: process.env.BROWSER_CHANNEL });
+const launch = () => {
+  const name = process.env.BROWSER_ENGINE ?? "chromium";
+  const engine = new Map([["chromium", chromium], ["firefox", firefox], ["webkit", webkit]]).get(name);
+  if (!engine) throw new Error(`Unknown BROWSER_ENGINE '${name}'.`);
+  return engine.launch(name === "chromium" ? { channel: process.env.BROWSER_CHANNEL } : {});
+};
 const hosts = {
   App: id => `public sealed class Host : JsComponent
 {

@@ -812,8 +812,8 @@ export function connect(host, events) {
     },
     recall: () => { const event = window.event; if (event?.cancelable && scrolling.test(event.code) && event.composedPath().some(node => decisions.has(decisionOf(event.type, event.code, idOf(node))))) event.preventDefault(); },
     frame: () => new Promise(done => {
-      const late = setTimeout(done, 1000);
-      requestAnimationFrame(() => { clearTimeout(late); done(); });
+      const frame = requestAnimationFrame(timestamp => { clearTimeout(late); done(timestamp); });
+      const late = setTimeout(() => { cancelAnimationFrame(frame); done(null); }, 1000);
     }),
     run: (operations, turn, isDirect, since, text, origin) => {
       if (turn !== current) {

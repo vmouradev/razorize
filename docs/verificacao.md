@@ -91,6 +91,37 @@ Ele verifica a ausência de símbolos de depuração, analisa uma entrada TSX e
 compila duas bibliotecas, uma em Razor nativo e outra a partir de um pacote
 React com o runtime. A instalação pode baixar dependências do npm.
 
+## Diagnóstico de falhas nas provas
+
+O runner `node proofs/run.js --quick`, executado em `tests/catalogs`, converte
+uma tecnologia por vez. Use `--concurrency=2` ou `--concurrency=4` para
+aumentar o paralelismo. A execução serial reduz o throughput e facilita
+comparações em máquinas com pouca CPU disponível. `--svelte-only` limita a
+execução às cinco provas Svelte.
+
+Cada processo preserva `stdout.log`, `stderr.log` e `process.json` na pasta
+de artefatos da fase. O diagnóstico registra duração, código, sinal, limite
+de buffer e motivo da falha. JSON inválido, timeout e saída inesperada
+reprovam a execução. A conversão parcial com código 2 continua parcial.
+A verificação estrita exige aprovação e código zero.
+
+Os testes de protocolo estão em `proofs/command.test.js` e fazem parte do
+`npm test` de `src/Transpiler.Tsx`. Eles exercitam falhas de subprocesso
+independentemente do compilador Svelte. A causa da queda Svelte isolada
+anterior não foi estabelecida.
+
+O compilador está fixado em Svelte 5.64.0. As regressões em
+`src/Transpiler.Tsx/svelte-compiler.test.js` verificam que um `bind:group`
+inválido produz diagnóstico com posição e que um escape CSS fora de faixa
+não encerra a compilação com `RangeError`. Ambos falhavam em 5.63.0.
+Em 5.63.1, apenas o primeiro caso passou. Isso comprova essas duas
+correções específicas, sem atribuir ao upgrade a solução da queda anterior.
+
+Para testar o descarte de edições canceladas nos três motores, execute
+`npm run test:bridge` em `tests/catalogs`. Consulte o
+[contrato de descarte](input-cancellation.md), incluindo os caminhos que
+limpam o texto na próxima tarefa.
+
 ## Validação de motion e equivalência visual nos catálogos
 
 A validação quadro a quadro (`tests/catalogs/motion.test.js`) e a equivalência visual (`tests/catalogs/comparison/run.js` e `tests/catalogs/proofs/run.js --quick`) foram executadas no Chromium Headless Shell `159.0.8154.6` (Node `26.15.1`, .NET `11.0.101`).
