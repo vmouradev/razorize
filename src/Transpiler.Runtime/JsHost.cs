@@ -91,6 +91,7 @@ public sealed class JsHost
     readonly ConcurrentDictionary<string, JsonElement> results = new();
     const int resultLimit = 5000;
     const double shortDelay = 5;
+    static readonly HashSet<string> gestures = ["keydown", "pointerdown"];
     const double frameTime = 16;
     const long stillLimit = 1000;
     const long renderLimit = 30000;
@@ -565,7 +566,9 @@ public sealed class JsHost
 
     async Task HandleAsync(Action body, object? moment, double order, bool isAhead, JsOrigin? inherited, (double Due, double Time, double Id)? timer = null)
     {
-        double arrival = Clock;
+        double reached = Clock;
+        string? type = moment as string ?? (moment as JsRemote)?.Cache.GetValueOrDefault("type") as string;
+        double arrival = type is not null && gestures.Contains(type) ? reached + shortDelay : reached;
         int serial = moment is null ? 0 : Direct?.Invoke<int>("moment") ?? 0;
         int scheduleEvent = Interlocked.Increment(ref scheduleSequence);
         TraceSchedule("EventArrived", eventId: scheduleEvent);
@@ -614,7 +617,7 @@ public sealed class JsHost
                 await CatchUpAsync(() => (order, timer ?? (arrival, double.PositiveInfinity, 0), serial));
             }
 
-            instant = arrival;
+            instant = reached;
             isClicking &= isAhead;
             handled = serial;
             turns++;

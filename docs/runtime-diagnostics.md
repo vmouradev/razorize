@@ -49,6 +49,10 @@ o timer executa sem o quadro.
 Os timers vencidos executam pelo prazo e, no empate, pela ordem em que foram
 pedidos. O .NET não garante essa ordem entre tarefas que vencem juntas.
 
+Antes de um `keydown` ou `pointerdown`, executam também os timers que vencem
+em até 5 ms. No navegador, a pausa entre dois gestos já teria dado tempo a eles,
+mas pela rede os dois podem chegar juntos ao servidor.
+
 Use `BROWSER_ENGINE=firefox` ou `BROWSER_ENGINE=webkit` para mudar o motor.
 O padrão é Chromium. `BROWSER_CHANNEL=msedge` escolhe o Edge instalado apenas
 nesse motor. `BLAZOR_HOST=wasm` seleciona o aplicativo WebAssembly.

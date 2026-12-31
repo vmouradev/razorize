@@ -133,3 +133,30 @@ test("keyboard order and causal timer/frame chains match React without assuming 
     for (const [key, value] of Object.entries(item)) if (!["Host", "Stage"].includes(key)) assert.ok(value === null || typeof value === "number", key);
   }
 });
+
+test("keys that reach the server together still run the timers asked between them", { timeout: 180000 }, async t => {
+  const { address, browser, output } = await openApp(t, "keys-together", source);
+  for (let round = 0; round < 3; round++) {
+    const page = await browser.newPage();
+    const held = [];
+    let isHolding = false, release = () => {};
+    await page.routeWebSocket(/_blazor/, socket => {
+      const server = socket.connectToServer();
+      socket.onMessage(message => { if (isHolding) held.push(message); else server.send(message); });
+      release = () => { isHolding = false; for (const message of held.splice(0)) server.send(message); };
+    });
+    await page.goto(address);
+    await page.waitForSelector('body[data-ready="yes"]');
+    await page.click("#timer");
+    await page.waitForFunction(() => document.getElementById("mode").textContent === "timer");
+    await page.focus("#field");
+    await page.waitForTimeout(300);
+    isHolding = true;
+    for (const key of ["ArrowDown", "Enter", "ArrowDown", "ArrowDown", "Enter"]) { await page.keyboard.press(key); await page.waitForTimeout(20); }
+    release();
+    await page.waitForFunction(() => document.getElementById("step").textContent === "3", null, { timeout: 10000 });
+    await page.waitForTimeout(500);
+    assert.equal(await page.textContent("#picked"), "0,1", output().slice(-1500));
+    await page.close();
+  }
+});
