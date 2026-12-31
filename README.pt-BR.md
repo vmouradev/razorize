@@ -323,6 +323,7 @@ O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe 
 - Cada leitor cobre um subconjunto do framework. O tradutor de pacotes tem lacunas como decorators e classes derivadas de tipos do navegador, como `HTMLElement`. A expressão “web components” da capa tem sentido amplo. Custom Elements não têm contrato de pacote implementado.
 - No Blazor Server, a comunicação com o servidor afeta eventos de ponteiro e leituras de layout. Um `preventDefault` condicional pode chegar após a ação padrão do navegador. No Blazor WebAssembly ele chega a tempo, exceto quando o runtime ainda está ocupado com um evento anterior. Nos dois modos, o próprio navegador mantém a página parada quando uma seta é pressionada em um campo `combobox` ou `listbox`.
 - No Blazor Server, uma tecla ainda a caminho quando um temporizador vence no servidor pode agir depois dele, em ordem diferente da do navegador. Isso é mais provável com latência alta ou servidor ocupado.
+- No Blazor Server, pressionar Espaço assim que um `combobox` somente leitura aparece, enquanto a página ainda inicia, pode ocasionalmente rolar a página.
 - As coleções do React Aria, como `ComboBox` e `ListBox`, são desenhadas em um DOM escrito em JavaScript e não têm suporte.
 - No Blazor Server, quando oito renderizações estão pausadas em um [host](src/Transpiler.Runtime/JsHost.cs), as próximas entram na fila antes de iniciar o corpo do componente. Isso pode atrasar a exibição sob carga.
 

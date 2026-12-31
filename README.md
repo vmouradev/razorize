@@ -323,6 +323,7 @@ The quick start produces this layout. Package mode generates `.cs` components, `
 - Source readers implement subsets of each framework. The package translator has gaps such as decorators and classes extending browser types like `HTMLElement`. The tagline uses “web components” broadly. Custom Elements are not a supported package contract.
 - On Blazor Server, round trips affect pointer input and layout reads. A conditional `preventDefault` may arrive after the browser performs its default action. On Blazor WebAssembly it arrives in time unless the runtime is still busy with an earlier event. On both hosts, the browser itself keeps the page still when an arrow key is pressed in a `combobox` or `listbox` field.
 - On Blazor Server, a key still on its way when a timer expires on the server can act after that timer, in a different order than in the browser. This is more likely with high latency or a busy server.
+- On Blazor Server, pressing Space as soon as a read-only `combobox` appears, while the page is still starting, can occasionally scroll the page.
 - React Aria collections, such as `ComboBox` and `ListBox`, render into a DOM written in JavaScript and are not supported.
 - On Blazor Server, once eight renders are paused in a [host](src/Transpiler.Runtime/JsHost.cs), further work queues before the render body starts. This can delay display under load.
 
