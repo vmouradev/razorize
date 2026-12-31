@@ -1,0 +1,54 @@
+name: Testes
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testes-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    name: ${{ matrix.nome }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nome: .NET e regras do projeto
+            comando: |
+              dotnet format Transpiler.sln --verify-no-changes --verbosity minimal
+              dotnet build Transpiler.sln -c Release --nologo --verbosity quiet
+              dotnet test Transpiler.sln -c Release --no-build --nologo --verbosity minimal
+              node scripts/guards/diff-guard.mjs
+          - nome: Tradutor
+            comando: |
+              dotnet build tools/Transpiler.Inspect -c Release --nologo --verbosity quiet
+              npm --prefix src/Transpiler.Tsx test
+          - nome: Integração
+            comando: npm --prefix src/Transpiler.Tsx run test:integration
+          - nome: Pacote npm
+            comando: npm --prefix src/Transpiler.Tsx run test:pack
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm --prefix src/Transpiler.Tsx ci --ignore-scripts
+      - name: Testar
+        shell: bash
+        env:
+          DIFF_BASE_REF: ${{ github.event.pull_request.base.sha }}
+        run: ${{ matrix.comando }}
