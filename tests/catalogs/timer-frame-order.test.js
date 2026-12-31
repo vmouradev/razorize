@@ -90,3 +90,25 @@ test("a timer does not wait for an independent frame scheduled after it", { time
     assert.deepEqual(await run(address, button), ["canceled", null]);
   }
 });
+
+test("timers fire by delay and then by the order in which they were requested", { timeout: 180000 }, async t => {
+  const { react, address, browser } = await openApp(t, "timer-order", `import { jsx, jsxs } from "react/jsx-runtime";
+const sets = { zero: [0, 0, 0, 0, 0], ten: [10, 10, 10, 10, 10], fifty: [50, 50, 50, 50, 50], mixed: [60, 40, 20, 5, 0] };
+export function App() {
+  const run = name => sets[name].forEach((wait, index) => setTimeout(() => document.body.setAttribute("data-log", document.body.getAttribute("data-log") + index), wait));
+  return jsxs("main", { children: Object.keys(sets).map(name => jsx("button", { id: name, onClick: () => run(name), children: name }, name)) });
+}`);
+  for (const url of [react, address]) {
+    const page = await browser.newPage();
+    await page.goto(url);
+    await page.waitForSelector("#mixed");
+    await page.waitForTimeout(1000);
+    for (const [name, expected] of [["zero", "01234"], ["ten", "01234"], ["fifty", "01234"], ["mixed", "43210"]]) for (let round = 0; round < 5; round++) {
+      await page.evaluate(() => document.body.setAttribute("data-log", ""));
+      await page.click("#" + name);
+      await page.waitForFunction(() => document.body.getAttribute("data-log").length === 5, null, { timeout: 10000 });
+      assert.equal(await page.getAttribute("body", "data-log"), expected, `${name}, ${url === react ? "react" : "runtime"}`);
+    }
+    await page.close();
+  }
+});

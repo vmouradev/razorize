@@ -46,6 +46,9 @@ Um timer com menos de 5 ms espera o quadro pendente, como o Chromium faz
 depois de uma tarefa longa. Se o navegador não desenhar em um segundo,
 o timer executa sem o quadro.
 
+Os timers vencidos executam pelo prazo e, no empate, pela ordem em que foram
+pedidos. O .NET não garante essa ordem entre tarefas que vencem juntas.
+
 Use `BROWSER_ENGINE=firefox` ou `BROWSER_ENGINE=webkit` para mudar o motor.
 O padrão é Chromium. `BROWSER_CHANNEL=msedge` escolhe o Edge instalado apenas
 nesse motor. `BLAZOR_HOST=wasm` seleciona o aplicativo WebAssembly.
