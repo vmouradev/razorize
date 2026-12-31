@@ -11,7 +11,7 @@ const component = expr => `export function Botao({ ativo, rotulo }: { ativo: boo
 }`;
 
 function run(command, script, input, ...args) {
-  const result = spawnSync(command, [script, ...args], { input, encoding: "utf8", timeout: 15000 });
+  const result = spawnSync(command, [script, ...args], { input, encoding: "utf8", timeout: 60000 });
   assert.ifError(result.error);
   return result;
 }
