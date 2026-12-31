@@ -1,3 +1,5 @@
+import { collectDiagnostics, toSarif } from "./diagnostics.js";
+import { buildMapping } from "./mapping.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +18,17 @@ const repository = fileURLToPath(new URL("../../", import.meta.url));
 const inspector = join(repository, "tools/Transpiler.Inspect/bin/Release/net11.0/Transpiler.Inspect.dll");
 export const lockFile = "source.lock.json";
 export const licenseCodes = new Set(["missing-license", "license-review"]);
+export function writeReportsAndLock(write, files, conversion, lock) {
+  write("reports/conversion.json", json(conversion));
+  write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
+  write("reports/mapping.json", json(buildMapping(conversion, { lock })));
+  write("reports/diagnostics.sarif", json(toSarif(collectDiagnostics(conversion))));
+  const entries = [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1);
+  const manifest = { ...lock, files: entries };
+  write(lockFile, json(manifest));
+  return manifest;
+}
+
 export const json = value => JSON.stringify(value, null, 2) + "\n";
 
 function fail(code, message) {
@@ -414,24 +427,20 @@ export async function convertLibrary(folder, { output, name, isScriptAllowed = t
   for (const [path, content] of gallery(context)) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
   write("THIRD-PARTY-NOTICES.txt", notices(context, hasMotion ? [`wwwroot/${motionFile}`] : []));
-  write("reports/conversion.json", json(conversion));
-  write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
 
   const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
-  const manifest = {
+  const manifest = writeReportsAndLock(write, files, conversion, {
     schemaVersion: 1,
     source: { name: report.name, version: report.version, revision: report.revision,
       modules: report.modules.map(({ id, revision }) => ({ path: id, sha256: revision })) },
     tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies },
     readers: registry.manifest(report.modules),
     rules: rulesHash(),
-    files: [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1),
     contract: contractOf(emitted.components.filter(item => item.status === "complete").map(item => {
       const model = componentsById.get(item.componentId);
       return { name: item.razorTypeName, model, parameterMap: item.parameterMap, hasContent: hasSlot(model.content) };
     }), context.tokens)
-  };
-  write(lockFile, json(manifest));
+  });
 
   const plan = planPromotion(target, files, lockFile);
   const exportSources = new Map(exported.map(({ name: exportName, source, id }, index) => [exportName, sourcesOf(report,

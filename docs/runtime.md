@@ -57,7 +57,8 @@ As observações abaixo sobre conexão, latência e limite de renderizações pa
 - `createRoot` cria uma raiz extra, desenhada dentro do primeiro componente da biblioteca que estiver na página.
 - `createPortal` coloca o conteúdo no elemento de destino. Os eventos sobem pela árvore do React, exceto `mouseenter` e `mouseleave`.
 - Se a renderização precisa consultar o navegador, o componente mantém o resultado anterior, espera a resposta e continua do mesmo ponto. Cada página mantém até 8 renderizações pausadas. Acima disso, ou quando um módulo ainda está carregando enquanto outro trabalho roda, a renderização recomeça.
-- Nos dois modos, o navegador segura a rolagem das setas para cima e para baixo em `input` e `button` com `role="combobox"` ou `aria-haspopup="listbox"`.
+- Nos dois modos, o navegador segura a rolagem das setas para cima e para baixo em `input` e `button` com `role="combobox"` ou `aria-haspopup="listbox"`. Em `input` somente leitura com esses atributos, segura também a rolagem da tecla Espaço. Uma página sem nenhum efeito só carrega esse suporte na primeira interação, e a primeira tecla ainda pode rolar.
+- Uma mudança de estado só chega à página depois que o handler ou o efeito que a fez termina, como no React. Até lá, o script lê a página anterior. No Blazor Server, `flushSync` pede a renderização na hora.
 - Eventos que chegam com o host ocupado esperam em uma fila. Antes do próximo, rodam os temporizadores que venceriam antes da chegada dele e os cliques feitos pelo próprio script. `nativeEvent` devolve o evento que está sendo tratado, e não o mais recente.
 - No Blazor Server, as leituras do navegador são agrupadas: uma consulta traz os outros valores que costumam ser lidos em seguida. Esses valores são descartados a cada alteração na página. No Blazor WebAssembly a chamada é local, e cada consulta traz só o que foi pedido.
 - Cada evento só começa depois que a página termina de responder ao anterior, com limite de 5 segundos.

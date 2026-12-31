@@ -357,6 +357,9 @@ test("a selection converts its dependencies and ignores problems of the other ex
   assert.deepEqual(page.omitted, ["Badge", "Card", "Left", "Odd", "Other", "Styled", "Tag"]);
   assert.deepEqual(page.included.map(({ component, requiredBy }) => [component, requiredBy]).sort(), [["C", ["Right"]], ["Card", ["Page"]], ["Icon", ["Page"]]]);
   assert.deepEqual(readdirSync(join(output, "src/MinhaUI/Components")).sort(), ["C.razor", "Card.razor", "Icon.razor", "Page.razor", "Right.razor"]);
+  const mapping = JSON.parse(readFileSync(join(output, "reports/mapping.json"), "utf8"));
+  assert.deepEqual(mapping.components.map(item => item.exportName), ["Page", "Right"]);
+  assert.equal(JSON.parse(readFileSync(join(output, "reports/diagnostics.sarif"), "utf8")).version, "2.1.0");
   assert.deepEqual(JSON.parse(readFileSync(join(output, "reports/conversion.json"), "utf8")).omitted, page.omitted);
   const { modules } = JSON.parse(readFileSync(join(output, "source.lock.json"), "utf8")).source;
   assert.equal(page.input.files, modules.length);

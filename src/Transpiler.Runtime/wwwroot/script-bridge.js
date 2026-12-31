@@ -38,8 +38,9 @@ const arrivals = new WeakMap();
 let arrival = 0;
 let left = null;
 for (const type of ["click", "keydown"]) window.addEventListener(type, () => { left = null; }, { capture: true, passive: true });
-// A field that controls a list answers the vertical arrows in C#, which can be too late to keep the page still.
+// A field that controls a list answers these keys in C#, which can be too late to keep the page still. Space only scrolls when the field is read-only.
 window.addEventListener("keydown", event => {
+  if (event.key === " " && event.composedPath()[0].matches?.("input[readonly]:is([role=combobox], [aria-haspopup=listbox])")) event.preventDefault();
   if (/^Arrow(?:Up|Down)$/.test(event.key) && event.composedPath()[0].matches?.("input:is([role=combobox], [aria-haspopup=listbox]), button:is([role=combobox], [aria-haspopup=listbox])")) event.preventDefault();
 });
 const fieldState = new Set(["value", "selectionStart", "selectionEnd"]);

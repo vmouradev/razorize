@@ -30,7 +30,7 @@ if (isComponentMode)
             var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter<RazorConversionStatus>(
                 JsonNamingPolicy.CamelCase));
-            Console.WriteLine(JsonSerializer.Serialize(result, options));
+            Console.WriteLine(JsonSerializer.Serialize(new { result.Files, result.Components, result.Diagnostics, result.HasBlockedExports, Eligibility = NativeEligibility.Evaluate(document.Module, result) }, options));
             return result.HasBlockedExports || result.Diagnostics.Count > 0 ? 1 : 0;
         }
         var referenceCollector = new ComponentReferenceCollector();
