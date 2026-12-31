@@ -40,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-For a pinned install, use `npm install -g razorize@0.3.2`. To install a local archive, run `npm install -g ./razorize-0.3.2.tgz`. Remove either install with `npm uninstall -g razorize`.
+For a pinned install, use `npm install -g razorize@1.0.0`. To install a local archive, run `npm install -g ./razorize-1.0.0.tgz`. Remove either install with `npm uninstall -g razorize`.
 
 ## Quick start
 

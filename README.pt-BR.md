@@ -40,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-Para fixar a versão, use `npm install -g razorize@0.3.2`. Para instalar um arquivo local, execute `npm install -g ./razorize-0.3.2.tgz`. Para remover, use `npm uninstall -g razorize`.
+Para fixar a versão, use `npm install -g razorize@1.0.0`. Para instalar um arquivo local, execute `npm install -g ./razorize-1.0.0.tgz`. Para remover, use `npm uninstall -g razorize`.
 
 ## Início rápido
 
