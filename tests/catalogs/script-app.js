@@ -8,7 +8,7 @@ import { chromium } from "playwright";
 import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js";
 
 const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
-const isWasm = process.env.BLAZOR_HOST === "wasm";
+export const isWasm = process.env.BLAZOR_HOST === "wasm";
 // BROWSER_CHANNEL runs the suite on an installed browser, such as "msedge".
 const launch = () => chromium.launch({ channel: process.env.BROWSER_CHANNEL });
 const hosts = {
@@ -103,13 +103,13 @@ var builder = WebAssemblyHostBuilder.CreateDefault(args);
 builder.RootComponents.Add<Host>("body");
 await builder.Build().RunAsync();
 ${host}`;
-const wasmProject = `<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><WasmFingerprintAssets>false</WasmFingerprintAssets><CompressionEnabled>false</CompressionEnabled>
+export const wasmProject = `<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><WasmFingerprintAssets>false</WasmFingerprintAssets><CompressionEnabled>false</CompressionEnabled>
 <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
 <ItemGroup><PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" /><ProjectReference Include="${runtime}" /></ItemGroup></Project>`;
-const wasmPage = '<!DOCTYPE html><html><head><link rel="icon" href="data:," /><base href="/" /></head><body><script src="_framework/blazor.webassembly.js"></script></body></html>';
-const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
+export const wasmPage = '<!DOCTYPE html><html><head><link rel="icon" href="data:," /><base href="/" /></head><body><script src="_framework/blazor.webassembly.js"></script></body></html>';
+const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json", ".css": "text/css", ".svg": "image/svg+xml" };
 
-async function serve(root) {
+export async function serve(root) {
   const server = createServer((request, response) => {
     const path = request.url === "/" ? "index.html" : request.url.split("?")[0];
     try {

@@ -263,7 +263,7 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `--no-cache` | Desativa a leitura e a gravação do cache local. Simulações com `--dry-run` já ignoram o cache. |
 | `--no-js` | Desativa a emissão de JavaScript no modo de código-fonte. |
 
-Com `--strategy auto`, pastas só aceitam construções React cobertas pelos testes de equivalência nativa. Pacotes continuam no runtime. A opção `hybrid` usa o emissor disponível em cada fluxo e ainda não mistura os dois na mesma biblioteca. Consulte `strategy` e `strategyReasons` em `reports/conversion.json`. Execute `verify` para avaliar o seu componente.
+Com `--strategy auto`, pastas só aceitam construções React cobertas pelos testes de equivalência nativa. O que não tem essa cobertura vai para o runtime. `hybrid` usa o Razor nativo em tudo que ele consegue emitir e o runtime no restante, na mesma biblioteca. Cada componente exportado fica inteiro em um dos dois. Em pastas, o runtime lê apenas React, exige `@types/react` instalado e bloqueia Tailwind, CSS Modules, código de pacotes instalados e elementos que não recebem o escopo de estilos. Em pacotes, `hybrid` e `native` leem componentes `jsx()` compilados simples, com os mesmos parâmetros da declaração, e `auto` continua no runtime. Quando um componente do runtime lê os elementos que recebe, os demais também vão para o runtime, se possível. Consulte `strategy` e `strategyReasons` em `reports/conversion.json`. Execute `verify` para avaliar o seu componente.
 
 **Códigos de saída da conversão** — `0` completa, `1` erro, `2` incompleta. Uma conversão parcial pode gravar os componentes aceitos. Confira `isPromoted` para saber se o destino contém o resultado solicitado.
 
@@ -289,6 +289,8 @@ export default ({ checker }) => ({
 razorize convert ./app --package scores --contract ./numeric.mjs --out ./scores --name ScoreUI
 ```
 
+O contrato também pode ensinar um formato novo de componente. Devolva `mount` com o caminho de um módulo local que exporte `adapt(original)` e retorne um componente React, e `bindings: [bindings.react]` com o `bindings` recebido pela função. O adaptador é traduzido junto com o pacote. Há um exemplo completo, com um widget sem framework, em [`hybrid.test.js`](tests/catalogs/hybrid.test.js). O recurso não executa JavaScript original no navegador e está sujeito aos limites do tradutor.
+
 **A verificação tem códigos próprios.** Com `verify --strict`, um roteiro aprovado retorna `0`, um roteiro sem aprovação e sem itens com falha retorna `2` e um item com falha leva ao retorno `3`. Consulte as medições em `verification.json` na pasta indicada em `verify --out`.
 
 ## Estrutura do projeto gerado
@@ -311,7 +313,7 @@ generated/
 
 O arquivo `reports/mapping.json` relaciona as exportações e propriedades originais aos componentes, arquivos e parâmetros gerados. O arquivo `reports/diagnostics.sarif` reúne os diagnósticos da conversão em SARIF 2.1.0.
 
-Em `reports/mapping.json`, cada entrada de `locations` relaciona o intervalo `original` ao ponto `generated`. Linhas e colunas começam em 1 e as colunas contam unidades UTF-16. Para Razor, o mapa cobre os nós de markup de primeiro nível, parâmetros, estados booleanos e identificadores de instância. Para pacotes, cobre classes e propriedades com declaração TypeScript identificável, inclusive propriedades herdadas de uma classe gerada compartilhada. O mapa não atribui uma origem individual a cada expressão aninhada ou instrução do runtime.
+Em `reports/mapping.json`, cada entrada de `locations` relaciona o intervalo `original` ao ponto `generated`. Linhas e colunas começam em 1 e as colunas contam unidades UTF-16. Para Razor, o mapa cobre elementos, atributos, eventos e expressões do markup, inclusive aninhados, parâmetros, estados booleanos e identificadores de instância. Para pacotes, cobre classes e propriedades com declaração TypeScript identificável, inclusive propriedades herdadas de uma classe gerada compartilhada. O mapa não atribui uma origem individual às partes de uma expressão nem às instruções do runtime.
 
 O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe componentes `.cs`, `Scripts/Library.cs`, `Runtime/` e `wwwroot/script-bridge.js`. Para estilos e recursos estáticos, consulte o README gerado. O arquivo de controle registra informações sobre origem, ferramentas e saída para conversões posteriores.
 

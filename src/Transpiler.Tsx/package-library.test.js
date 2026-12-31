@@ -401,7 +401,7 @@ test("package strategies only promote exports supported by the package backend",
   const forced = await preview("native");
   assert.equal(forced.exitCode, 2);
   assert.equal(forced.exports[0].strategy, null);
-  assert.ok(forced.exports[0].diagnostics.some(item => item.code === "native-unavailable"));
+  assert.deepEqual(forced.exports[0].diagnostics.map(item => [item.code, item.origin]), [["opaque-expression", "node_modules/@acme/ui/index.mjs"]]);
   const automatic = await preview("auto");
   assert.equal(automatic.exitCode, 0);
   assert.equal(automatic.exports[0].strategy, "runtime");

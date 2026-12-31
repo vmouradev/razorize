@@ -8,9 +8,10 @@ using var buffer = new MemoryStream();
 input.CopyTo(buffer);
 
 var styleScope = args is ["--razor", "--scope", var scope, ..] && RazorEmitOptions.IsValidStyleScope(scope) ? scope : null;
+var isUnscoped = args is ["--razor", "--scope", "", "--namespace", ..];
 var razorNamespace = args is [_, _, _, "--namespace", var name, ..] && RazorEmitOptions.IsValidNamespace(name) ? name : null;
 var motionModule = args is [_, _, _, _, _, "--motion", var module] && module.Length > 0 ? module : null;
-var isRazor = args is ["--razor"] || styleScope is not null
+var isRazor = args is ["--razor"] || (styleScope is not null || isUnscoped)
     && (args.Length == 3 || razorNamespace is not null && (args.Length == 5 || motionModule is not null));
 var isComponentMode = isRazor || args is ["--component"];
 if (args.Length > 0 && !isComponentMode)

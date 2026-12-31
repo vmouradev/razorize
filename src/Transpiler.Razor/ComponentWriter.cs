@@ -45,6 +45,36 @@ internal sealed class ComponentWriter(
 
     public List<RazorLocation> Locations { get; } = [];
 
+    private readonly List<(string Kind, SourceSpan Original)> marks = [];
+
+    private string Mark(string kind, SourceSpan original)
+    {
+        marks.Add((kind, original));
+        return $"\u0001{marks.Count - 1}\u0002";
+    }
+
+    private void AppendMarked(StringBuilder output, string content)
+    {
+        var start = output.Length;
+        for (var position = 0; position < content.Length;)
+        {
+            var open = content.IndexOf('\u0001', position);
+            if (open < 0)
+            {
+                output.Append(content, position, content.Length - position);
+                return;
+            }
+            output.Append(content, position, open - position);
+            var close = content.IndexOf('\u0002', open);
+            var (kind, original) = marks[int.Parse(content.AsSpan(open + 1, close - open - 1), System.Globalization.CultureInfo.InvariantCulture)];
+            if (output.Length > start || kind is not ("element" or "expression"))
+            {
+                Locations.Add(new RazorLocation(kind, null, original, output.Length));
+            }
+            position = close + 1;
+        }
+    }
+
     public string Write(ComponentModel component, string ns)
     {
         var output = new StringBuilder("@namespace ").Append(ns)
@@ -91,7 +121,7 @@ internal sealed class ComponentWriter(
             {
                 Locations.Add(new RazorLocation("markup", null, node.Span, output.Length));
             }
-            output.Append(content);
+            AppendMarked(output, content);
         }
         if (component.Parameters.Count > 0 || component.States.Count > 0
             || component.Identifiers.Count > 0 || HasSlot || animated.Count > 0)
@@ -478,7 +508,7 @@ internal sealed class ComponentWriter(
 
     public string Visit(TextNode node) => $"@({JsonSerializer.Serialize(node.Text)})";
 
-    public string Visit(ExpressionNode node) => $"@({node.Expression.Accept(this)})";
+    public string Visit(ExpressionNode node) => $"{Mark("expression", node.Span)}@({node.Expression.Accept(this)})";
 
     private static bool IsName(string name) => char.IsAsciiLetter(name[0]) &&
         name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
@@ -493,7 +523,7 @@ internal sealed class ComponentWriter(
             return Block("unsupported-element", node.Span);
         }
 
-        var result = new StringBuilder("<").Append(tag).Append(key);
+        var result = new StringBuilder(Mark("element", node.Span)).Append('<').Append(tag).Append(key);
         if (animated.TryGetValue(node.Id, out var reference))
         {
             result.Append(" @ref=\"").Append(reference).Append('"');
@@ -518,14 +548,14 @@ internal sealed class ComponentWriter(
             }
             if (IsSerializedFlag(name))
             {
-                result.Append(' ').Append(name).Append("=\"@(").Append(SerializedValue(attribute.Value)).Append(")\"");
+                result.Append(' ').Append(Mark("attribute", attribute.Span)).Append(name).Append("=\"@(").Append(SerializedValue(attribute.Value)).Append(")\"");
                 continue;
             }
             if (attribute.Value is AttributeValue.Flag or AttributeValue.FlagExpression && !PresenceFlags.Contains(name))
             {
                 return Block("unsupported-attribute", attribute.Span);
             }
-            result.Append(' ').Append(name).Append("=\"@(").Append(Value(attribute.Value)).Append(")\"");
+            result.Append(' ').Append(Mark("attribute", attribute.Span)).Append(name).Append("=\"@(").Append(Value(attribute.Value)).Append(")\"");
         }
         foreach (var binding in node.Events)
         {
@@ -534,7 +564,7 @@ internal sealed class ComponentWriter(
             {
                 return Block("unsupported-event", binding.Span);
             }
-            result.Append(" @on").Append(binding.Name).Append("=\"@(")
+            result.Append(' ').Append(Mark("event", binding.Span)).Append("@on").Append(binding.Name).Append("=\"@(")
                 .Append(EventHandler(binding)).Append(")\"");
         }
 
@@ -566,7 +596,7 @@ internal sealed class ComponentWriter(
         }
 
         var name = target.Report.RazorTypeName;
-        var result = new StringBuilder("<").Append(name).Append(key);
+        var result = new StringBuilder(Mark("element", node.Span)).Append('<').Append(name).Append(key);
         foreach (var attribute in node.Attributes)
         {
             if (attribute.Value is not AttributeValue.Absent)
@@ -575,13 +605,13 @@ internal sealed class ComponentWriter(
                     && target.Model.Parameters.Any(p => p.Name == attribute.Name && !p.IsRequired)
                     ? ForwardFlag(flag.Expression)
                     : Value(attribute.Value);
-                result.Append(' ').Append(target.Report.ParameterMap[attribute.Name])
+                result.Append(' ').Append(Mark("attribute", attribute.Span)).Append(target.Report.ParameterMap[attribute.Name])
                     .Append("=\"@(").Append(value).Append(")\"");
             }
         }
         foreach (var binding in node.Events)
         {
-            result.Append(' ').Append(target.Report.ParameterMap[binding.Name])
+            result.Append(' ').Append(Mark("event", binding.Span)).Append(target.Report.ParameterMap[binding.Name])
                 .Append("=\"@(").Append(EventHandler(binding)).Append(")\"");
         }
         if (alternate is not null)

@@ -263,7 +263,7 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `--no-cache` | Disable local cache reads and writes. Previews with `--dry-run` already bypass the cache. |
 | `--no-js` | Disable JavaScript emission in source mode. |
 
-With `--strategy auto`, folders only accept React constructs covered by native equivalence tests. Packages still use the runtime. The `hybrid` option uses the available backend for each input and does not yet mix backends within a library. See `strategy` and `strategyReasons` in `reports/conversion.json`. Run `verify` to evaluate your component.
+With `--strategy auto`, folders only accept React constructs covered by native equivalence tests. Anything without that coverage goes to the runtime. `hybrid` uses native Razor for everything it can emit and the runtime for the rest, in the same library. Each exported component belongs entirely to one of them. In folders, the runtime reads React only, requires `@types/react`, and blocks Tailwind, CSS Modules, code from installed packages, and elements that cannot receive the style scope. In packages, `hybrid` and `native` read simple compiled `jsx()` components whose parameters match the declaration, and `auto` still uses the runtime. When a runtime component reads the elements it receives, the others also move to the runtime when possible. See `strategy` and `strategyReasons` in `reports/conversion.json`. Run `verify` to evaluate your component.
 
 **Conversion exit codes** — `0` complete, `1` error, `2` incomplete. A partial conversion can write supported components. Check `isPromoted` to see whether the destination holds the requested result.
 
@@ -289,6 +289,8 @@ export default ({ checker }) => ({
 razorize convert ./app --package scores --contract ./numeric.mjs --out ./scores --name ScoreUI
 ```
 
+A contract can also teach a new component format. Return `mount` with the path of a local module that exports `adapt(original)` and returns a React component, and `bindings: [bindings.react]` using the `bindings` the factory receives. The adapter is translated together with the package. See [`hybrid.test.js`](tests/catalogs/hybrid.test.js) for a complete example with a widget that uses no framework. The original JavaScript does not run in the browser, so the translator limits still apply.
+
 **Verification has its own exit codes.** With `verify --strict`, an approved plan returns `0`, an unapproved plan without failed items returns `2`, and a failed item returns `3`. Check `verification.json` in the directory passed to `verify --out` for the measured results.
 
 ## Generated project structure
@@ -311,7 +313,7 @@ generated/
 
 `reports/mapping.json` maps original exports and properties to generated components, files and parameters. `reports/diagnostics.sarif` lists conversion diagnostics in SARIF 2.1.0 format.
 
-In `reports/mapping.json`, each `locations` entry links an `original` span to a `generated` position. Lines and columns start at 1. Columns count UTF-16 code units. Razor mappings cover top-level markup nodes, parameters, boolean states and instance identifiers. Package mappings cover classes and properties with identifiable TypeScript declarations, including properties inherited from a shared generated class. Nested expressions and runtime instructions do not have individual mappings.
+In `reports/mapping.json`, each `locations` entry links an `original` span to a `generated` position. Lines and columns start at 1. Columns count UTF-16 code units. Razor mappings cover markup elements, attributes, events and expressions, nested ones included, plus parameters, boolean states and instance identifiers. Package mappings cover classes and properties with identifiable TypeScript declarations, including properties inherited from a shared generated class. The parts of an expression and runtime instructions do not have individual mappings.
 
 The quick start produces this layout. Package mode generates `.cs` components, `Scripts/Library.cs`, `Runtime/` and `wwwroot/script-bridge.js`. For styles and static assets, follow the generated README. The lock file records source, tooling and output information for subsequent conversions.
 

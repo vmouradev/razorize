@@ -13,6 +13,8 @@ import { isComponentReader, readers as registry } from "./reader-registry.js";
 import { inventory } from "./inventory.js";
 import { gallery, hasSlot, notices, project, readme } from "./library-files.js";
 import { progress } from "./progress.js";
+import { component as runtimeComponent, inspectedReason, inspectorsOf, packageLocations, runtimeProject, writeRuntime } from "./runtime-files.js";
+import { createSourceRuntime } from "./source-runtime.js";
 import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
 import { allows, convertResources } from "./resources.js";
 
@@ -88,7 +90,7 @@ export function rulesHash() {
 
 const motionFile = "motion.js";
 
-function rewriteIds(value, prefix, target) {
+export function rewriteIds(value, prefix, target) {
   if (Array.isArray(value)) return value.map(item => rewriteIds(item, prefix, target));
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
@@ -96,7 +98,7 @@ function rewriteIds(value, prefix, target) {
       : ["id", "targetElementId", "containerElementId"].includes(key) ? prefix + item : key === "targetComponentId" ? target(item) : item]));
 }
 
-function childIds(value) {
+export function childIds(value) {
   if (!value || typeof value !== "object") return [];
   const own = typeof value.targetComponentId === "string" ? [value.targetComponentId] : [];
   return own.concat(Object.values(value).flatMap(childIds));
@@ -227,12 +229,13 @@ function blockBrokenResources(components, diagnostics) {
   }
 }
 
-function emit(components, scope, namespace, isScriptAllowed) {
+// Without a scope, the elements do not receive the mark of the styles.
+export function emit(components, scope, namespace, isScriptAllowed) {
   if (!existsSync(inspector)) {
     fail("tool-unavailable", "Build the emitter first: dotnet build tools/Transpiler.Inspect -c Release");
   }
   const input = { componentSchemaVersion: 1, expressionSchemaVersion: 1, imports: [], components, diagnostics: [] };
-  const result = dotnet([inspector, "--razor", "--scope", scope, "--namespace", namespace,
+  const result = dotnet([inspector, "--razor", "--scope", scope ?? "", "--namespace", namespace,
     ...(isScriptAllowed ? ["--motion", `./_content/${scope}/${motionFile}`] : [])], { input: JSON.stringify(input) });
   if (!result.stdout) fail("emitter-failed", `The Razor emitter rejected the library: ${result.stderr.trim()}`);
   return JSON.parse(result.stdout);
@@ -357,7 +360,7 @@ export function finishConversion({ target, files, manifest, exportSources, style
     files: { added: plan.added, changed: plan.changed.map(item => isPreview ? item : item.path), removed: plan.stale }
   };
   if (plan.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: plan.conflicts };
-  const lost = summary.exports.filter(item => item.conversion !== "complete" && plan.stale.includes(componentFile(item)));
+  const lost = summary.exports.filter(item => item.conversion !== "complete" && [componentFile(item)].flat().some(path => plan.stale.includes(path)));
   if (lost.length) {
     return { exitCode: 2, isPromoted: false, ...summary, diagnostics: [...diagnostics, ...lost.map(item => ({
       code: "previous-version-kept", source: item.export,
@@ -399,29 +402,8 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
   blockBrokenResources(components, diagnostics);
   progress("translate");
   const readers = new Map(report.modules.map(item => [item.id, item.reader]));
-  let emitted = emit(components, scope, namespace, isScriptAllowed);
-  if (strategy === "auto" || strategy === "runtime") {
-    const evidence = new Map(emitted.eligibility.map(item => [item.componentId, item]));
-    const models = new Map(components.map(item => [item.id, item]));
-    let rejected = false;
-    for (const item of emitted.components) {
-      if (item.status !== "complete") continue;
-      const model = models.get(item.componentId);
-      const proof = evidence.get(item.componentId);
-      const [decision] = planStrategies(strategy, [{
-        export: item.exportName, reader: readers.get(model.span.source),
-        native: { isEmittable: true, isProven: proof.isEligible, reasons: proof.reasons },
-        runtime: { isTranslatable: false, reasons: [{ code: "runtime-unavailable", message: "Runtime translation requires an installed package." }] }
-      }]);
-      if (decision.strategy) continue;
-      rejected = true;
-      for (const reason of decision.reasons) {
-        model.diagnostics.push({ code: reason.code, message: reason.message ?? reason.reason, span: reason.span ?? model.span });
-      }
-    }
-    if (rejected) emitted = emit(components, scope, namespace, isScriptAllowed);
-  }
-  const byId = new Map(emitted.components.map(item => [item.componentId, item]));
+  const inspected = emit(components, scope, namespace, isScriptAllowed);
+  const byId = new Map(inspected.components.map(item => [item.componentId, item]));
   const moduleDiagnostics = new Map(converted.components.map(item => [item.source, item.document.diagnostics]));
   const describe = ({ code, message, span }) =>
     ({ code, origin: span.source, line: span.startLine, column: span.startColumn, reason: message });
@@ -431,7 +413,24 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
       diagnostics.find(({ source, message }) => source === issue.origin && issue.reason.includes(`from '${message}'`));
     return cause ? { ...issue, code: cause.code, missing: cause.message } : issue;
   });
-  const results = exported.map(({ name: exportName, source, id }) => {
+  const proofs = new Map(inspected.eligibility.map(item => [item.componentId, item]));
+  const runtime = strategy === "native" ? null : createSourceRuntime({ folder, root, report, converted, scope, isScriptAllowed });
+  const choices = !runtime ? [] : exported.map(({ name: exportName, source, id }) => {
+    const proof = proofs.get(id), reader = readers.get(source);
+    const native = { isEmittable: byId.get(id)?.status === "complete", isProven: Boolean(proof?.isEligible), reasons: (proof?.reasons ?? []).map(describe) };
+    const plan = script => planStrategies(strategy, [{ export: exportName, reader, native, runtime: { isTranslatable: Boolean(script && !script.issues.length), reasons: script?.issues ?? [] } }])[0];
+    const first = plan(null);
+    if (first.strategy) return { ...first, script: null };
+    const script = runtime.read(exportName);
+    return { ...plan(script), script };
+  });
+  const inspectors = inspectorsOf(exported.map(({ name }, index) => ({ name, choice: choices[index] })).filter(({ choice }) => choice?.strategy === "runtime").map(({ name, choice }) => ({ name, reached: choice.script.reached })));
+  if (inspectors.length) for (const [index, choice] of choices.entries()) {
+    const script = choice.strategy === "native" ? runtime.read(exported[index].name) : null;
+    if (script) choices[index] = { ...choice, strategy: script.issues.length ? "native" : "runtime", reasons: [inspectedReason(inspectors), ...script.issues], script };
+  }
+  const translated = [];
+  const results = exported.map(({ name: exportName, source, id }, index) => {
     const item = byId.get(id);
     let issues = item?.diagnostics.map(describe);
     if (!item) {
@@ -446,8 +445,23 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
       });
     }
     const { dependencies, blockedBy } = item ? dependencyPaths(id, componentsById, issuesOf) : { dependencies: [], blockedBy: [] };
+    const decision = choices[index] ?? { strategy: item?.status === "complete" ? "native" : null, reasons: issues };
+    const { script } = decision;
+    const locate = reason => reason.origin ? reason : { ...reason, origin: source, line: 1, column: 1 };
+    // The issues say what stops the emitter, and the other reasons say what lacks a proof or leaves the runtime out.
+    const reasons = [...(item?.status === "complete" ? [] : issues), ...decision.reasons].map(locate);
+    if (decision.strategy === "runtime") {
+      script.reached.forEach(entry => runtime.kept.add(entry));
+      translated.push({ model: script.model, id: script.entry.id, source });
+      return { strategy: "runtime", strategyReasons: reasons, export: exportName, component: exportName, file: `src/${name}/Components/${exportName}.cs`,
+        conversion: "complete", verification: "not-run", parameters: Object.fromEntries(script.model.parameters.map(own => [own.source, own.name])), dependencies: [], blockedBy: [], diagnostics: [] };
+    }
+    if (!decision.strategy && runtime) {
+      return { strategy: null, strategyReasons: reasons, export: exportName, component: item?.razorTypeName ?? null, file: null, conversion: "blocked", verification: "not-run",
+        parameters: item?.parameterMap ?? {}, dependencies: [], blockedBy, diagnostics: [...new Map(reasons.map(issue => [JSON.stringify(issue), issue])).values()] };
+    }
     return {
-      strategy: item?.status === "complete" ? "native" : null, strategyReasons: issues,
+      strategy: decision.strategy, strategyReasons: runtime ? reasons : issues,
       export: exportName, component: item?.razorTypeName ?? null,
       file: item?.filePath ? `src/${name}/Components/${item.filePath}` : null,
       conversion: item?.status ?? "blocked", verification: "not-run",
@@ -462,7 +476,11 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
   }));
   const allDiagnostics = [...diagnostics, ...licenses];
   const roots = new Set(exported.map(({ id }) => id));
-  const included = components.filter(({ id }) => !roots.has(id));
+  // A component that only the runtime uses does not need a Razor file.
+  const natives = new Set(exported.filter((_, index) => !runtime || results[index].strategy === "native").map(({ id }) => id).filter(Boolean));
+  for (const id of natives) for (const child of childIds(componentsById.get(id).content)) natives.add(child);
+  const emitted = natives.size === components.length ? inspected : emit(components.filter(({ id }) => natives.has(id)), scope, namespace, isScriptAllowed);
+  const included = components.filter(({ id }) => !roots.has(id) && natives.has(id));
   const complete = results.filter(item => item.conversion === "complete").length;
   const conversion = {
     schemaVersion: 1, library: { name, namespace, scope, source: report.name, version: report.version },
@@ -481,6 +499,8 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
   const library = `src/${name}/`;
   for (const { relativePath, content } of emitted.files) write(`${library}Components/${relativePath}`, content);
   if (converted.style) write(`${library}wwwroot/${scope}.css`, converted.style.css);
+  for (const { model, id } of translated) write(`${library}Components/${model.name}.cs`, runtimeComponent(name, model, { script: `${name}.Scripts.Library.For(ScriptServices).${id}` }));
+  if (translated.length) writeRuntime(write, { name, scope, library, code: runtime.translator.emit(name + ".Scripts", "Library", [...runtime.kept]) });
   const hasMotion = emitted.files.some(({ content }) => content.includes(`/${motionFile}"`));
   if (hasMotion) {
     write(`${library}wwwroot/${motionFile}`, readFileSync(new URL(motionFile, import.meta.url), "utf8"));
@@ -496,18 +516,27 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
     name, namespace, scope, hasStyle: Boolean(converted.style), conversion,
     tokens: converted.style?.inventory.tokens ?? [], sources: converted.sources, resources: converted.resources,
     notices: converted.notices,
-    components: exported.flatMap(({ id }) => {
+    components: [...exported.flatMap(({ id }) => {
       const item = byId.get(id);
-      return item?.filePath ? [{ item, model: components.find(value => value.id === id) }] : [];
-    })
+      return item?.filePath && natives.has(id) ? [{ item, model: components.find(value => value.id === id) }] : [];
+    }), ...translated.map(({ model }) => ({
+      item: { razorTypeName: model.name, parameterMap: Object.fromEntries(model.parameters.map(item => [item.name, item.name])) },
+      model: { parameters: model.parameters.filter(item => ["text", "flag", "number"].includes(item.kind)), content: model.parameters.some(item => item.name === "ChildContent") ? { kind: "slot" } : null }
+    }))]
   };
-  write(`${library}${name}.csproj`, project(context));
+  write(`${library}${name}.csproj`, translated.length ? runtimeProject(project(context)) : project(context));
   for (const [path, content] of gallery(context)) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
-  write("THIRD-PARTY-NOTICES.txt", notices(context, hasMotion ? [`wwwroot/${motionFile}`] : []));
+  write("THIRD-PARTY-NOTICES.txt", notices(context, [...(hasMotion ? [`wwwroot/${motionFile}`] : []), ...(translated.length ? ["Runtime/*.cs", "wwwroot/script-bridge.js"] : [])]));
 
   const locations = emitted.files.flatMap(file => generatedLocations(
     file.relativePath.slice(0, -".razor".length), library + "Components/" + file.relativePath, file.content, file.locations));
+  locations.push(...packageLocations(files, library, translated, new Map()));
+  const contract = contractOf(emitted.components.filter(item => item.status === "complete").map(item => {
+    const model = componentsById.get(item.componentId);
+    return { name: item.razorTypeName, model, parameterMap: item.parameterMap, hasContent: hasSlot(model.content) };
+  }), context.tokens);
+  for (const { model } of translated) contract.components[model.name] = model.parameters.map(item => ({ name: item.name, kind: item.kind, isRequired: item.isRequired, default: null }));
   const manifest = writeReportsAndLock(write, files, conversion, {
     schemaVersion: 1,
     source: { name: report.name, version: report.version, revision: report.revision,
@@ -515,14 +544,11 @@ async function generateLibrary({ compile, rules, tools, folder, root, target, na
     tools,
     readers: registry.manifest(report.modules),
     rules,
-    contract: contractOf(emitted.components.filter(item => item.status === "complete").map(item => {
-      const model = componentsById.get(item.componentId);
-      return { name: item.razorTypeName, model, parameterMap: item.parameterMap, hasContent: hasSlot(model.content) };
-    }), context.tokens)
+    contract
   }, locations);
 
   const exportSources = new Map(exported.map(({ name: exportName, source, id }, index) => [exportName, sourcesOf(report,
     [source, ...(id ? results[index].dependencies.map(item => components.find(({ exportName: other }) => other === item).span.source) : [])])]));
   return finishConversion({ target, files, manifest, exportSources, styles: globalStyles(report), isPreview, compile,
-    componentFile: item => `${library}Components/${item.component ?? item.export}.razor` }, plan);
+    componentFile: item => [`${library}Components/${item.component ?? item.export}.razor`, `${library}Components/${item.export}.cs`] }, plan);
 }
