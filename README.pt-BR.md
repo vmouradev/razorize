@@ -40,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-Para fixar a versão, use `npm install -g razorize@0.3.2`. Para instalar um arquivo local, execute `npm install -g ./razorize-0.3.2.tgz`. Para remover, use `npm uninstall -g razorize`.
+Para fixar a versão, use `npm install -g razorize@1.0.0`. Para instalar um arquivo local, execute `npm install -g ./razorize-1.0.0.tgz`. Para remover, use `npm uninstall -g razorize`.
 
 ## Início rápido
 
@@ -316,15 +316,6 @@ O arquivo `reports/mapping.json` relaciona as exportações e propriedades origi
 Em `reports/mapping.json`, cada entrada de `locations` relaciona o intervalo `original` ao ponto `generated`. Linhas e colunas começam em 1 e as colunas contam unidades UTF-16. Para Razor, o mapa cobre elementos, atributos, eventos e expressões do markup, inclusive aninhados, parâmetros, estados booleanos e identificadores de instância. Para pacotes, cobre classes e propriedades com declaração TypeScript identificável, inclusive propriedades herdadas de uma classe gerada compartilhada. O mapa não atribui uma origem individual às partes de uma expressão nem às instruções do runtime.
 
 O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe componentes `.cs`, `Scripts/Library.cs`, `Runtime/` e `wwwroot/script-bridge.js`. Para estilos e recursos estáticos, consulte o README gerado. O arquivo de controle registra informações sobre origem, ferramentas e saída para conversões posteriores.
-
-## Limitações atuais
-
-- No Blazor WebAssembly, a suíte de navegador cobre pacotes React no Chromium com um aplicativo .NET 10 publicado. Threads do WebAssembly não foram verificadas. No Blazor Server, a suíte também foi executada no Firefox e no WebKit do Playwright. Nos dois, um temporizador sem espera e um quadro de animação pedidos quase juntos podem ocorrer em ordem diferente da do React. O WebAssembly não foi verificado neles. O `razorize verify` e a galeria gerada usam o Blazor Server.
-- Cada leitor cobre um subconjunto do framework. O tradutor de pacotes tem lacunas como decorators e classes derivadas de tipos do navegador, como `HTMLElement`. A expressão “web components” da capa tem sentido amplo. Custom Elements não têm contrato de pacote implementado.
-- No Blazor Server, a comunicação com o servidor afeta eventos de ponteiro e leituras de layout. Um `preventDefault` condicional pode chegar após a ação padrão do navegador. No Blazor WebAssembly ele chega a tempo, exceto quando o runtime ainda está ocupado com um evento anterior. Nos dois modos, o próprio navegador mantém a página parada quando uma seta é pressionada em um campo `combobox` ou `listbox`.
-- No Blazor Server, uma tecla ainda a caminho quando um temporizador vence no servidor pode agir depois dele, em ordem diferente da do navegador. Isso é mais provável com latência alta ou servidor ocupado.
-- As coleções do React Aria, como `ComboBox` e `ListBox`, são desenhadas em um DOM escrito em JavaScript e não têm suporte.
-- No Blazor Server, quando oito renderizações estão pausadas em um [host](src/Transpiler.Runtime/JsHost.cs), as próximas entram na fila antes de iniciar o corpo do componente. Isso pode atrasar a exibição sob carga.
 
 ## Próximos passos
 
