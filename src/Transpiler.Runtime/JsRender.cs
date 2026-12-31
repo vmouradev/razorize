@@ -162,7 +162,7 @@ public static class JsRender
         if (isConcealing)
         {
             string css = Style(element.Props.Read("style"));
-            builder.AddAttribute(10, "style", css + (css.Length > 0 ? ";" : "") + "display:none !important");
+            builder.AddAttribute(12, "style", css + (css.Length > 0 ? ";" : "") + "display:none !important");
             scope = new(JsReact.Visibility, "concealed", scope);
         }
 
@@ -203,7 +203,7 @@ public static class JsRender
             }
             if (name.Length > 2 && name.StartsWith("on", StringComparison.Ordinal) && char.IsUpper(name[2])) { JsEvents.Add(builder, tag, element, owner, name, value); continue; }
             if (name == "style" && isConcealing) { continue; }
-            if (name == "style") { string css = Style(value); if (css.Length > 0) { builder.AddAttribute(10, "style", css); } continue; }
+            if (name == "style") { string css = Style(value); if (css.Length > 0) { builder.AddAttribute(12, "style", css); } continue; }
             if ((name is "checked" or "defaultChecked") && tag != "input")
             {
                 continue;

@@ -174,7 +174,7 @@ public static partial class Js
     public static object? Div(object? left, object? right) => Compute(left, right, (a, b) => a / b, (a, b) => BigInteger.Divide(a, Divisor(b)));
     public static object? Mod(object? left, object? right) => Compute(left, right, (a, b) => a % b, (a, b) => BigInteger.Remainder(a, Divisor(b)));
     static BigInteger Divisor(BigInteger value) => value.IsZero ? throw new JsException(NewError("RangeError", "Division by zero")) : value;
-    public static object? Pow(object? left, object? right) => Compute(left, right, Math.Pow, Power);
+    public static object? Pow(object? left, object? right) => Compute(left, right, Power, Power);
     static BigInteger Power(BigInteger value, BigInteger exponent) => exponent.Sign < 0 ? throw new JsException(NewError("RangeError", "Exponent must be non-negative"))
         : exponent.IsZero || value.IsOne ? BigInteger.One : value.IsZero ? value : value == BigInteger.MinusOne ? exponent.IsEven ? BigInteger.One : value
         : BigInteger.Pow(value, Limited((value.GetBitLength() - 1) * exponent, exponent));

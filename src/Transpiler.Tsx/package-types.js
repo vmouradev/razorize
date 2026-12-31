@@ -7,7 +7,7 @@ const isForeign = declaration => /[\\/]node_modules[\\/]@types[\\/]|[\\/]typescr
 // Each entry is a declaration file, or { file, spec } for a package that publishes its components in separate paths.
 export function readPackageTypes(input, contracts = defaultContracts) {
   const entries = [input].flat().map(item => typeof item === "string" ? { file: item, spec: "" } : item);
-  const program = ts.createProgram(entries.map(item => item.file), { noEmit: true, strict: true, skipLibCheck: true, types: [], jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.Latest,
+  const program = ts.createProgram(entries.map(item => item.file), { noEmit: true, strict: true, skipLibCheck: true, types: [], jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.Latest,
     module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler });
   const checker = program.getTypeChecker();
   const modules = entries.map(({ file, spec }) => { const source = program.getSourceFile(file); return { spec, module: source && checker.getSymbolAtLocation(source) }; }).filter(item => item.module);
@@ -62,7 +62,7 @@ export function readPackageTypes(input, contracts = defaultContracts) {
     return { flag: "flag-event", number: "number-event", text: "text-event" }[kindOf(argument, adapter)] ?? "value-event";
   }
 
-  function describe(name) {
+  function describe(name, locate) {
     const symbol = exports.get(name);
     if (!symbol || !/^[A-Z]/.test(name)) return null;
     const type = checker.getTypeOfSymbol(target(symbol));
@@ -91,6 +91,8 @@ export function readPackageTypes(input, contracts = defaultContracts) {
       const kind = isOpenContent ? "content" : adapter.hasStyle && property.name === "style" ? "style" : (/^on[A-Z]/.test(property.name) && eventKind(value, adapter)) || kindOf(value, adapter);
       const isNumeric = kind === "text-number" || kind === "text-value" && parts(value).some(item => has(item, ts.TypeFlags.NumberLike));
       add(property.name, kind === "text-number" ? "text" : kind, { isNumeric, label: adapter.rename?.(property.name), isRequired: !(property.flags & ts.SymbolFlags.Optional) && !defaults?.getProperty(property.name) });
+      if (kind === "event" && parts(value).every(item => item.getCallSignatures().every(own => !own.getParameters().length))) parameters.at(-1).isBare = true;
+      if (locate && declarations.length === 1) parameters.at(-1).span = locate(declarations[0]);
     }
     if (isPolymorphic) add("component", "text");
     if (isPolymorphic && !used.has("childcontent")) add("children", "content");
@@ -100,7 +102,8 @@ export function readPackageTypes(input, contracts = defaultContracts) {
       const bound = parameters.find(own => own.source === item.source.slice(9));
       if (bound) Object.assign(item, { kind: "value-event", binds: bound.kind });
     }
-    return { name, parameters, ...(adapter.mount ? { mount: adapter.mount } : {}) };
+    const declaration = target(symbol).valueDeclaration;
+    return { name, parameters, ...(locate && declaration ? { span: locate(declaration) } : {}), ...(adapter.mount ? { mount: adapter.mount } : {}) };
   }
 
   const bindings = [...new Set(adapters.flatMap(adapter => adapter.bindings ?? []))];

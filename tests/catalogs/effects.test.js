@@ -250,7 +250,10 @@ test("translated effects, refs and events act on the browser like the original",
   const other = await browser.newPage();
   await other.goto(address);
   await other.waitForSelector("#loja");
-  await other.waitForTimeout(400);
+  await other.waitForFunction(() => {
+    const store = document.getElementById("loja");
+    return store && store.textContent !== "servidor";
+  }, null, { timeout: 10000 });
   assert.equal(await other.textContent("#loja"), "a", "Module state must not reach another user");
   const slow = await browser.newPage();
   await slow.addInitScript(() => {
@@ -273,12 +276,14 @@ test("translated effects, refs and events act on the browser like the original",
   await distant.waitForFunction(() => document.querySelector("#ticks")?.textContent === "3", null, { timeout: 20000 });
   await distant.waitForTimeout(1000);
   const rail = await distant.locator("#trilho").boundingBox();
-  await distant.mouse.move(rail.x + 10, rail.y + 5);
-  await distant.mouse.down();
-  await distant.mouse.move(rail.x + 60, rail.y + 5, { steps: 3 });
-  await distant.mouse.up();
-  await distant.waitForFunction(() => document.querySelector("#posicao").textContent === "60", null, { timeout: 8000 }).catch(() => {});
-  assert.equal(await distant.textContent("#posicao"), "60", "A drag that ends before the server answers must stop where the pointer was released");
+  for (const end of ["60", "110", "40", "90", "30"]) {
+    await distant.mouse.move(rail.x + 10, rail.y + 5);
+    await distant.mouse.down();
+    await distant.mouse.move(rail.x + Number(end), rail.y + 5, { steps: 3 });
+    await distant.mouse.up();
+    await distant.waitForFunction(value => document.querySelector("#posicao").textContent === value, end, { timeout: 8000 }).catch(() => {});
+    assert.equal(await distant.textContent("#posicao"), end, "A drag that ends before the runtime answers must stop where the pointer was released");
+  }
   for (const stay of [90, 110, 130]) {
     await distant.hover("#dica");
     await distant.waitForTimeout(stay);
@@ -296,7 +301,9 @@ test("translated effects, refs and events act on the browser like the original",
     await distant.click("#maiuscula");
     await distant.keyboard.press("Control+A");
     await distant.keyboard.type("abcdefghijkl", { delay });
-    await distant.waitForTimeout(1500);
+    await distant.waitForFunction(() => document.getElementById("maiuscula").value === "ABCDEFGHIJKL",
+      null, { timeout: 8000 });
+    await distant.waitForTimeout(500);
     assert.equal(await distant.inputValue("#maiuscula"), "ABCDEFGHIJKL", `A slow connection must not drop text typed every ${delay} ms`);
   }
 });
@@ -311,7 +318,10 @@ const Region = ({ name, close, leave }) => {
     setSize(document.body.offsetWidth);
     queueMicrotask(() => { const node = document.createElement("i"); node.className = "sobra-" + name; document.body.append(node); made.current = node; });
     leave(close);
-    return () => made.current?.remove();
+    return () => {
+      made.current?.remove();
+      document.body.setAttribute("data-closed", name);
+    };
   }, []);
   return size > 0 && "aqui";
 };
@@ -324,8 +334,12 @@ export const App = () => jsx("main", { children: Object.keys(leaves).map(name =>
     const page = await browser.newPage();
     await page.goto(url);
     await page.waitForSelector("#abrir-clique");
-    await page.waitForTimeout(500);
-    for (const name of names) for (let turn = 0; turn < 4; turn++) { await page.click("#abrir-" + name); await page.waitForTimeout(250); }
+    for (const name of names) for (let turn = 0; turn < 4; turn++) {
+      await page.evaluate(() => document.body.removeAttribute("data-closed"));
+      await page.click("#abrir-" + name);
+      await page.waitForFunction(key => document.body.getAttribute("data-closed") === key &&
+        document.getElementById("breve-" + key).textContent === "", name, { timeout: 10000 });
+    }
     const seen = await page.evaluate(names => names.map(name => [name, document.querySelectorAll(".sobra-" + name).length, document.getElementById("breve-" + name).textContent]), names);
     await page.close();
     return seen;
@@ -430,6 +444,10 @@ export const App = () => {
     for (const wait of waits) {
       await page.evaluate(wait => new Promise(done => { document.getElementById("alternar").click(); setTimeout(() => { document.getElementById("alternar").click(); done(); }, wait); }), wait);
       await page.waitForTimeout(400);
+      if (await page.locator("body > li").count()) {
+        await page.waitForFunction(() => [...document.querySelectorAll("body > li")].some(item =>
+          item.textContent.endsWith("filho:desliga")), null, { timeout: 10000 });
+      }
       seen.push(await page.evaluate(() => { const items = [...document.querySelectorAll("body > li")]; items.forEach(item => item.remove()); return items.map(item => item.textContent.replace(/^\d+/, "")); }));
     }
     await page.close();
@@ -583,7 +601,12 @@ export const App = () => {
     await page.waitForSelector("#field");
     await page.waitForTimeout(1500);
     await page.focus("#field");
-    for (const key of ["ArrowDown", "Enter", "ArrowDown", "ArrowDown", "Enter"]) { await page.keyboard.press(key); await page.waitForTimeout(20); }
+    for (const key of ["ArrowDown", "Enter", "ArrowDown", "ArrowDown", "Enter"]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(20);
+      // On a busy machine the next key can reach the React page before its own timer.
+      if (url === react) await page.evaluate(() => new Promise(done => setTimeout(done, 5)));
+    }
     await page.waitForFunction(() => document.querySelector("output").textContent.length >= 3, null, { timeout: 15000 }).catch(() => {});
     await page.waitForTimeout(1000);
     seen.push([await page.textContent("output"), await page.evaluate(() => scrollY)]);

@@ -40,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-For a pinned install, use `npm install -g razorize@0.3.2`. To install a local archive, run `npm install -g ./razorize-0.3.2.tgz`. Remove either install with `npm uninstall -g razorize`.
+For a pinned install, use `npm install -g razorize@0.4.0`. To install a local archive, run `npm install -g ./razorize-0.4.0.tgz`. Remove either install with `npm uninstall -g razorize`.
 
 ## Quick start
 
@@ -230,11 +230,16 @@ Run `razorize` without arguments for the interactive terminal. Help text is in P
 | Command | Purpose |
 | --- | --- |
 | `razorize inspect <folder>` | Inventory source modules and exports. |
+| `razorize analyze <folder>` | Report which components can be converted and why others were blocked. |
 | `razorize convert <folder> --out <dir> --name <Name>` | Build a library with a PascalCase project name. Keep input and output directories separate. |
 | `razorize verify <library> --plan <file> --out <dir>` | Compare the library against a reference. Add `--strict` to propagate verification failures to the exit code. |
 | `razorize fetch` | Retrieve a pinned Git commit, npm version or offline archive. See `razorize help fetch`. |
 | `razorize resources <folder> --scope <name>` | Inspect styles, images, fonts and licenses. |
 | `razorize help [command]` · `razorize version` | Show usage or the installed version. |
+
+### Compatibility analysis
+
+Use `razorize analyze ./app --package @mantine/core --select Badge --json` to check one export or `razorize analyze ./ui` for source code. Analysis skips library generation and compilation. The `coverage` field is the fraction of analyzed exports accepted by the transpiler, or `null` when no exports were assessed. Visual equivalence remains unverified. Exit codes are 0 for complete analysis without conversion blockers, 2 for incomplete conversion and 1 for errors.
 
 ### Package conversion
 
@@ -248,13 +253,43 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `convert` | Effect |
 | --- | --- |
 | `--package <name>` | Resolve the installed package from the input folder. |
+| `--contract <file.mjs>` | Add a local component contract to the built-in `--package` contracts. |
 | `--provider` · `--plugin` | Supply a React wrapper or Vue plugin, such as `ChakraProvider:value=defaultSystem` or `primevue#Config`. |
 | `--select` | Repeat once per export. Omit to consider all candidates. |
 | `--strict` | Prevent a partial conversion from being written. |
 | `--dry-run` | Preview changes without building or writing the destination. |
+| `--strategy` | Folders default to `native` and packages to `runtime`. Forcing an incompatible backend blocks the export. |
+| `--watch` | Convert immediately and again after changes. Stop with Ctrl+C. With `--json`, each attempt emits one line including `exitCode`. |
+| `--no-cache` | Disable local cache reads and writes. Previews with `--dry-run` already bypass the cache. |
 | `--no-js` | Disable JavaScript emission in source mode. |
 
+With `--strategy auto`, folders only accept React constructs covered by native equivalence tests. Anything without that coverage goes to the runtime. `hybrid` uses native Razor for everything it can emit and the runtime for the rest, in the same library. Each exported component belongs entirely to one of them. In folders, the runtime reads React only, requires `@types/react`, and blocks Tailwind, CSS Modules, code from installed packages, and elements that cannot receive the style scope. In packages, `hybrid` and `native` read simple compiled `jsx()` components whose parameters match the declaration, and `auto` still uses the runtime. When a runtime component reads the elements it receives, the others also move to the runtime when possible. See `strategy` and `strategyReasons` in `reports/conversion.json`. Run `verify` to evaluate your component.
+
 **Conversion exit codes** — `0` complete, `1` error, `2` incomplete. A partial conversion can write supported components. Check `isPromoted` to see whether the destination holds the requested result.
+
+#### Local package contracts
+
+Use only trusted files. `--contract` executes the module in Node with your user permissions, even during `--dry-run`. Paths are relative to the working directory. Conversion caching is disabled and changes to the module require restarting `--watch`. The separate `--plugin` option still configures Vue plugins.
+
+To recognize a function `Score(props)` that returns a number, save the example as `numeric.mjs`. Return `null` to skip an export. If two contracts recognize the same export, conversion fails with `ambiguous-component`.
+
+```js
+export const apiVersion = 1;
+export default ({ checker }) => ({
+  match(name, type) {
+    const [signature] = type.getCallSignatures();
+    if (name !== "Score" || !signature || checker.typeToString(signature.getReturnType()) !== "number") return null;
+    const [props] = signature.getParameters();
+    return props ? { props: checker.getTypeOfSymbol(props) } : null;
+  }
+});
+```
+
+```sh
+razorize convert ./app --package scores --contract ./numeric.mjs --out ./scores --name ScoreUI
+```
+
+A contract can also teach a new component format. Return `mount` with the path of a local module that exports `adapt(original)` and returns a React component, and `bindings: [bindings.react]` using the `bindings` the factory receives. The adapter is translated together with the package. See [`hybrid.test.js`](tests/catalogs/hybrid.test.js) for a complete example with a widget that uses no framework. The original JavaScript does not run in the browser, so the translator limits still apply.
 
 **Verification has its own exit codes.** With `verify --strict`, an approved plan returns `0`, an unapproved plan without failed items returns `2`, and a failed item returns `3`. Check `verification.json` in the directory passed to `verify --out` for the measured results.
 
@@ -268,23 +303,23 @@ generated/
 ├── samples/Gallery/
 ├── reports/
 │   ├── conversion.json
+│   ├── diagnostics.sarif
+│   ├── mapping.json
 │   └── verification.json
 ├── source.lock.json
 ├── THIRD-PARTY-NOTICES.txt
 └── README.md
 ```
 
+`reports/mapping.json` maps original exports and properties to generated components, files and parameters. `reports/diagnostics.sarif` lists conversion diagnostics in SARIF 2.1.0 format.
+
+In `reports/mapping.json`, each `locations` entry links an `original` span to a `generated` position. Lines and columns start at 1. Columns count UTF-16 code units. Razor mappings cover markup elements, attributes, events and expressions, nested ones included, plus parameters, boolean states and instance identifiers. Package mappings cover classes and properties with identifiable TypeScript declarations, including properties inherited from a shared generated class. The parts of an expression and runtime instructions do not have individual mappings.
+
 The quick start produces this layout. Package mode generates `.cs` components, `Scripts/Library.cs`, `Runtime/` and `wwwroot/script-bridge.js`. For styles and static assets, follow the generated README. The lock file records source, tooling and output information for subsequent conversions.
 
-## Current limitations
-
-- On Blazor WebAssembly, the browser suite covers React packages in Chromium with a published .NET 10 app. WebAssembly threads and other browsers have not been checked. `razorize verify` and the generated gallery run on Blazor Server.
-- Source readers implement subsets of each framework. The package translator has gaps such as decorators and classes extending browser types like `HTMLElement`. The tagline uses “web components” broadly. Custom Elements are not a supported package contract.
-- On Blazor Server, round trips affect pointer input and layout reads. A conditional `preventDefault` may arrive after the browser performs its default action. On Blazor WebAssembly it arrives in time unless the runtime is still busy with an earlier event. On both hosts, the browser itself keeps the page still when an arrow key is pressed in a `combobox` or `listbox` field.
-- React Aria collections, such as `ComboBox` and `ListBox`, render into a DOM written in JavaScript and are not supported.
-- On Blazor Server, once eight renders are paused in a [host](src/Transpiler.Runtime/JsHost.cs), further work queues before the render body starts. This can delay display under load.
-
 ## Roadmap
+
+Known limitations and the plans to fix them are in the [open issues](https://github.com/vmouradev/razorize/issues).
 
 **Proposed work for discussion.** Extend interaction plans to more composite components, publish reproducible performance baselines and measure render queue latency across concurrent circuits. These are proposals without release dates.
 

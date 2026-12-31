@@ -1,5 +1,6 @@
 import ts from "typescript";
-import { fileURLToPath } from "node:url";
+import { realpathSync } from "node:fs";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import { contentBinding, reactBinding } from "./script-bindings.js";
 
 export function reactComponents({ program, checker, exports, target, parts, isForeign }) {
@@ -74,3 +75,26 @@ export function vueComponents({ program, checker }) {
 }
 
 export const defaultContracts = [reactComponents, textComponents, vueComponents];
+
+export async function loadContracts(path) {
+  const invalid = message => Object.assign(new Error(message), { code: "invalid-contract" });
+  if (!path.endsWith(".mjs") || /^(?:[a-z][a-z0-9+.-]*:\/\/|[\\/]{2})/i.test(path)) {
+    throw invalid("Specify a local .mjs contract file.");
+  }
+  let extension;
+  try {
+    extension = await import(pathToFileURL(realpathSync.native(path)).href);
+  } catch (error) {
+    throw invalid("Cannot load the package contract: " + error.message);
+  }
+  if (extension.apiVersion !== 1 || typeof extension.default !== "function") {
+    throw invalid("A contract must export apiVersion = 1 and a default factory.");
+  }
+  return [...defaultContracts, context => {
+    const adapter = extension.default({ ...context, bindings: { react: reactBinding, content: contentBinding } });
+    if (adapter !== null && typeof adapter?.match !== "function") {
+      throw invalid("The contract factory must return null or an adapter with match(name, type).");
+    }
+    return adapter;
+  }];
+}

@@ -142,7 +142,7 @@ public static class JsEvents
         string source = attribute == "ondblclick" ? "dblclick" : type;
         string? controlled = name is not ("onChange" or "onInput") ? null : Js.Nullish(element.Props.Read("checked")) ? "value" : "checked";
         bool isControlled = controlled is not null && !Js.Nullish(element.Props.Read(controlled));
-        builder.AddAttribute(13, attribute, EventCallback.Factory.Create<EventArgs>(element, args =>
+        builder.AddAttribute(12, attribute, EventCallback.Factory.Create<EventArgs>(element, args =>
         {
             if (owner?.Host is not { } host)
             {

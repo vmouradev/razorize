@@ -40,7 +40,7 @@ npm install -g razorize
 razorize version
 ```
 
-Para fixar a versão, use `npm install -g razorize@0.3.2`. Para instalar um arquivo local, execute `npm install -g ./razorize-0.3.2.tgz`. Para remover, use `npm uninstall -g razorize`.
+Para fixar a versão, use `npm install -g razorize@0.4.0`. Para instalar um arquivo local, execute `npm install -g ./razorize-0.4.0.tgz`. Para remover, use `npm uninstall -g razorize`.
 
 ## Início rápido
 
@@ -230,11 +230,16 @@ Execute `razorize` sem argumentos para abrir o terminal interativo. Use `--json`
 | Comando | Função |
 | --- | --- |
 | `razorize inspect <pasta>` | Inventaria módulos e exportações. |
+| `razorize analyze <pasta>` | Mostra quais componentes podem ser convertidos e por que os demais foram bloqueados. |
 | `razorize convert <pasta> --out <destino> --name <Nome>` | Gera uma biblioteca com nome em PascalCase. Separe as pastas de origem e destino. |
 | `razorize verify <biblioteca> --plan <arquivo> --out <destino>` | Compara a biblioteca com a referência. Adicione `--strict` para sinalizar reprovações no código de saída. |
 | `razorize fetch` | Obtém um commit Git, uma versão npm ou um arquivo offline. Consulte `razorize help fetch`. |
 | `razorize resources <pasta> --scope <nome>` | Inspeciona estilos, imagens, fontes e licenças. |
 | `razorize help [comando]` · `razorize version` | Exibe a ajuda ou a versão instalada. |
+
+### Análise de compatibilidade
+
+Use `razorize analyze ./app --package @mantine/core --select Badge --json` para verificar uma exportação ou `razorize analyze ./ui` para analisar código-fonte. A análise não gera nem compila a biblioteca. O campo `coverage` mede a fração das exportações analisadas que o transpilador aceita e vale `null` quando não há exportações avaliadas. A equivalência visual continua pendente. O código de saída é 0 para análise completa sem bloqueios de conversão, 2 para conversão parcial e 1 para erro.
 
 ### Conversão de pacotes
 
@@ -248,13 +253,43 @@ razorize convert ./app --package @mantine/core --provider MantineProvider --sele
 | `convert` | Efeito |
 | --- | --- |
 | `--package <nome>` | Localiza o pacote instalado na pasta de entrada. |
+| `--contract <arquivo.mjs>` | Acrescenta um contrato local de componentes aos contratos padrão de `--package`. |
 | `--provider` · `--plugin` | Informa um provedor React ou plugin Vue, como `ChakraProvider:value=defaultSystem` ou `primevue#Config`. |
 | `--select` | Repita uma vez por componente. Omita para considerar todos os candidatos. |
 | `--strict` | Impede a gravação de uma conversão parcial. |
 | `--dry-run` | Antecipa as mudanças sem compilar nem gravar no destino. |
+| `--strategy` | Por padrão, pastas usam `native` e pacotes usam `runtime`. Uma estratégia forçada incompatível bloqueia a exportação. |
+| `--watch` | Converte imediatamente e repete após alterações. Use Ctrl+C para parar. Com `--json`, cada tentativa emite uma linha com `exitCode`. |
+| `--no-cache` | Desativa a leitura e a gravação do cache local. Simulações com `--dry-run` já ignoram o cache. |
 | `--no-js` | Desativa a emissão de JavaScript no modo de código-fonte. |
 
+Com `--strategy auto`, pastas só aceitam construções React cobertas pelos testes de equivalência nativa. O que não tem essa cobertura vai para o runtime. `hybrid` usa o Razor nativo em tudo que ele consegue emitir e o runtime no restante, na mesma biblioteca. Cada componente exportado fica inteiro em um dos dois. Em pastas, o runtime lê apenas React, exige `@types/react` instalado e bloqueia Tailwind, CSS Modules, código de pacotes instalados e elementos que não recebem o escopo de estilos. Em pacotes, `hybrid` e `native` leem componentes `jsx()` compilados simples, com os mesmos parâmetros da declaração, e `auto` continua no runtime. Quando um componente do runtime lê os elementos que recebe, os demais também vão para o runtime, se possível. Consulte `strategy` e `strategyReasons` em `reports/conversion.json`. Execute `verify` para avaliar o seu componente.
+
 **Códigos de saída da conversão** — `0` completa, `1` erro, `2` incompleta. Uma conversão parcial pode gravar os componentes aceitos. Confira `isPromoted` para saber se o destino contém o resultado solicitado.
+
+#### Contratos locais de pacotes
+
+Use apenas arquivos de confiança. `--contract` executa o módulo no processo Node com as permissões do usuário, inclusive em `--dry-run`. O caminho é relativo ao diretório de trabalho. O cache de conversão fica desativado e alterações no módulo exigem reiniciar `--watch`. A opção `--plugin` continua destinada aos plugins Vue.
+
+Para reconhecer uma função `Score(props)` que retorna um número, salve o exemplo em `numeric.mjs`. Retorne `null` para ignorar uma exportação. Se dois contratos reconhecerem a mesma exportação, a conversão falha com `ambiguous-component`.
+
+```js
+export const apiVersion = 1;
+export default ({ checker }) => ({
+  match(name, type) {
+    const [signature] = type.getCallSignatures();
+    if (name !== "Score" || !signature || checker.typeToString(signature.getReturnType()) !== "number") return null;
+    const [props] = signature.getParameters();
+    return props ? { props: checker.getTypeOfSymbol(props) } : null;
+  }
+});
+```
+
+```sh
+razorize convert ./app --package scores --contract ./numeric.mjs --out ./scores --name ScoreUI
+```
+
+O contrato também pode ensinar um formato novo de componente. Devolva `mount` com o caminho de um módulo local que exporte `adapt(original)` e retorne um componente React, e `bindings: [bindings.react]` com o `bindings` recebido pela função. O adaptador é traduzido junto com o pacote. Há um exemplo completo, com um widget sem framework, em [`hybrid.test.js`](tests/catalogs/hybrid.test.js). O recurso não executa JavaScript original no navegador e está sujeito aos limites do tradutor.
 
 **A verificação tem códigos próprios.** Com `verify --strict`, um roteiro aprovado retorna `0`, um roteiro sem aprovação e sem itens com falha retorna `2` e um item com falha leva ao retorno `3`. Consulte as medições em `verification.json` na pasta indicada em `verify --out`.
 
@@ -268,23 +303,23 @@ generated/
 ├── samples/Gallery/
 ├── reports/
 │   ├── conversion.json
+│   ├── diagnostics.sarif
+│   ├── mapping.json
 │   └── verification.json
 ├── source.lock.json
 ├── THIRD-PARTY-NOTICES.txt
 └── README.md
 ```
 
+O arquivo `reports/mapping.json` relaciona as exportações e propriedades originais aos componentes, arquivos e parâmetros gerados. O arquivo `reports/diagnostics.sarif` reúne os diagnósticos da conversão em SARIF 2.1.0.
+
+Em `reports/mapping.json`, cada entrada de `locations` relaciona o intervalo `original` ao ponto `generated`. Linhas e colunas começam em 1 e as colunas contam unidades UTF-16. Para Razor, o mapa cobre elementos, atributos, eventos e expressões do markup, inclusive aninhados, parâmetros, estados booleanos e identificadores de instância. Para pacotes, cobre classes e propriedades com declaração TypeScript identificável, inclusive propriedades herdadas de uma classe gerada compartilhada. O mapa não atribui uma origem individual às partes de uma expressão nem às instruções do runtime.
+
 O início rápido produz essa estrutura. No modo de pacote, a biblioteca recebe componentes `.cs`, `Scripts/Library.cs`, `Runtime/` e `wwwroot/script-bridge.js`. Para estilos e recursos estáticos, consulte o README gerado. O arquivo de controle registra informações sobre origem, ferramentas e saída para conversões posteriores.
 
-## Limitações atuais
-
-- No Blazor WebAssembly, a suíte de navegador cobre pacotes React no Chromium com um aplicativo .NET 10 publicado. Threads do WebAssembly e outros navegadores não foram verificados. O `razorize verify` e a galeria gerada usam o Blazor Server.
-- Cada leitor cobre um subconjunto do framework. O tradutor de pacotes tem lacunas como decorators e classes derivadas de tipos do navegador, como `HTMLElement`. A expressão “web components” da capa tem sentido amplo. Custom Elements não têm contrato de pacote implementado.
-- No Blazor Server, a comunicação com o servidor afeta eventos de ponteiro e leituras de layout. Um `preventDefault` condicional pode chegar após a ação padrão do navegador. No Blazor WebAssembly ele chega a tempo, exceto quando o runtime ainda está ocupado com um evento anterior. Nos dois modos, o próprio navegador mantém a página parada quando uma seta é pressionada em um campo `combobox` ou `listbox`.
-- As coleções do React Aria, como `ComboBox` e `ListBox`, são desenhadas em um DOM escrito em JavaScript e não têm suporte.
-- No Blazor Server, quando oito renderizações estão pausadas em um [host](src/Transpiler.Runtime/JsHost.cs), as próximas entram na fila antes de iniciar o corpo do componente. Isso pode atrasar a exibição sob carga.
-
 ## Próximos passos
+
+As limitações conhecidas e os planos de correção estão nas [issues abertas](https://github.com/vmouradev/razorize/issues).
 
 **Propostas para discussão.** Ampliar os roteiros de interação para mais componentes compostos, publicar medições de desempenho reproduzíveis e medir a latência da fila de renderização em circuitos concorrentes. As propostas ainda não têm versão definida.
 

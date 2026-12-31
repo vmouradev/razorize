@@ -5,7 +5,8 @@
   "scripts": {
     "build": "node build.js",
     "test": "node --test catalog.test.js comparison/comparison.test.js && npm run test:motion && npm run test:composition && npm run test:script && npm run test:wasm",
-    "test:script": "node --test --test-concurrency=1 script.test.js effects.test.js classes.test.js dates.test.js browser.test.js",
+    "test:script": "node --test --test-concurrency=1 native.test.js hybrid.test.js script.test.js effects.test.js classes.test.js dates.test.js browser.test.js space-key.test.js keyboard-order.test.js timer-frame-order.test.js",
+    "test:bridge": "node --test input-cancellation.test.js",
     "test:wasm": "node --test --test-concurrency=1 wasm.test.js",
     "test:motion": "node --test motion.test.js",
     "test:angular": "dotnet build ../../tools/Transpiler.Inspect -c Release && node --test angular.test.js",

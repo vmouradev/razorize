@@ -176,3 +176,18 @@ test("inherit on the outermost element keeps the page style of the library", asy
   assert.match(css, /:where\(\[data-ui="ui"\] \[data-ui="ui"\]\) \{[^}]*--_ui-color: initial/);
   assert.doesNotMatch((await convertStyles("body { color: red } a { top: 0 }", { scope: "ui" })).css, /--_ui/);
 });
+
+test("shared CSS resource scanning ignores strings, comments, fragments and data URIs while catching real URLs", async () => {
+  const safe = await convert(`
+    /* @import "./ignored.css"; url(./ignored.png) */
+    .a {
+      mask: url(#mask);
+      clip-path: url("#mask");
+      filter: url('#mask');
+      mask-image: url( #mask );
+      background: /* url(./comment.png) */ url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>"), image-set("data:image/png;base64,AA==" 1x, url('#shape') 2x);
+      content: "url(./not-a-url.png)";
+    }`);
+  assert.deepEqual(safe.diagnostics, []);
+  assert.deepEqual(safe.inventory.resources, []);
+});

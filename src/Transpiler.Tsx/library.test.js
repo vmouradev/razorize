@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -357,6 +357,9 @@ test("a selection converts its dependencies and ignores problems of the other ex
   assert.deepEqual(page.omitted, ["Badge", "Card", "Left", "Odd", "Other", "Styled", "Tag"]);
   assert.deepEqual(page.included.map(({ component, requiredBy }) => [component, requiredBy]).sort(), [["C", ["Right"]], ["Card", ["Page"]], ["Icon", ["Page"]]]);
   assert.deepEqual(readdirSync(join(output, "src/MinhaUI/Components")).sort(), ["C.razor", "Card.razor", "Icon.razor", "Page.razor", "Right.razor"]);
+  const mapping = JSON.parse(readFileSync(join(output, "reports/mapping.json"), "utf8"));
+  assert.deepEqual(mapping.components.map(item => item.exportName), ["Page", "Right"]);
+  assert.equal(JSON.parse(readFileSync(join(output, "reports/diagnostics.sarif"), "utf8")).version, "2.1.0");
   assert.deepEqual(JSON.parse(readFileSync(join(output, "reports/conversion.json"), "utf8")).omitted, page.omitted);
   const { modules } = JSON.parse(readFileSync(join(output, "source.lock.json"), "utf8")).source;
   assert.equal(page.input.files, modules.length);
@@ -445,4 +448,114 @@ const open = ref(false);
     .map(([, content]) => Buffer.from(content, "base64").toString()).join("");
   assert.ok(css.includes(`.card[${marker}]`));
   assert.ok(css.indexOf(".tag[") < css.indexOf(".card["));
+});
+test("conversion strategies respect the selected backend and do not promote previews", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"ui","main":"index.tsx","license":"MIT"}',
+    "index.tsx": 'export function Hello() { return <p>Hello</p>; }'
+  });
+  const output = folder(t);
+  const preview = strategy => convert(source, output, "MinhaUI", "--no-cache", "--strategy", strategy, "--dry-run");
+  const result = await preview("auto");
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.equal(result.exports[0].strategy, "native");
+  assert.equal(result.exports[0].verification, "not-run");
+  const blocked = await preview("runtime");
+  assert.equal(blocked.status, 2);
+  assert.equal(blocked.exports[0].strategy, null);
+  assert.ok(blocked.exports[0].strategyReasons.some(item => item.code === "missing-types"));
+  assert.equal((await preview("unknown")).code, "option");
+  assert.deepEqual(readdirSync(output), []);
+});
+
+test("watch streams every conversion and recovers after an invalid input", { timeout: 60000 }, async t => {
+  const source = folder(t, { "package.json": "{" });
+  const output = folder(t);
+  const child = spawn(process.execPath, [cli, "convert", source, "--out", output, "--name", "MinhaUI", "--watch", "--dry-run", "--json"]);
+  t.after(() => child.kill());
+  const { createInterface } = await import("node:readline");
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const first = await lines.next();
+  assert.equal(first.done, false);
+  assert.equal(JSON.parse(first.value).exitCode, 1);
+  writeFileSync(join(source, "index.tsx"), "export function Hello() { return <p>Hello</p>; }");
+  writeFileSync(join(source, "package.json"), '{"name":"ui","main":"index.tsx","license":"MIT"}');
+  const second = JSON.parse((await lines.next()).value);
+  assert.equal(second.exitCode, 0, JSON.stringify(second));
+  assert.deepEqual(readdirSync(output), []);
+});
+
+test("maps original TSX lines to emitted markup and the public parameter", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"ui","main":"index.tsx","license":"MIT"}',
+    "index.tsx": 'import { useState } from "react";\nexport function Greeting({ title }: {\n  title: string;\n}) {\n  const [open, setOpen] = useState(false);\n  return <button onClick={() => setOpen(!open)} hidden={open}>{title}</button>;\n}'
+  });
+  const output = folder(t);
+  const result = await convertLibrary(source, { output, name: "Demo", compile: approve });
+  assert.equal(result.exitCode, 0, JSON.stringify(result));
+  const { locations } = JSON.parse(readFileSync(join(output, "reports/mapping.json"), "utf8"));
+  const markup = locations.find(item => item.kind === "markup");
+  const parameter = locations.find(item => item.kind === "parameter");
+  const content = readFileSync(join(output, "src/Demo/Components/Greeting.razor"), "utf8").split("\n");
+  assert.equal(markup.original.source, "index.tsx");
+  assert.equal(markup.original.startLine, 6);
+  assert.equal(content[markup.generated.line - 1].slice(markup.generated.column - 1, markup.generated.column + 6), "<button");
+  assert.equal(parameter.original.startLine, 3);
+  const state = locations.find(item => item.kind === "state");
+  assert.equal(state.original.startLine, 5);
+  assert.ok(content[state.generated.line - 1].slice(state.generated.column - 1).startsWith("__state0;"));
+  assert.equal(parameter.generated.file, "src/Demo/Components/Greeting.razor");
+  assert.ok(content[parameter.generated.line - 1].slice(parameter.generated.column - 1).startsWith("Title {"));
+});
+
+test("maps nested elements, attributes, events and expressions without changing the output", async t => {
+  const source = folder(t, {
+    "package.json": '{"name":"ui","main":"index.tsx","license":"MIT"}',
+    "index.tsx": `import { useState } from "react";
+export function Greeting({ title }: { title: string }) {
+  const [open, setOpen] = useState(false);
+  return <section>
+    <h2
+      title={title}>{title}</h2>
+    {open ? <p>one</p> : <Mark/>}
+    <button
+      onClick={() => setOpen(!open)}>go</button>
+  </section>;
+}
+function Mark() { return <i>mark</i>; }`
+  });
+  const output = folder(t);
+  const result = await convertLibrary(source, { output, name: "Demo", compile: approve });
+  assert.equal(result.exitCode, 0, JSON.stringify(result));
+  const content = readFileSync(join(output, "src/Demo/Components/Greeting.razor"), "utf8");
+  assert.doesNotMatch(content, /[\u0000-\u0008\u000b-\u001f]/);
+  const rows = content.split("\n");
+  const { locations } = JSON.parse(readFileSync(join(output, "reports/mapping.json"), "utf8"));
+  const found = locations.filter(item => item.component === "Greeting").map(({ kind, original, generated }) => [kind, original.startLine, rows[generated.line - 1].slice(generated.column - 1)]);
+  const at = (kind, line, start) => assert.ok(found.some(item => item[0] === kind && item[1] === line && item[2].startsWith(start)), `${kind} ${line} ${start}\n${JSON.stringify(found)}`);
+  at("element", 5, "<h2");
+  at("attribute", 6, "title=");
+  at("expression", 6, "@(Title)");
+  at("element", 7, "<p");
+  at("element", 7, "<Mark");
+  at("element", 8, "<button");
+  at("event", 9, "@onclick=");
+  assert.equal(found.filter(([kind, line]) => line === 4 && ["markup", "element"].includes(kind)).length, 1);
+});
+
+test("analyze reports blocked source exports without a destination or build", t => {
+  const source = folder(t, {
+    "package.json": '{"name":"sample","main":"index.tsx","license":"MIT"}',
+    "index.tsx": 'export function Good(){return <p>ok</p>} export function Missing(){return <Other/>}'
+  });
+  const before = tree(source);
+  const run = spawnSync(process.execPath, [cli, "analyze", source, "--json"], { encoding: "utf8" });
+  assert.equal(run.status, 2, run.stdout + run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.deepEqual(report.totals, { exports: 2, complete: 1, blocked: 1 });
+  assert.deepEqual(report.strategies, { native: 1, runtime: 0 });
+  assert.equal(report.coverage, 0.5);
+  assert.ok(report.diagnostics.some(item => item.exportName === "Missing"));
+  assert.equal(report.verification, "not-run");
+  assert.deepEqual(tree(source), before);
 });

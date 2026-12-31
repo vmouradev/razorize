@@ -225,6 +225,10 @@ test("a published package becomes a typed library that reads Blazor content", as
   assert.deepEqual(result.totals, { exports: 6, complete: 5, blocked: 1 });
   assert.deepEqual(result.exports.map(item => [item.export, item.conversion, item.diagnostics.map(({ code, line }) => `${code}:${line}`)]), [
     ["Loader", "blocked", ["unsupported-script:16"]], ["Meter", "complete", []], ["Portal", "complete", []], ["Provider", "complete", []], ["Tab", "complete", []], ["Tabs", "complete", []]]);
+  const mapping = JSON.parse(readFileSync(join(root, "out/reports/mapping.json"), "utf8"));
+  assert.ok(mapping.components.find(item => item.exportName === "Tabs").parameters.some(item => item.source === "gap" && item.target === "Gap"));
+  const sarif = JSON.parse(readFileSync(join(root, "out/reports/diagnostics.sarif"), "utf8"));
+  assert.ok(sarif.runs[0].results.some(item => item.ruleId === "unsupported-script"));
   const tabs = readFileSync(join(root, "out/src/Demo.Ui/Components/Tabs.cs"), "utf8");
   assert.deepEqual([...tabs.matchAll(/\[Parameter\] public (\S+) (\w+) /g)].map(match => match.slice(1).join(" ")), ["string? Value", "string? Gap", "object? GapObject", "double? Size", "bool? Loop", "object? Items",
     "RenderFragment? Legend", "string? Style", "object? StyleObject", "string? ClassName", "string? TabsValue", "EventCallback<string?> OnPick", "EventCallback<bool> OnOpen", "EventCallback<EventArgs> OnPress", "RenderFragment? ChildContent", "string? Component", "Action<ElementReference>? ElementRef"]);
@@ -306,4 +310,152 @@ test("grouped exports and packages split by path keep every component", async t 
   const split = await convert("split-ui");
   assert.equal(split.exitCode, 0, JSON.stringify(split.diagnostics));
   assert.deepEqual(split.exports.map(item => item.export), ["Button", "Field", "OtherButton"]);
+});
+
+test("package CSS rejects missing declared stylesheets in strict preview", async t => {
+  const compile = () => { throw new Error("must not build"); };
+  const preview = (input, options) => convertPackage(input, { ...options, provider: null, selection: ["Tab"], isStrict: true, isPreview: true, compile });
+
+  {
+    const { input, options } = workspace(t);
+    rmSync(join(input, "node_modules/@acme/ui/styles.css"));
+    const missing = await preview(input, options);
+    assert.equal(missing.exitCode, 2, JSON.stringify(missing));
+    assert.equal(missing.isPromoted, false);
+    assert.equal(missing.isDistributable, false);
+    assert.ok(missing.diagnostics.some(item => item.code === "unresolved-resource"), JSON.stringify(missing.diagnostics));
+  }
+
+  {
+    const { input, options } = workspace(t);
+    const pkgPath = join(input, "node_modules/@acme/ui/package.json");
+    const manifest = JSON.parse(readFileSync(pkgPath, "utf8"));
+    delete manifest.exports["./styles.css"];
+    manifest.style = "./missing.css";
+    writeFileSync(pkgPath, JSON.stringify(manifest));
+    const missingField = await preview(input, options);
+    assert.equal(missingField.exitCode, 2, JSON.stringify(missingField));
+    assert.equal(missingField.isDistributable, false);
+    assert.ok(missingField.diagnostics.some(item => item.code === "unresolved-resource"), JSON.stringify(missingField.diagnostics));
+  }
+
+  {
+    const { input, options } = workspace(t);
+    const pkgPath = join(input, "node_modules/@acme/ui/package.json");
+    const manifest = JSON.parse(readFileSync(pkgPath, "utf8"));
+    manifest.exports["./styles.css"] = "../outside.css";
+    writeFileSync(pkgPath, JSON.stringify(manifest));
+    const outside = await preview(input, options);
+    assert.equal(outside.exitCode, 2, JSON.stringify(outside));
+    assert.equal(outside.isDistributable, false);
+    assert.ok(outside.diagnostics.some(item => item.code === "outside-root"), JSON.stringify(outside.diagnostics));
+  }
+});
+
+test("package CSS accepts fragments, data URIs, comments and string literals while rejecting real imports and URLs in strict preview", async t => {
+  const compile = () => { throw new Error("must not build"); };
+  const preview = (input, options) => convertPackage(input, { ...options, provider: null, selection: ["Tab"], isStrict: true, isPreview: true, compile });
+
+  {
+    const { input, options } = workspace(t);
+    const cssPath = join(input, "node_modules/@acme/ui/styles.css");
+    writeFileSync(cssPath, `/* @import "./ignored.css"; background: url(./ignored.png); */
+.tab {
+  mask: url(#mask);
+  clip-path: url("#mask");
+  filter: url('#mask');
+  mask-image: url( #mask );
+  background-image: /* url(./commented.png) */ url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>"), url('data:image/png;base64,AA=='), url(data:image/gif;base64,R0lGODlhAQABAAAAACw=);
+  content: "url(./literal.png) @import './literal.css'";
+}
+`);
+    const safe = await preview(input, options);
+    assert.equal(safe.exitCode, 0, JSON.stringify(safe.diagnostics));
+    assert.equal(safe.isDistributable, true);
+    assert.deepEqual(safe.diagnostics, []);
+  }
+
+  const rejectedCases = [
+    ["\n.tab { background: url(./icon.png); }", "unresolved-resource", 2],
+    ["\n.tab { background: url(\"https://cdn.example.com/icon.png\"); }", "external-url", 2],
+    ["\n.tab { background: image-set(\"icon.png\" 1x, url(\"data:image/png;base64,AA==\") 2x); }", "unresolved-resource", 2],
+    ["\n@import \"./tokens.css\";", "unresolved-resource", 2],
+    ["\n@import url(\"https://cdn.example.com/tokens.css\");", "external-url", 2],
+    ["\n.tab { color: red", "invalid-css", 2]
+  ];
+  for (const [css, expectedCode, expectedLine] of rejectedCases) {
+    const { input, options } = workspace(t);
+    writeFileSync(join(input, "node_modules/@acme/ui/styles.css"), css);
+    const rejected = await preview(input, options);
+    assert.equal(rejected.exitCode, 2, `${css} => ${JSON.stringify(rejected)}`);
+    assert.equal(rejected.isPromoted, false);
+    assert.equal(rejected.isDistributable, false);
+    assert.ok(rejected.diagnostics.some(item => item.code === expectedCode && item.line === expectedLine),
+      `${css} => ${JSON.stringify(rejected.diagnostics)}`);
+  }
+});
+
+test("package strategies only promote exports supported by the package backend", async t => {
+  const { input, options } = workspace(t);
+  const preview = strategy => convertPackage(input, { ...options, strategy, provider: null, selection: ["Tab"], isPreview: true });
+  const forced = await preview("native");
+  assert.equal(forced.exitCode, 2);
+  assert.equal(forced.exports[0].strategy, null);
+  assert.deepEqual(forced.exports[0].diagnostics.map(item => [item.code, item.origin]), [["opaque-expression", "node_modules/@acme/ui/index.mjs"]]);
+  const automatic = await preview("auto");
+  assert.equal(automatic.exitCode, 0);
+  assert.equal(automatic.exports[0].strategy, "runtime");
+  assert.equal(automatic.exports[0].verification, "not-run");
+});
+
+test("maps original package declarations to generated C# properties", async t => {
+  const { input, options } = workspace(t);
+  const result = await convertPackage(input, { ...options, selection: ["Tabs"], compile: () => [] });
+  assert.equal(result.exitCode, 0);
+  const { locations } = JSON.parse(readFileSync(join(options.output, "reports/mapping.json"), "utf8"));
+  const component = locations.find(item => item.component === "Tabs" && item.kind === "component");
+  assert.ok(readFileSync(join(options.output, component.generated.file), "utf8").split("\n")[component.generated.line - 1].slice(component.generated.column - 1).startsWith("Tabs :"));
+  const { original, generated } = locations.find(item => item.component === "Tabs" && item.parameter === "Gap");
+  assert.equal(original.source, "node_modules/@acme/ui/index.d.ts");
+  assert.ok(readFileSync(join(input, original.source), "utf8").split("\n")[original.startLine - 1].slice(original.startColumn - 1).startsWith("gap"));
+  assert.ok(readFileSync(join(options.output, generated.file), "utf8").split("\n")[generated.line - 1].slice(generated.column - 1).startsWith("Gap {"));
+});
+
+test("CLI package contracts are explicit, versioned and preserve built-in contracts", t => {
+  const root = mkdtempSync(join(tmpdir(), "contract-extension-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const home = join(root, "input/node_modules/scores");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "package.json"), JSON.stringify({ name: "scores", version: "1.0.0", license: "MIT", types: "index.d.ts", module: "index.mjs" }));
+  writeFileSync(join(home, "index.d.ts"), "export declare function Score(props: { points: number }): number; export interface LabelProps { text: string } export declare function Label(props: LabelProps): string;");
+  writeFileSync(join(home, "index.mjs"), "export function Score({points}) { return points; } export function Label({text}) { return text; }");
+  const extension = join(root, "numeric contract.mjs");
+  const invoke = (...args) => {
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, "cli.js"), "convert", join(root, "input"),
+      "--package", "scores", "--out", join(root, "output"), "--name", "ScoreUI", "--json", "--dry-run", ...args], { encoding: "utf8" });
+    return { status: result.status, ...JSON.parse(result.stdout || result.stderr) };
+  };
+  writeFileSync(extension, "export const apiVersion = 1; export default ({checker}) => ({ match(name,type) { if(name !== 'Score') return null; return {props: checker.getTypeOfSymbol(type.getCallSignatures()[0].getParameters()[0])}; } });");
+  assert.deepEqual(invoke().exports.map(item => item.export), ["Label"]);
+  const result = invoke("--contract", extension);
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.deepEqual(result.exports.map(item => item.export), ["Label", "Score"]);
+  assert.deepEqual(result.exports[1].parameters, { points: "Points" });
+  writeFileSync(extension, "export const apiVersion = 2; export default () => null;");
+  assert.equal(invoke("--contract", extension).diagnostics[0].code, "invalid-contract");
+  writeFileSync(extension, "export const apiVersion = 1; export default () => ({match: () => ({})});");
+  assert.equal(invoke("--contract", extension).diagnostics[0].code, "ambiguous-component");
+  assert.equal(invoke("--contract", "https://example.invalid/plugin.mjs").diagnostics[0].code, "invalid-contract");
+  assert.equal(existsSync(join(root, "output")), false);
+});
+
+test("analyze reports selected package exports without promoting files", t => {
+  const { input, options } = workspace(t);
+  const run = spawnSync(process.execPath, [join(import.meta.dirname, "cli.js"), "analyze", input, "--package", "@acme/ui", "--select", "Tab", "--json"], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.coverage, 1);
+  assert.deepEqual(report.strategies, { native: 0, runtime: 1 });
+  assert.deepEqual(report.exports.map(item => item.export), ["Tab"]);
+  assert.equal(existsSync(options.output), false);
 });

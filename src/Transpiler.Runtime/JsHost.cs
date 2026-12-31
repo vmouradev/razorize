@@ -15,6 +15,7 @@ public sealed record JsOperation(string Kind, string Id, string Name, object?[] 
 
 public sealed class JsHost
 {
+    static readonly DiagnosticListener scheduling = new("Razorize.Runtime.Scheduling");
     const string bridgePath = "./_content/Transpiler.Runtime/script-bridge.js";
     static readonly ConditionalWeakTable<IJSRuntime, JsHost> hosts = [];
     static readonly HashSet<string> silent = ["addEventListener", "removeEventListener", "setAttribute", "removeAttribute", "focus", "blur", "click", "select", "scrollTo", "scroll", "scrollBy", "scrollIntoView", "setProperty", "removeProperty",
@@ -51,7 +52,14 @@ public sealed class JsHost
     readonly Dictionary<(int Id, string Type, string Target), int> removed = [];
     readonly Dictionary<(string Type, string Target), List<Listener>> listeners = [];
     object? since;
+    JsOrigin? origin;
+    int originSerial;
+    int scheduleSequence;
+    int activeScheduleEvent;
+    int scheduleObserverFailures;
     int turns;
+    (int Turn, string Text) given;
+    (int Turn, double? Start) heard;
     (string Type, string Path, string Args, bool IsStopped)? settled;
     readonly HashSet<JsNode> rendering = [];
     int requested;
@@ -60,7 +68,7 @@ public sealed class JsHost
     TaskCompletionSource rendered = new();
     readonly List<(double Order, double Arrival, int Serial, TaskCompletionSource Turn)> waiting = [];
     bool isClicking;
-    readonly Dictionary<double, (double Due, Action Fire)> planned = [];
+    readonly Dictionary<double, (double Due, Action Fire, JsOrigin? Origin, double? Time)> planned = [];
     double instant;
     bool isHandling;
     bool isFocusMoved;
@@ -84,10 +92,12 @@ public sealed class JsHost
     readonly ConcurrentDictionary<string, JsonElement> results = new();
     const int resultLimit = 5000;
     const double shortDelay = 5;
+    static readonly HashSet<string> gestures = ["keydown", "pointerdown"];
     const double frameTime = 16;
     const long stillLimit = 1000;
     const long renderLimit = 30000;
     long moved;
+    double? frameOrigin;
     Task framed = Task.CompletedTask;
 
     JsHost(IJSRuntime runtime)
@@ -105,13 +115,21 @@ public sealed class JsHost
 
     internal static void Outside(Action action)
     {
-        if (IsDirect && current is { } own)
+        if (current is { } own)
         {
             own.later.Add(action);
         }
         else
         {
             action();
+        }
+    }
+
+    internal static void Flush()
+    {
+        if (!IsDirect)
+        {
+            current?.Between();
         }
     }
 
@@ -140,7 +158,7 @@ public sealed class JsHost
         {
             moved = Environment.TickCount64;
             (operations, deferred) = ([], []);
-            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true);
+            JsonElement response = ((IJSInProcessObjectReference)bridge!).Invoke<JsonElement>("run", batch, turns, true, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null, origin?.Pack(), heard.Turn == turns ? heard.Start : null);
             Between();
             return response;
         }
@@ -404,11 +422,13 @@ public sealed class JsHost
                 own.Response = await SendAsync();
             }
 
-            if (operations.Count > 0)
+            Task sending = operations.Count > 0 ? SendAsync() : Task.CompletedTask;
+            if (!IsDirect)
             {
-                _ = await SendAsync();
+                Between();
             }
 
+            await sending;
             own.Error?.Throw();
         }
         catch (Exception error) when (isClosed || error is ObjectDisposedException)
@@ -434,47 +454,148 @@ public sealed class JsHost
     internal Task SendAsync(string type, EventArgs args, Action body)
     {
         bool isOwn = isClicking && isHandling && type == "click" && args is MouseEventArgs { Detail: 0 };
-        return HandleAsync(body, type, isOwn ? double.NegativeInfinity : double.PositiveInfinity, isOwn);
+        JsOrigin source = new(++originSerial, null, type, null, FactsOf(args));
+        return HandleAsync(args is not ChangeEventArgs { Value: string text } ? body : () => { given = (turns, text); body(); }, type, isOwn ? double.NegativeInfinity : double.PositiveInfinity, isOwn, source);
+    }
+
+    static object?[] FactsOf(EventArgs args) => args switch
+    {
+        KeyboardEventArgs item => ["key", item.Key, "code", item.Code],
+        MouseEventArgs item => ["clientX", item.ClientX, "clientY", item.ClientY, "button", (double)item.Button],
+        _ => []
+    };
+
+    JsOrigin? OriginFor(object? moment, int serial, JsOrigin? inherited)
+    {
+        if (moment is JsRemote remote)
+        {
+            return new(++originSerial, remote.Cache.GetValueOrDefault("arrival") as double?, null, null, []);
+        }
+
+        if (serial != 0)
+        {
+            if (inherited is not null)
+            {
+                inherited.Arrival ??= serial;
+                return inherited;
+            }
+
+            return new(++originSerial, serial, null, null, []);
+        }
+
+        return inherited;
     }
 
     static double Clock => Stopwatch.GetElapsedTime(0).TotalMilliseconds;
 
-    Action? TakeDue()
+    void TraceSchedule(string stage, double? timer = null, double? due = null, int? eventId = null)
     {
-        lock (timers)
+        try
         {
-            if (waiting.Count == 0 || planned.Count == 0)
+            if (!scheduling.IsEnabled(stage))
             {
-                return null;
+                return;
             }
 
-            (double id, (double due, Action fire)) = planned.MinBy(item => (item.Value.Due, item.Key));
-            if (due > waiting[0].Arrival || double.IsNegativeInfinity(waiting[0].Order) || (handled != 0 && waiting[0].Serial == handled))
+            scheduling.Write(stage, new
             {
-                return null;
-            }
-
-            _ = planned.Remove(id);
-            instant = due;
-            return fire;
+                Host = family,
+                Stage = stage,
+                Time = Clock,
+                Turn = turns,
+                Event = eventId ?? activeScheduleEvent,
+                Origin = stage is "EventArrived" or "EventQueued" ? null : origin?.Id,
+                Arrival = stage is "EventArrived" or "EventQueued" ? null : origin?.Arrival,
+                Timer = timer,
+                Due = due,
+                Waiting = waiting.Count,
+                Version = Volatile.Read(ref redrawVersion),
+                Requested = Volatile.Read(ref requested),
+                Rendering = rendering.Count,
+                ObserverFailures = Volatile.Read(ref scheduleObserverFailures)
+            });
+        }
+        catch (Exception error) when (error is not OutOfMemoryException and not StackOverflowException)
+        {
+            _ = Interlocked.Increment(ref scheduleObserverFailures);
         }
     }
 
-    public async Task HandleAsync(Action body, object? moment = null, double order = double.PositiveInfinity, bool isAhead = false)
+    (Action Fire, JsOrigin? Origin)? TakeDue((double Order, (double Due, double Time, double Id) Limit, int Serial)? next)
     {
-        double arrival = Clock;
+        lock (timers)
+        {
+            if (next is not { } following || double.IsNegativeInfinity(following.Order) || (handled != 0 && following.Serial == handled))
+            {
+                return null;
+            }
+
+            bool isTimer = following.Order == double.MinValue;
+            double shortest = framed.IsCompleted ? 0 : shortDelay;
+            List<(double Due, double Time, double Id)> ready = planned
+                .Where(item => !isTimer || item.Value.Time >= shortest)
+                .Select(item => (item.Value.Due, item.Value.Time ?? 0, item.Key))
+                .Where(item => item.CompareTo(following.Limit) <= 0)
+                .ToList();
+            if (ready.Count == 0)
+            {
+                return null;
+            }
+
+            (double due, _, double id) = ready.Min();
+            (_, Action fire, JsOrigin? sourceOrigin, _) = planned[id];
+
+            _ = planned.Remove(id);
+            instant = double.IsFinite(due) ? due : instant;
+            TraceSchedule("TimerSelected", id, instant);
+            return (fire, sourceOrigin);
+        }
+    }
+
+    async Task CatchUpAsync(Func<(double Order, (double Due, double Time, double Id) Limit, int Serial)?> next, bool isPrompt = false)
+    {
+        while (TakeDue(next()) is { } due)
+        {
+            (since, isFocusMoved, origin) = (null, false, due.Origin);
+            turns++;
+            if (isPrompt)
+            {
+                await RunAsync(Script(() => Guard(due.Fire)), true);
+                continue;
+            }
+
+            handled = 0;
+            await RunAsync(Script(() => Guard(due.Fire)));
+            await SettleAsync();
+        }
+    }
+
+    public Task HandleAsync(Action body, object? moment = null, double order = double.PositiveInfinity, bool isAhead = false) => HandleAsync(body, moment, order, isAhead, null);
+
+    async Task HandleAsync(Action body, object? moment, double order, bool isAhead, JsOrigin? inherited, (double Due, double Time, double Id)? timer = null)
+    {
+        double reached = Clock;
+        string? type = moment as string ?? (moment as JsRemote)?.Cache.GetValueOrDefault("type") as string;
+        double arrival = type is not null && gestures.Contains(type) ? reached + shortDelay : reached;
         int serial = moment is null ? 0 : Direct?.Invoke<int>("moment") ?? 0;
+        int scheduleEvent = Interlocked.Increment(ref scheduleSequence);
+        TraceSchedule("EventArrived", eventId: scheduleEvent);
         if (isHandling && serial != 0 && serial == handled && IsReady && current is null)
         {
-            object? outer = since;
-            since = moment;
+            (object? outerSince, JsOrigin? outerOrigin) = (since, origin);
+            int outerScheduleEvent = activeScheduleEvent;
+            activeScheduleEvent = scheduleEvent;
+            (since, origin) = (moment, OriginFor(moment, serial, inherited));
+            TraceSchedule("EventStarted");
             try
             {
                 await RunAsync(Script(() => Guard(body)), true);
             }
             finally
             {
-                since = outer;
+                TraceSchedule("EventCompleted");
+                activeScheduleEvent = outerScheduleEvent;
+                (since, origin) = (outerSince, outerOrigin);
             }
 
             return;
@@ -490,31 +611,38 @@ public sealed class JsHost
             TaskCompletionSource turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
             int index = isAhead ? waiting.FindIndex(item => item.Order > order) : -1;
             waiting.Insert(index < 0 ? waiting.Count : index, (order, arrival, serial, turn));
+            TraceSchedule("EventQueued", eventId: scheduleEvent);
             await turn.Task;
         }
 
         isHandling = true;
-        instant = arrival;
-        isClicking &= isAhead;
-        handled = serial;
-        turns++;
-        since = moment;
-        isFocusMoved = false;
+        activeScheduleEvent = scheduleEvent;
         try
         {
+            if (timer is not null || moment is not null)
+            {
+                bool isPrompt = IsDirect && moment is not null;
+                handled = isPrompt ? handled : 0;
+                await CatchUpAsync(() => (order, timer ?? (arrival, double.PositiveInfinity, 0), serial), isPrompt);
+            }
+
+            instant = reached;
+            isClicking &= isAhead;
+            handled = serial;
+            turns++;
+            since = moment;
+            origin = OriginFor(moment, serial, inherited);
+            TraceSchedule("EventStarted");
+            isFocusMoved = false;
             await RunAsync(Script(() => Guard(body)), moment is not null);
             await SettleAsync();
-            while (TakeDue() is { } fire)
-            {
-                (handled, since, isFocusMoved) = (0, null, false);
-                turns++;
-                await RunAsync(Script(() => Guard(fire)));
-                await SettleAsync();
-            }
+            await CatchUpAsync(() => waiting.Count == 0 ? null : (waiting[0].Order, (waiting[0].Arrival, double.PositiveInfinity, 0), waiting[0].Serial));
         }
         finally
         {
+            TraceSchedule("EventCompleted");
             since = null;
+            origin = null;
             if (waiting.Count == 0)
             {
                 isHandling = false;
@@ -536,6 +664,7 @@ public sealed class JsHost
             await Task.Yield();
             if (Environment.TickCount64 > Math.Min(moved + (5 * stillLimit), start + renderLimit))
             {
+                TraceSchedule("SettleTimedOut");
                 rendering.Clear();
                 return;
             }
@@ -550,6 +679,7 @@ public sealed class JsHost
             }
             else if (rendering.Count == 0)
             {
+                TraceSchedule("Settled");
                 return;
             }
             else
@@ -585,6 +715,7 @@ public sealed class JsHost
         moved = Environment.TickCount64;
         if (rendering.Remove(node) && rendering.Count == 0)
         {
+            TraceSchedule("RenderCompleted");
             _ = rendered.TrySetResult();
         }
     }
@@ -614,7 +745,7 @@ public sealed class JsHost
         operations = [];
         try
         {
-            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns));
+            return Unwrap(await bridge!.InvokeAsync<JsonElement>("run", batch, turns, false, (since as JsRemote)?.Id, given.Turn == turns ? given.Text : null, origin?.Pack(), heard.Turn == turns ? heard.Start : null));
         }
         catch (JSDisconnectedException error)
         {
@@ -854,6 +985,7 @@ public sealed class JsHost
     }
 
     public void Open(string slot, JsRemote target) => Queue(new("open", target.Id, slot, [], false));
+    public void ManageText(JsRemote field) => Queue(new("manage", field.Id, "", [], false));
     public void TrackTyping(JsRemote field) => Queue(new("track", field.Id, "", [], false));
     public void EnterTyping(JsRemote field, string type) => Queue(new("enter", field.Id, type, [], false));
     public void SettleTyping(JsRemote field, string value) => Queue(new("settle", field.Id, "", [value], false));
@@ -916,6 +1048,11 @@ public sealed class JsHost
 
     public void Dispatch(string type, string path, JsFunction handler, JsEvent item)
     {
+        if (origin is { Arrival: null, Target: null } && item.Read("currentTarget") is JsRemote owner)
+        {
+            origin.Target = owner.Id;
+        }
+
         string args = JsonSerializer.Serialize(item.Args, item.Args.GetType());
         if (settled is { } last && last.Type == type && last.Args == args && last.Path.Length > path.Length && last.Path.StartsWith(path, StringComparison.Ordinal))
         {
@@ -938,7 +1075,16 @@ public sealed class JsHost
         settled = !handler.IsStopping && (isStopped || item.Read("defaultPrevented") is true) ? (type, path, args, isStopped) : null;
     }
 
-    public JsRemote? LastEvent(string type, JsRemote? owner = null, params object?[] facts) => Request(new("event", owner?.Id ?? "", type, facts, true)) as JsRemote;
+    public JsRemote? LastEvent(string type, JsRemote? owner = null, params object?[] facts)
+    {
+        JsRemote? found = Request(new("event", owner?.Id ?? "", type, facts, true)) as JsRemote;
+        if (origin is { Arrival: null } && origin.Type == type && found?.Cache.GetValueOrDefault("arrival") is double arrived)
+        {
+            origin.Arrival = arrived;
+        }
+
+        return found;
+    }
 
     public object? Call(JsRemote target, string name, object?[] args)
     {
@@ -1085,7 +1231,7 @@ public sealed class JsHost
             "window" or "globalThis" or "self" => Remote("window", ["Window", "EventTarget"]),
             "document" => Remote("document", ["HTMLDocument", "Document", "Node", "EventTarget"]),
             "setTimeout" => Js.Fn(name, args => Delay(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
-            "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], null, [Environment.TickCount64 * 1d], since is not null)),
+            "requestAnimationFrame" => Js.Fn(name, args => Delay(args[0], null, [])),
             "setInterval" => Js.Fn(name, args => Repeat(Js.Arg(args, 0), Js.Arg(args, 1) is double time ? time : 0, args.Skip(2).ToArray())),
             "clearTimeout" or "clearInterval" or "cancelAnimationFrame" => Js.Fn(name, args => Cancel(Js.Arg(args, 0))),
             "Node" => Constants(name, ("ELEMENT_NODE", 1), ("TEXT_NODE", 3), ("COMMENT_NODE", 8), ("DOCUMENT_NODE", 9), ("DOCUMENT_FRAGMENT_NODE", 11), ("DOCUMENT_POSITION_DISCONNECTED", 1), ("DOCUMENT_POSITION_PRECEDING", 2), ("DOCUMENT_POSITION_FOLLOWING", 4), ("DOCUMENT_POSITION_CONTAINS", 8), ("DOCUMENT_POSITION_CONTAINED_BY", 16)),
@@ -1141,44 +1287,73 @@ public sealed class JsHost
         void Next() => repeating[id] = Delay(Js.Fn("tick", Tick), Math.Max(4, time), []);
     }
 
-    double Delay(object? body, double? time, object?[] args, bool isAhead = false)
+    double Delay(object? body, double? time, object?[] args)
     {
         double id = ++serial;
+        JsOrigin? sourceOrigin = origin;
+        double? frameStamp = null;
+        double? frameStart = heard.Turn == turns ? heard.Start : null;
+        int? asking = turns;
+        JsOrigin? cause = since is null ? null : origin;
         TaskCompletionSource drawn = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (time is null && !isAhead)
+        double due = time is null && since is not null ? double.NegativeInfinity : (isHandling ? instant : Clock) + Math.Max(shortDelay, time ?? frameTime);
+        if (time is null)
         {
             framed = drawn.Task;
+        }
+
+        double Stamp()
+        {
+            frameOrigin ??= Js.Invoke(Global("performance"), "now", []) is double now ? now - Clock : 0;
+            return Math.Max(due, instant) + frameOrigin.Value;
         }
 
         void Fire()
         {
             if (Cancel(id) is true)
             {
-                _ = Js.Call(body, args);
+                TraceSchedule(time is null ? "FrameFired" : "TimerFired", id);
+                heard = (turns, frameStart);
+                _ = Js.Call(body, time is null ? [frameStamp ?? Stamp()] : args);
             }
         }
 
+        (double, double, double)? place = time is null ? null : (due, time.Value, id);
         CancellationTokenSource source = new();
         lock (timers)
         {
             timers[id] = source;
-            if (!isAhead)
-            {
-                planned[id] = ((isHandling ? instant : Clock) + Math.Max(shortDelay, time ?? frameTime), Fire);
-            }
+            planned[id] = (due, Fire, sourceOrigin, time);
         }
+
+        TraceSchedule(time is null ? "FrameScheduled" : "TimerScheduled", id, double.IsFinite(due) ? due : null);
 
         async void Start(object? _)
         {
             try
             {
-                if (!isAhead && time is { } wait)
+                if (time is { } wait)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, wait)), source.Token);
                 }
-                else if (!isAhead)
+                else
                 {
-                    await bridge!.InvokeVoidAsync("frame", source.Token);
+                    while (true)
+                    {
+                        double?[] answer = await bridge!.InvokeAsync<double?[]>("frame", source.Token, [asking, frameStart, cause?.Pack()]);
+                        (frameStamp, frameStart, asking, cause) = (answer[0], answer[1], null, null);
+                        if (frameStamp is not null)
+                        {
+                            break;
+                        }
+
+                        _ = drawn.TrySetResult();
+                        frameStart = null;
+                        TraceSchedule("FrameDeferred", id);
+                        source.Token.ThrowIfCancellationRequested();
+                    }
+
+                    frameOrigin = frameStamp - Clock;
                 }
 
                 Task frame = Task.CompletedTask;
@@ -1191,11 +1366,11 @@ public sealed class JsHost
                     }
 
                     Fire();
-                }, null, isAhead ? double.NegativeInfinity : double.MinValue, isAhead);
+                }, null, double.MinValue, false, sourceOrigin, place);
                 if (!frame.IsCompleted)
                 {
                     await frame;
-                    await HandleAsync(Fire, null, double.MinValue);
+                    await HandleAsync(Fire, null, double.MinValue, false, sourceOrigin, place);
                 }
             }
             catch (Exception error) when (error is OperationCanceledException or JSDisconnectedException or ObjectDisposedException)
@@ -1204,20 +1379,13 @@ public sealed class JsHost
             }
             finally
             {
-                drawn.SetResult();
+                _ = drawn.TrySetResult();
             }
         }
 
         Defer(() =>
         {
-            if (isAhead)
-            {
-                Start(null);
-            }
-            else
-            {
-                Post(Start);
-            }
+            Post(Start);
 
             return Task.CompletedTask;
         });
@@ -1384,6 +1552,16 @@ public sealed class JsHost
 
     sealed record Listener(int Id, int Order, JsFunction Function, bool IsOnce, HashSet<string> Seen);
 
+    sealed class JsOrigin(int id, double? arrival, string? type, string? target, object?[] facts)
+    {
+        public int Id { get; } = id;
+        public double? Arrival { get; set; } = arrival;
+        public string? Type { get; } = type;
+        public string? Target { get; set; } = target;
+        public object?[] Facts { get; } = facts;
+        public object Pack() => new { i = Id, a = Arrival, t = Type, h = Target, f = Facts };
+    }
+
     int IdOf(JsFunction function) => (int)functionIds.GetValue(function, _ => ++serial);
 
     object? Pack(object? value)
@@ -1454,6 +1632,14 @@ public sealed class JsHost
             foreach (JsonProperty field in cache.EnumerateObject())
             {
                 remote.Cache[field.Name] = Unpack(field.Value, null);
+            }
+        }
+
+        if (value.TryGetProperty("f", out JsonElement fresh))
+        {
+            foreach (JsonProperty field in fresh.EnumerateObject())
+            {
+                reads.Store(remote, "get\0" + field.Name, Unpack(field.Value, null));
             }
         }
 

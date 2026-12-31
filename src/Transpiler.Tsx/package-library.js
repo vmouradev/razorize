@@ -1,93 +1,26 @@
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { describeChanges } from "./changes.js";
-import { build, dotnet, json, lockFile, outputFolder, rulesHash } from "./library.js";
-import { gallery, notices, project } from "./library-files.js";
+import { planStrategies } from "./strategy.js";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { generatedLocations, scopeFromName } from "./mapping.js";
+import { build, childIds, conversionPlan, emit, rewriteIds, finishConversion, prepareConversion, runConversion, writeReportsAndLock } from "./library.js";
+import { gallery, hasSlot, notices, project } from "./library-files.js";
+import { readCompiled } from "./package-native.js";
 import { readPackageTypes } from "./package-types.js";
 import { progress } from "./progress.js";
-import { digest, hasPendingUpdate, planPromotion, promote, readManifest, recover } from "./promotion.js";
+import { digest } from "./promotion.js";
 import { allows } from "./resources.js";
+import { component, inspectedReason, inspectorsOf, packageLocations, runtimeProject, sharedParameters, withObjects, writeRuntime } from "./runtime-files.js";
 import { createTranslator } from "./script-translator.js";
+import { inspectCssResources } from "./styles.js";
 
-const runtime = fileURLToPath(new URL("../Transpiler.Runtime/", import.meta.url));
-const types = { text: "string?", style: "string?", "text-value": "string?", flag: "bool?", number: "double?", content: "RenderFragment?", value: "object?", reference: "Action<ElementReference>?", event: "EventCallback<EventArgs>",
-  "flag-event": "EventCallback<bool>", "number-event": "EventCallback<double>", "text-event": "EventCallback<string?>", "value-event": "EventCallback<object?>" };
-// A bound event has the type of its parameter, as @bind requires.
-const eventType = ({ kind, binds }) => binds ? `EventCallback<${types[binds]}>` : types[kind];
-const boundReader = kind => kind === "flag" ? "value => Js.Nullish(value) ? null : ReadFlag(value)" : kind === "number" ? "value => Js.Nullish(value) ? null : ReadNumber(value)" : kind.startsWith("text") ? "ReadText" : "ReadValue";
-const readers = { "flag-event": "ReadFlag", "number-event": "ReadNumber", "text-event": "ReadText", "value-event": "ReadValue" };
+function resolveStylePath(value) {
+  if (typeof value === "string") return value;
+  if (!value || typeof value !== "object") return null;
+  return resolveStylePath(value.style ?? value.import ?? value.default);
+}
 
 function fail(code, message) {
   throw Object.assign(new Error(message), { code });
-}
-
-function memberOf(parameters) {
-  const declared = parameters.flatMap(item => [`    [Parameter] public ${eventType(item)} ${item.name} { get; set; }`,
-    ...(item.objectName ? [`    [Parameter] public object? ${item.objectName} { get; set; }`] : [])]);
-  const writes = parameters.flatMap(({ name: parameter, objectName, source, kind, isNumeric, binds }) => {
-    const key = JSON.stringify(source);
-    return [binds ? `SetEvent(props, ${key}, ${parameter}, ${boundReader(binds)});` : readers[kind] ? `SetEvent(props, ${key}, ${parameter}, ${readers[kind]});` : kind === "event" ? `SetEvent(props, ${key}, ${parameter});`
-      : kind === "reference" ? `SetReference(props, ${parameter});` : kind === "style" ? `SetStyle(props, ${parameter});` : kind.startsWith("text") ? `SetText(props, ${key}, ${parameter}, ${Boolean(isNumeric)});` : `Set(props, ${key}, ${parameter});`,
-    ...(objectName ? [`Set(props, ${key}, ${objectName});`] : [])];
-  });
-  return { declared, writes };
-}
-
-const signature = ({ name, objectName, source, kind, isNumeric, binds }) => JSON.stringify([name, objectName, source, kind, isNumeric, binds]);
-
-// Libraries with style properties repeat hundreds of them in every component, which can exhaust the memory of the compiler.
-function sharedParameters(models) {
-  const owners = new Map();
-  for (const model of models) for (const key of model.parameters.map(signature)) owners.set(key, (owners.get(key) ?? new Set()).add(model.name));
-  const groups = new Map();
-  for (const names of owners.values()) if (names.size > 1) groups.set([...names].join(), { names, size: (groups.get([...names].join())?.size ?? 0) + 1 });
-  const taken = new Set(models.flatMap(model => [model.name, ...model.parameters.flatMap(item => [item.name, item.objectName])]));
-  const bases = new Map();
-  for (const { names } of [...groups.values()].filter(item => item.size >= 100).sort((a, b) => b.names.size * b.size - a.names.size * a.size)) {
-    if ([...names].some(item => bases.has(item))) continue;
-    const keys = new Set([...owners].filter(([, own]) => own.size >= names.size && [...names].every(item => own.has(item))).map(([key]) => key));
-    let name = "SharedParameters";
-    for (let index = 2; taken.has(name); index++) name = "SharedParameters" + index;
-    taken.add(name);
-    const base = { name, keys, parameters: models.find(item => names.has(item.name)).parameters.filter(item => keys.has(signature(item))) };
-    for (const item of names) bases.set(item, base);
-  }
-  return bases;
-}
-
-function component(namespace, { name, parameters }, { script, defaults = [], base }) {
-  const { declared, writes } = memberOf(base ? parameters.filter(item => !base.keys.has(signature(item))) : parameters);
-  return `#nullable enable
-using Microsoft.AspNetCore.Components;
-using ${namespace}.Runtime;
-
-namespace ${namespace}.Components;
-
-public ${script ? "sealed" : "abstract"} class ${name} : ${base?.name ?? "JsComponent"}
-{
-${declared.join("\n")}
-${script ? `
-    protected override object? ScriptType => ${script};
-` : ""}
-    protected override void WriteProps(JsObject props)
-    {
-${[...(base ? ["base.WriteProps(props);"] : []), ...writes, ...defaults.map(({ source, value }) => `if (props.Read(${JSON.stringify(source)}) is JsUndefined) { _ = props.P(${JSON.stringify(source)}, ${value}); }`)].map(item => "        " + item).join("\n")}
-    }
-}
-`;
-}
-
-function withObjects(item) {
-  const used = new Set(item.parameters.map(({ name }) => name));
-  return { ...item, parameters: item.parameters.map(parameter => {
-    if (!["text-value", "style"].includes(parameter.kind)) return parameter;
-    let objectName = parameter.name + "Object";
-    while (used.has(objectName)) objectName += "Value";
-    used.add(objectName);
-    return { ...parameter, objectName };
-  }) };
 }
 
 // The public paths of a package that declare types, with the shortest first.
@@ -185,15 +118,60 @@ ${exports.map(item => `| \`${item.export}\` | ${item.conversion === "complete" ?
 `;
 }
 
-export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], compile = build, contracts }) {
-  if (!/^(?!(?:System|Microsoft)(?:\.|$))[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*$/.test(name ?? "")) fail("invalid-name", "The name must use PascalCase parts separated by dots.");
+export async function convertPackage(folder, { packageName, provider: wrapper = null, plugin = null, output, name, isStrict = false, isPreview = false, selection = [], strategy = "runtime", useCache = false, analyzeOnly = false, compile = build, contracts }) {
+  const scope = scopeFromName(name);
   if (!/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i.test(packageName)) fail("invalid-package", "The package name is not valid.");
   // "Name:property=export" gives the provider a value that the package exports.
   const [provider = null, settings = ""] = wrapper?.split(":") ?? [];
-  const root = realpathSync.native(folder);
-  const target = outputFolder(root, output);
-  if (isPreview && hasPendingUpdate(target)) fail("interrupted-update", "The last update was interrupted. Convert without --dry-run to restore the previous version first.");
-  const isRecovered = !isPreview && recover(target);
+  const { root, target, isRecovered } = prepareConversion(folder, output, { analyzeOnly, isPreview });
+  const options = { name, selection, strategy, isStrict, packageName, provider: wrapper, plugin };
+  return runConversion({ root, target, options, compile, useCache: useCache && !isPreview && !isRecovered && !contracts },
+    context => generatePackage({ ...context, root, target, name, scope, isStrict, isPreview, selection, strategy, isRecovered, packageName, plugin, provider, settings, contracts }));
+}
+
+// Reads the plain function components of the package again, now as sources of the native emitter.
+function emitNative(candidates, { components, namespace, inside }) {
+  const byFile = new Map(), read = new Map();
+  for (const { exportName, found, mount } of candidates) {
+    if (!found || mount || found.name !== exportName) continue;
+    if (!byFile.has(found.module.file)) byFile.set(found.module.file, new Map());
+    byFile.get(found.module.file).set(exportName, components.get(exportName));
+  }
+  let count = 0;
+  for (const [file, models] of byFile) {
+    const { components: found, issues } = readCompiled(file, inside(file), models);
+    const prefix = `p${count++}-`;
+    for (const [name, model] of models) {
+      const own = found.find(item => item.exportName === name);
+      read.set(name, own ? { model, own: rewriteIds(own, prefix, id => prefix + id) } : { issues: issues.get(name) });
+    }
+  }
+  const describe = ({ code, message, span }) => ({ code, reason: message, origin: span.source, line: span.startLine, column: span.startColumn });
+  const usable = [...read].filter(([, { own }]) => own);
+  const ids = new Set(usable.map(([, { own }]) => own.id));
+  const inputs = usable.map(([, item]) => item.own).filter(own => childIds(own.content).every(id => ids.has(id)));
+  const emitted = inputs.length ? emit(inputs, null, namespace, false) : { components: [], files: [] };
+  const byName = new Map(emitted.components.map(item => [inputs.find(own => own.id === item.componentId).exportName, item]));
+  const of = name => {
+    const { issues, model, own } = read.get(name) ?? { issues: [] };
+    const item = byName.get(name);
+    const reasons = item ? item.diagnostics.map(describe) : (issues ?? own.diagnostics).map(describe);
+    if (!reasons.length && !item) reasons.push({ code: "native-unavailable", reason: "The export is not a plain component of a compiled module." });
+    if (!reasons.length) {
+      const wanted = new Map(model.parameters.filter(item => item.kind !== "reference").map(item => [item.source, item.name]));
+      const actual = new Map([...Object.entries(item.parameterMap), ...(hasSlot(own.content) ? [["children", "ChildContent"]] : [])]);
+      const different = [...new Set([...wanted.keys(), ...actual.keys()])].filter(key => wanted.get(key) !== actual.get(key));
+      if (different.length || item.razorTypeName !== name) reasons.push({ code: "different-parameters", reason: `The native component would not have the declared parameters: ${different.join(", ")}.` });
+    }
+    return { isEmittable: item?.status === "complete" && !reasons.length, reasons, parameterMap: item?.parameterMap };
+  };
+  return { of, files(names) {
+    return { files: emitted.files.filter(file => names.includes(file.relativePath.slice(0, -".razor".length))),
+      models: names.map(name => { const { model } = read.get(name); return { ...model, parameters: model.parameters.filter(item => item.kind !== "reference") }; }) };
+  } };
+}
+
+async function generatePackage({ compile, rules, tools, root, target, name, scope, isStrict, isPreview, selection, strategy, isRecovered, packageName, plugin, provider, settings, contracts }) {
   const inside = path => {
     const real = realpathSync.native(path);
     const id = relative(root, real).split(sep).join("/");
@@ -214,7 +192,16 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   if (!declarations && !paths.length) fail("missing-types", "The package does not publish type declarations.");
   progress("read");
   const hasMain = declarations && existsSync(join(home, declarations));
-  const describeAll = entries => { const found = readPackageTypes(entries, contracts); return { ...found, components: new Map(found.exports.map(item => [item, found.describe(item)]).filter(([, item]) => item)) }; };
+  function locate(declaration) {
+    const node = declaration.name ?? declaration;
+    const file = node.getSourceFile();
+    const source = relative(root, file.fileName).split(sep).join("/");
+    if (source.startsWith("../") || isAbsolute(source)) return null;
+    const start = file.getLineAndCharacterOfPosition(node.getStart(file));
+    const end = file.getLineAndCharacterOfPosition(node.getEnd());
+    return { source, startLine: start.line + 1, startColumn: start.character + 1, endLine: end.line + 1, endColumn: end.character + 1 };
+  }
+  const describeAll = entries => { const found = readPackageTypes(entries, contracts); return { ...found, components: new Map(found.exports.map(item => [item, found.describe(item, locate)]).filter(([, item]) => item)) }; };
   let described = hasMain || !paths.length ? describeAll([{ file: join(home, declarations), spec: packageName }]) : null;
   if (!described?.components.size && paths.length) described = describeAll(paths);
   const { components } = described;
@@ -246,27 +233,51 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
     return mounts.get(file);
   };
   const converted = [];
-  const results = wanted.map((exportName, index) => {
+  const candidates = wanted.map((exportName, index) => {
     progress("translate", index, wanted.length);
     const { spec, path } = described.origin(exportName);
     const entry = entryOf(spec);
     const found = entry ? translator.add(entry, ...path) : null;
     const { mount } = components.get(exportName);
     const reached = found ? [found, ...(mount ? [mountOf(mount), ...(pluginEntry ? [pluginEntry] : [])] : []), ...(exportName === provider ? defaults.map(item => item.found) : [])].flatMap(item => translator.reach(item)) : [];
-    const place = ({ file, line }) => ({ origin: mounts.has(file) ? "razorize" : inside(file), line, column: 1 });
+    const place = ({ file, line }) => ({ origin: !mounts.has(file) ? inside(file) : dirname(file) === join(import.meta.dirname, "adapters") ? "razorize" : basename(file), line, column: 1 });
     const issues = reached.flatMap(item => item.issues.map(issue => ({ code: "unsupported-script", ...place(issue), reason: issue.message })));
     if (!found) issues.push({ code: "not-a-component", origin: inside(entry ?? join(home, "package.json")), line: 1, column: 1, reason: "The export is not declared in the package." });
-    const status = issues.length ? "blocked" : "complete";
+    return { exportName, found, mount, reached, issues, origin: inside(entry ?? join(home, "package.json")) };
+  });
+  const natives = ["hybrid", "native"].includes(strategy) ? emitNative(candidates, { components, namespace: name + ".Components", inside }) : null;
+  const decide = ({ exportName, issues, origin }) => {
+    const own = natives?.of(exportName) ?? { isEmittable: false, reasons: [{ code: "native-unavailable", reason: "Packages have no native proof for the automatic strategy." }] };
+    return planStrategies(strategy, [{ export: exportName, reader: "package",
+      native: { isEmittable: own.isEmittable, isProven: false, reasons: own.reasons.map(item => ({ origin, line: 1, column: 1, ...item })) },
+      runtime: { isTranslatable: !issues.length, reasons: issues } }])[0];
+  };
+  const decisions = candidates.map(decide);
+  const inspectors = strategy === "hybrid" ? inspectorsOf(candidates.filter((_, index) => decisions[index].strategy === "runtime").map(({ exportName, reached }) => ({ name: exportName, reached }))) : [];
+  if (inspectors.length) for (const [index, { issues, origin }] of candidates.entries()) {
+    if (decisions[index].strategy === "native") decisions[index] = { ...decisions[index], strategy: issues.length ? "native" : "runtime", reasons: [{ origin, line: 1, column: 1, ...inspectedReason(inspectors) }, ...issues] };
+  }
+  const usedFiles = new Set();
+  const results = candidates.map(({ exportName, found, mount, reached, issues }, index) => {
+    const decision = decisions[index];
+    if (decision.strategy === "native") {
+      const item = natives.of(exportName);
+      usedFiles.add(found.module.file);
+      return { strategy: "native", strategyReasons: decision.reasons, export: exportName, component: exportName, file: `src/${name}/Components/${exportName}.razor`, conversion: "complete", verification: "not-run",
+        parameters: item.parameterMap, diagnostics: [] };
+    }
+    if (!decision.strategy) issues = decision.reasons;
+    const status = decision.strategy ? "complete" : "blocked";
     const model = withObjects(components.get(exportName));
     if (status !== "blocked") {
-      reached.forEach(item => kept.add(item));
+      reached.forEach(item => { kept.add(item); usedFiles.add(item.module.file); });
       converted.push({ model, id: found.id, mount: mount && mountOf(mount).id });
     }
-    return { export: exportName, component: status === "blocked" ? null : exportName, file: status === "blocked" ? null : `src/${name}/Components/${exportName}.cs`, conversion: status, verification: "not-run",
+    return { strategy: decision.strategy, strategyReasons: decision.reasons, export: exportName, component: status === "blocked" ? null : exportName, file: status === "blocked" ? null : `src/${name}/Components/${exportName}.cs`, conversion: status, verification: "not-run",
       parameters: Object.fromEntries(model.parameters.map(item => [item.source, item.name])), diagnostics: [...new Map(issues.map(item => [JSON.stringify(item), item])).values()] };
   });
 
-  const modules = [...new Set([...kept].map(item => item.module.file))].filter(file => !mounts.has(file)).map(file => ({ file, id: inside(file) })).sort((a, b) => a.id < b.id ? -1 : 1);
+  const modules = [...usedFiles].filter(file => !mounts.has(file)).map(file => ({ file, id: inside(file) })).sort((a, b) => a.id < b.id ? -1 : 1);
   const packages = new Map();
   for (const { file, id } of modules) {
     let owner = dirname(file);
@@ -275,10 +286,26 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
     packages.get(owner).files.push(id);
   }
   const diagnostics = [];
-  const styles = manifest.exports?.["./styles.css"] ?? manifest.style;
-  const stylePath = typeof styles === "string" ? styles : styles?.default;
-  const css = stylePath && existsSync(join(home, stylePath)) ? readFileSync(join(home, stylePath), "utf8") : null;
-  if (css && /@import|url\(\s*["']?(?!data:|#)/i.test(css)) diagnostics.push({ code: "unresolved-resource", source: inside(join(home, stylePath)), line: 1, column: 1, message: "The style sheet uses files that were not copied." });
+  const declaredStyles = manifest.exports?.["./styles.css"] ?? manifest.style;
+  const stylePath = resolveStylePath(declaredStyles);
+  let css = null;
+  if (declaredStyles !== undefined && declaredStyles !== null) {
+    if (!stylePath) {
+      diagnostics.push({ code: "unresolved-resource", source: inside(join(home, "package.json")), line: 1, column: 1, message: "Declared style sheet path is not valid." });
+    } else {
+      const resolvedStyle = resolve(home, stylePath);
+      const relToHome = relative(home, resolvedStyle);
+      if (relToHome.startsWith("..") || isAbsolute(relToHome)) {
+        diagnostics.push({ code: "outside-root", source: inside(join(home, "package.json")), line: 1, column: 1, message: `Declared style sheet '${stylePath}' is outside the package.` });
+      } else if (!existsSync(resolvedStyle) || !statSync(resolvedStyle).isFile()) {
+        diagnostics.push({ code: "unresolved-resource", source: inside(join(home, "package.json")), line: 1, column: 1, message: `Declared style sheet '${stylePath}' was not found.` });
+      } else {
+        const styleSource = inside(resolvedStyle);
+        css = readFileSync(resolvedStyle, "utf8");
+        diagnostics.push(...inspectCssResources(css, { source: styleSource }).diagnostics);
+      }
+    }
+  }
   const sources = [];
   const texts = [];
   for (const [owner, { name: label, version, license, author, files }] of packages) {
@@ -288,15 +315,12 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
     for (const file of readdirSync(owner, { withFileTypes: true }).filter(item => !item.isDirectory()).map(item => item.name).filter(item => /^(?:licen[cs]e|copying|notice)(?:\.|$)/i.test(item))) texts.push({ path: inside(join(owner, file)), text: readFileSync(join(owner, file), "utf8") });
   }
 
-  const scope = name.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-").replaceAll(".", "-").toLowerCase();
   const complete = results.filter(item => item.conversion === "complete").length;
   const conversion = { schemaVersion: 1, library: { name, namespace: name + ".Components", scope, source: manifest.name, version: manifest.version },
     totals: { exports: results.length, complete, blocked: results.length - complete }, omitted: [...components.keys()].filter(item => !wanted.includes(item)),
     isDistributable: !diagnostics.length, exports: results, diagnostics };
-  const summary = { ...(isRecovered ? { isRecovered } : {}), totals: conversion.totals, omitted: conversion.omitted, isDistributable: conversion.isDistributable, exports: results };
-  const isPartial = complete < results.length || diagnostics.some(item => item.code === "unresolved-resource");
-  const exitCode = isPartial ? 2 : 0;
-  if (!converted.length || isStrict && isPartial) return { exitCode: 2, isPromoted: false, ...summary, diagnostics };
+  const plan = conversionPlan(conversion, { isRecovered, isStrict, target });
+  if (plan.result) return plan.result;
 
   const files = new Map();
   const write = (path, content) => files.set(path, Buffer.from(content.replaceAll("\r\n", "\n")));
@@ -305,45 +329,25 @@ export async function convertPackage(folder, { packageName, provider: wrapper = 
   const bases = sharedParameters(converted.map(item => item.model));
   for (const base of new Set(bases.values())) write(`${library}Components/${base.name}.cs`, component(name, base, {}));
   for (const { model, id, mount } of converted) write(`${library}Components/${model.name}.cs`, component(name, model, { base: bases.get(model.name), script: mount ? `Js.Call(${scriptOf(mount)}, [${[id, ...(pluginEntry ? [pluginEntry.id] : [])].map(scriptOf).join(", ")}])` : scriptOf(id), defaults: model.name === provider ? defaults.map(({ source, found }) => ({ source, value: scriptOf(found.id) })) : [] }));
-  write(`${library}Scripts/Library.cs`, translator.emit(name + ".Scripts", "Library", [...kept]).replace("using Transpiler.Runtime;", `using ${name}.Runtime;`).replace("public sealed class Library", "internal sealed class Library"));
-  for (const file of readdirSync(runtime).filter(item => item.endsWith(".cs"))) write(`${library}Runtime/${file}`, readFileSync(join(runtime, file), "utf8").replaceAll("_content/Transpiler.Runtime/", `_content/${scope}/`).replaceAll("Transpiler.Runtime", name + ".Runtime"));
-  write(`${library}wwwroot/script-bridge.js`, readFileSync(join(runtime, "wwwroot/script-bridge.js"), "utf8"));
+  const razor = natives?.files(results.filter(item => item.strategy === "native").map(item => item.export)) ?? { files: [], models: [] };
+  for (const { relativePath, content } of razor.files) write(`${library}Components/${relativePath}`, content);
+  if (converted.length) writeRuntime(write, { name, scope, library, code: translator.emit(name + ".Scripts", "Library", [...kept]) });
   if (css) write(`${library}wwwroot/${scope}.css`, css);
-  write(`${library}${name}.csproj`, project({ name, scope }).replace("  </PropertyGroup>", "    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>\n    <RunAnalyzers>false</RunAnalyzers>\n    <NoWarn>$(NoWarn);CS0108;CS0162;CS0164;CS0168;CS0219;CS1717;CS1998;BL0006</NoWarn>\n  </PropertyGroup>"));
+  write(`${library}${name}.csproj`, converted.length ? runtimeProject(project({ name, scope })) : project({ name, scope }));
   const context = { name, namespace: name + ".Components", scope, hasStyle: Boolean(css), components: [], provider, conversion, sources, resources: [], notices: texts };
-  for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, converted.map(item => item.model), provider)]]) write(`samples/Gallery/${path}`, content);
+  for (const [path, content] of [...gallery(context), ["Showcase.razor", showcase(context.namespace, [...converted.map(item => item.model), ...razor.models], provider)]]) write(`samples/Gallery/${path}`, content);
   write("README.md", readme(context));
-  write("THIRD-PARTY-NOTICES.txt", notices(context, ["Runtime/*.cs", "wwwroot/script-bridge.js"]));
-  write("reports/conversion.json", json(conversion));
-  write("reports/verification.json", json({ schemaVersion: 1, build: "passed", equivalence: "not-run" }));
-  const { dependencies } = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8"));
-  const lock = {
+  write("THIRD-PARTY-NOTICES.txt", notices(context, converted.length ? ["Runtime/*.cs", "wwwroot/script-bridge.js"] : []));
+  const lock = writeReportsAndLock(write, files, conversion, {
     schemaVersion: 1,
     source: { name: manifest.name, version: manifest.version, revision: digest(modules.map(({ file, id }) => `${id}\0${digest(readFileSync(file))}\n`).join("")),
       modules: modules.map(({ file, id }) => ({ path: id, sha256: digest(readFileSync(file)) })) },
-    tools: { dotnet: dotnet(["--version"], { cwd: tmpdir() }).stdout.trim(), node: process.versions.node, ...dependencies },
-    rules: rulesHash(),
-    files: [...files].map(([path, bytes]) => ({ path, sha256: digest(bytes) })).sort((a, b) => a.path < b.path ? -1 : 1),
-    contract: { components: Object.fromEntries(converted.map(({ model }) => [model.name, model.parameters.map(item => ({ name: item.name, kind: item.kind, isRequired: item.isRequired, default: null }))])), tokens: {} }
-  };
-  write(lockFile, json(lock));
+    tools, rules,
+    contract: { components: Object.fromEntries([...converted.map(item => item.model), ...razor.models].map(model => [model.name, model.parameters.map(item => ({ name: item.name, kind: item.kind, isRequired: item.isRequired, default: null }))])), tokens: {} }
+  }, [...packageLocations(files, library, converted, bases), ...razor.files.flatMap(file => generatedLocations(file.relativePath.slice(0, -".razor".length), `${library}Components/${file.relativePath}`, file.content, file.locations))]);
 
-  const plan = planPromotion(target, files, lockFile);
   const everything = modules.map(({ id }) => id);
-  summary.changes = { ...describeChanges(readManifest(target, lockFile), lock, new Map(converted.map(({ model }) => [model.name, everything])), new Set()),
-    files: { added: plan.added, changed: plan.changed.map(item => isPreview ? item : item.path), removed: plan.stale } };
-  if (plan.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: plan.conflicts };
-  const lost = results.filter(item => item.conversion === "blocked" && plan.stale.includes(`${library}Components/${item.export}.cs`));
-  if (lost.length) return { exitCode: 2, isPromoted: false, ...summary, diagnostics: [...diagnostics, ...lost.map(item => ({ code: "previous-version-kept", source: item.export,
-    message: "The current library has this component and the new conversion does not. Fix it, or select the exports to keep." }))] };
-  if (isPreview) return { exitCode, isPromoted: false, ...summary, diagnostics };
-  if (plan.isUnchanged) return { exitCode, isPromoted: true, ...summary, removed: [], diagnostics };
-  progress("compile");
-  const failures = compile(files);
-  progress("save");
-  if (failures.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: failures };
-  const again = planPromotion(target, files, lockFile);
-  if (again.conflicts.length) return { exitCode: 1, isPromoted: false, ...summary, diagnostics: again.conflicts };
-  promote(target, files, again.stale, lockFile);
-  return { exitCode, isPromoted: true, ...summary, removed: again.stale, diagnostics };
+  const exportSources = new Map(results.filter(item => item.conversion === "complete").map(item => [item.export, everything]));
+  return finishConversion({ target, files, manifest: lock, exportSources, styles: new Set(), isPreview, compile,
+    componentFile: item => [`${library}Components/${item.export}.cs`, `${library}Components/${item.export}.razor`] }, plan);
 }

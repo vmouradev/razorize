@@ -4,13 +4,18 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { build } from "esbuild";
-import { chromium } from "playwright";
+import { chromium, firefox, webkit } from "playwright";
 import { createTranslator } from "../../src/Transpiler.Tsx/script-translator.js";
 
 const runtime = resolve(import.meta.dirname, "../../src/Transpiler.Runtime/Transpiler.Runtime.csproj");
-const isWasm = process.env.BLAZOR_HOST === "wasm";
+export const isWasm = process.env.BLAZOR_HOST === "wasm";
 // BROWSER_CHANNEL runs the suite on an installed browser, such as "msedge".
-const launch = () => chromium.launch({ channel: process.env.BROWSER_CHANNEL });
+const launch = () => {
+  const name = process.env.BROWSER_ENGINE ?? "chromium";
+  const engine = new Map([["chromium", chromium], ["firefox", firefox], ["webkit", webkit]]).get(name);
+  if (!engine) throw new Error(`Unknown BROWSER_ENGINE '${name}'.`);
+  return engine.launch(name === "chromium" ? { channel: process.env.BROWSER_CHANNEL } : {});
+};
 const hosts = {
   App: id => `public sealed class Host : JsComponent
 {
@@ -48,6 +53,19 @@ public sealed class Entry : JsComponent
     protected override object? ScriptType => Library.For(ScriptServices).${id};
     protected override void WriteProps(JsObject props) { SetReference(props, ElementRef); Set(props, "target", Target); }
 }`,
+  both: id => `public sealed class Host : ComponentBase
+{
+    protected override void BuildRenderTree(RenderTreeBuilder b)
+    {
+        b.OpenElement(0, "div"); b.AddAttribute(1, "id", "native"); b.OpenComponent<Generated.Components.App>(2); b.CloseComponent(); b.CloseElement();
+        b.OpenElement(3, "div"); b.AddAttribute(4, "id", "runtime"); b.OpenComponent<Entry>(5); b.CloseComponent(); b.CloseElement();
+    }
+}
+public sealed class Entry : JsComponent
+{
+    protected override object? ScriptType => Library.For(ScriptServices).${id};
+    protected override void WriteProps(JsObject props) { }
+}`,
   mount: id => `public sealed class Host : ComponentBase
 {
     bool isClosed;
@@ -64,6 +82,7 @@ const originals = {
   toggle: `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { App } from "./components.mjs"; let root; document.getElementById("alternar").onclick = () => { if (root) { root.unmount(); root = undefined; } else { root = createRoot(document.getElementById("root")); root.render(jsx(App, {})); } };`,
   mount: `import { mount } from "./components.mjs"; const clean = mount(document.getElementById("root")); document.getElementById("fechar").onclick = () => { clean?.(); document.getElementById("root").remove(); };`
 };
+originals.both = originals.App;
 const usings = "using Generated; using Transpiler.Runtime; using Microsoft.AspNetCore.Components; using Microsoft.AspNetCore.Components.Rendering; using Microsoft.AspNetCore.Components.Web;";
 const program = host => `${usings}
 var builder = WebApplication.CreateBuilder(args);
@@ -89,13 +108,13 @@ var builder = WebAssemblyHostBuilder.CreateDefault(args);
 builder.RootComponents.Add<Host>("body");
 await builder.Build().RunAsync();
 ${host}`;
-const wasmProject = `<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><WasmFingerprintAssets>false</WasmFingerprintAssets><CompressionEnabled>false</CompressionEnabled>
+export const wasmProject = `<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><WasmFingerprintAssets>false</WasmFingerprintAssets><CompressionEnabled>false</CompressionEnabled>
 <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
 <ItemGroup><PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" /><ProjectReference Include="${runtime}" /></ItemGroup></Project>`;
-const wasmPage = '<!DOCTYPE html><html><head><link rel="icon" href="data:," /><base href="/" /></head><body><script src="_framework/blazor.webassembly.js"></script></body></html>';
-const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
+export const wasmPage = '<!DOCTYPE html><html><head><link rel="icon" href="data:," /><base href="/" /></head><body><script src="_framework/blazor.webassembly.js"></script></body></html>';
+const types = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json", ".css": "text/css", ".svg": "image/svg+xml" };
 
-async function serve(root) {
+export async function serve(root) {
   const server = createServer((request, response) => {
     const path = request.url === "/" ? "index.html" : request.url.split("?")[0];
     try {
@@ -111,8 +130,8 @@ async function serve(root) {
   return server;
 }
 
-// "App" is a React component. "toggle" opens and closes it from the page. "mount" is any function that fills an element, so its framework is translated too.
-export async function openApp(t, name, source, kind = "App") {
+// "App" is a React component. "toggle" opens and closes it from the page. "mount" is any function that fills an element, so its framework is translated too. "both" also shows the Razor files given in "files".
+export async function openApp(t, name, source, kind = "App", files = []) {
   mkdirSync(join(import.meta.dirname, "artifacts"), { recursive: true });
   const root = mkdtempSync(join(import.meta.dirname, `artifacts/${name}-`));
   const closing = [() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })];
@@ -121,9 +140,10 @@ export async function openApp(t, name, source, kind = "App") {
   writeFileSync(file, source);
   writeFileSync(join(root, "react.mjs"), originals[kind]);
   const translator = createTranslator(kind === "mount" ? { bindings: [] } : {});
-  const entry = translator.add(file, ["toggle", "reference"].includes(kind) ? "App" : kind);
+  const entry = translator.add(file, ["toggle", "reference", "both"].includes(kind) ? "App" : kind);
   assert.deepEqual(translator.reach(entry).flatMap(item => item.issues), []);
   writeFileSync(join(root, "Library.g.cs"), translator.emit("Generated", "Library"));
+  for (const { relativePath, content } of files) writeFileSync(join(root, relativePath), content);
   if (isWasm) {
     mkdirSync(join(root, "wwwroot"));
     writeFileSync(join(root, "wwwroot/index.html"), wasmPage);
@@ -131,7 +151,7 @@ export async function openApp(t, name, source, kind = "App") {
   writeFileSync(join(root, "Program.cs"), (isWasm ? wasmProgram : program)(hosts[kind](entry.id)));
   writeFileSync(join(root, "App.csproj"), isWasm ? wasmProject : `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultContentItems>false</EnableDefaultContentItems><RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
 <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild><TreatWarningsAsErrors>false</TreatWarningsAsErrors><CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors><RunAnalyzers>false</RunAnalyzers><NoWarn>CS0162;CS0168;CS0219;CS1998;CS1591;BL0006</NoWarn></PropertyGroup>
-<ItemGroup><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
+<ItemGroup><Content Include="*.razor" /><ProjectReference Include="${runtime}" /></ItemGroup></Project>`);
   const compiled = spawnSync("dotnet", [isWasm ? "publish" : "build", root, "-c", "Release", "-v", "q", "--nologo"], { encoding: "utf8", windowsHide: true });
   assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
   const bundle = (await build({ entryPoints: [join(root, "react.mjs")], bundle: true, write: false, minify: true, define: { "process.env.NODE_ENV": '"production"' }, logLevel: "error" })).outputFiles[0].text;
