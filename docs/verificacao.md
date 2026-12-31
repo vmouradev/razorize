@@ -73,6 +73,24 @@ Os totais incluem todos os itens do plano e todos os exports da biblioteca. Um i
 
 Sem `--strict`, só a falha da ferramenta retorna um código diferente de zero. A pasta de saída recebe `verification.json`, as imagens, as diferenças e os estados de cada execução. Ela precisa estar vazia e fora da biblioteca.
 
+## Teclado durante a montagem
+
+Em `tests/catalogs`, execute `node --test space-key.test.js` para Blazor Server.
+Repita com a variável de ambiente `BLAZOR_HOST=wasm` para WebAssembly.
+O teste usa um combobox de referência em React. Ele pressiona Espaço assim que o
+campo aparece, verifica se a lista abre e fecha e confere a posição da página.
+O segundo cenário aguarda o efeito de montagem e compara a sequência de teclas
+nos campos com e sem busca. Esses testes verificam o estado final. Para medir
+latência, registre o tempo entre a tecla e a mudança de estado separadamente.
+
+## Instalação da CLI
+
+Na raiz do repositório, execute `npm --prefix src/Transpiler.Tsx run test:pack`.
+O teste empacota a CLI localmente e instala o arquivo em uma pasta temporária.
+Ele verifica a ausência de símbolos de depuração, analisa uma entrada TSX e
+compila duas bibliotecas, uma em Razor nativo e outra a partir de um pacote
+React com o runtime. A instalação pode baixar dependências do npm.
+
 ## Validação de motion e equivalência visual nos catálogos
 
 A validação quadro a quadro (`tests/catalogs/motion.test.js`) e a equivalência visual (`tests/catalogs/comparison/run.js` e `tests/catalogs/proofs/run.js --quick`) foram executadas no Chromium Headless Shell `159.0.8154.6` (Node `26.15.1`, .NET `11.0.101`).
